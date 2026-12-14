@@ -37,27 +37,39 @@ func isSeparator(l string) bool {
 // marker; \f (pdftotext, pptx) is tolerated as well.
 func isGap(l string) bool { return strings.Trim(l, " \t\r\f") == "" }
 
-func splitRow(l string) []string {
+// eachCell calls fn with the raw (unescaped, untrimmed-cell) text of every
+// cell of a row line until fn returns false. It is the one scanner behind
+// splitRow and countCells.
+func eachCell(l string, fn func(cell string) bool) {
 	l = strings.TrimSpace(l)
 	l = strings.TrimPrefix(l, "|")
 	if strings.HasSuffix(l, "|") && !strings.HasSuffix(l, `\|`) {
 		l = strings.TrimSuffix(l, "|")
 	}
-	var cells []string
-	var cur strings.Builder
+	from := 0
 	for i := 0; i < len(l); i++ {
 		switch {
 		case l[i] == '\\' && i+1 < len(l) && l[i+1] == '|':
-			cur.WriteByte('|')
 			i++
 		case l[i] == '|':
-			cells = append(cells, strings.TrimSpace(cur.String()))
-			cur.Reset()
-		default:
-			cur.WriteByte(l[i])
+			if !fn(l[from:i]) {
+				return
+			}
+			from = i + 1
 		}
 	}
-	return append(cells, strings.TrimSpace(cur.String()))
+	fn(l[from:])
+}
+
+// splitRow returns at most limit cells of a row line, so the allocation is
+// bounded by limit however long the line is.
+func splitRow(l string, limit int) []string {
+	var cells []string
+	eachCell(l, func(c string) bool {
+		cells = append(cells, strings.TrimSpace(strings.ReplaceAll(c, `\|`, "|")))
+		return len(cells) < limit
+	})
+	return cells
 }
 
 // captionLines bounds the backward caption scan.
@@ -104,20 +116,8 @@ const (
 
 // countCells is the cell count of a row line, without allocating the cells.
 func countCells(l string) int {
-	l = strings.TrimSpace(l)
-	l = strings.TrimPrefix(l, "|")
-	if strings.HasSuffix(l, "|") && !strings.HasSuffix(l, `\|`) {
-		l = strings.TrimSuffix(l, "|")
-	}
-	n := 1
-	for i := 0; i < len(l); i++ {
-		switch {
-		case l[i] == '\\' && i+1 < len(l) && l[i+1] == '|':
-			i++
-		case l[i] == '|':
-			n++
-		}
-	}
+	n := 0
+	eachCell(l, func(string) bool { n++; return true })
 	return n
 }
 
@@ -163,10 +163,10 @@ func ExtractWithSkipped(markdown string) (tables []Table, skipped int) {
 			prevKept = false
 			continue
 		}
-		header := splitRow(lines[start])
+		header := splitRow(lines[start], width)
 		rows := make([][]string, 0, nrows)
 		for k := start + 2; k < j; k++ {
-			rows = append(rows, fitRow(splitRow(lines[k]), width))
+			rows = append(rows, fitRow(splitRow(lines[k], width), width))
 		}
 		prevKept = true
 		n := len(out)

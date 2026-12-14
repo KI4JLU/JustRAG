@@ -4,7 +4,9 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -200,5 +202,30 @@ func TestRowsFitHeaderWidth(t *testing.T) {
 	want := [][]string{{"1", ""}, {"1", "2"}}
 	if len(tabs) != 1 || !reflect.DeepEqual(tabs[0].Rows, want) {
 		t.Fatalf("%+v", tabs)
+	}
+}
+
+func TestLongDataRowIsBounded(t *testing.T) {
+	md := "| a | b |\n|---|---|\n|" + strings.Repeat("|", 1_000_000)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	tabs := Extract(md)
+	runtime.ReadMemStats(&after)
+	if len(tabs) != 1 || len(tabs[0].Rows) != 1 || len(tabs[0].Rows[0]) != 2 {
+		t.Fatalf("%+v", tabs)
+	}
+	// the line itself is 1 MB; 1,000,000 cells would cost 16 MB+ of headers alone
+	if d := after.TotalAlloc - before.TotalAlloc; d > 8<<20 {
+		t.Fatalf("allocated %d bytes", d)
+	}
+}
+
+func TestCountCellsAgreesWithSplitRow(t *testing.T) {
+	for _, l := range []string{
+		"| a | b |", "a | b", "| a \\| b | c |", "| a | b \\|", "|  |  |", "||", "| a |", "|", "",
+	} {
+		if got, want := countCells(l), len(splitRow(l, math.MaxInt)); got != want {
+			t.Errorf("%q: countCells %d, splitRow %d", l, got, want)
+		}
 	}
 }
