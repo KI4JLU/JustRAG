@@ -3054,3 +3054,35 @@ var topicAgentNumberCheckTotal = promauto.NewCounterVec(
 func RecordTopicAgentNumberCheck(outcome string) {
 	topicAgentNumberCheckTotal.WithLabelValues(outcome).Inc()
 }
+
+// --- Topic agent turns ------------------------------------------------------
+
+var topicAgentTurnsTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "rag_topic_agent_turns_total",
+		Help: "Topic chat turns answered in agent mode (chat_topic_agent_enabled) by outcome: " +
+			"answered, fallback (the agent failed before its first token; the standard path answered) " +
+			"or error (the turn failed after the agent started answering).",
+		ConstLabels: commonLabels,
+	},
+	[]string{"outcome"},
+)
+
+var topicAgentToolCallsTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name:        "rag_topic_agent_tool_calls_total",
+		Help:        "Tool calls the topic agent made, by tool (its allowlist only).",
+		ConstLabels: commonLabels,
+	},
+	[]string{"tool"},
+)
+
+// RecordTopicAgentTurn counts one agent-mode turn; outcome is answered,
+// fallback or error.
+func RecordTopicAgentTurn(outcome string) { topicAgentTurnsTotal.WithLabelValues(outcome).Inc() }
+
+// RecordTopicAgentToolCall counts one tool call of the topic agent.
+func RecordTopicAgentToolCall(tool string) { topicAgentToolCallsTotal.WithLabelValues(tool).Inc() }
+
+// TopicAgentTurnsTotalForTest exposes the turn counter to other test packages.
+func TopicAgentTurnsTotalForTest() *prometheus.CounterVec { return topicAgentTurnsTotal }

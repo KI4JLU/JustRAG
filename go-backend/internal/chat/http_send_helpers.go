@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -653,6 +654,16 @@ type chatResponseParams struct {
 	// degenerate guard, history, citation validation, follow-up questions
 	// and [DONE] stay. False everywhere on the KB paths.
 	library bool
+	// topicAgent, when non-nil, answers the turn with the topic agent
+	// (chat_topic_agent_enabled) instead of the answer model; its
+	// Instruction, History and Question are filled from shapeAnswer here.
+	// nil on every other path.
+	topicAgent *topicAgentParams
+	// topicInline is how many leading sources are inlined topic rule files:
+	// whole documents, so their streamed and stored Content is capped (R8).
+	topicInline int
+	// topicAgentOut receives the agent's result for the turn log; may be nil.
+	topicAgentOut *topicAgentTurn
 }
 
 // handleTransformFollowUp answers a transform follow-up ("kannst du das als
@@ -743,7 +754,11 @@ const librarySourceSnippetRunes = 600
 // p.chatCtx.Sources.
 func (p chatResponseParams) wireSources() []ChatSource {
 	if !p.library {
-		return capWireSources(p.chatCtx.Sources)
+		out := capWireSources(p.chatCtx.Sources)
+		if p.topicInline > 0 {
+			out = capLeadingSources(out, p.topicInline)
+		}
+		return out
 	}
 	out := make([]ChatSource, len(p.chatCtx.Sources))
 	copy(out, p.chatCtx.Sources)
@@ -779,6 +794,17 @@ func capWireSources(sources []ChatSource) []ChatSource {
 	return out
 }
 
+// capLeadingSources returns a copy of sources whose first n entries have
+// their Content capped to librarySourceSnippetRunes.
+func capLeadingSources(sources []ChatSource, n int) []ChatSource {
+	out := make([]ChatSource, len(sources))
+	copy(out, sources)
+	for i := range out[:min(n, len(out))] {
+		out[i].Content = truncateRunes(out[i].Content, librarySourceSnippetRunes)
+	}
+	return out
+}
+
 // enrichResponseSources stamps freshness dates onto the turn's sources. A
 // library turn has no `files` rows to look up (its sources carry UserFileID,
 // never FileID), so it is skipped there (P3-R5).
@@ -807,10 +833,19 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 
 // executeStreamingAnswer shares answer generation, the guard, persistence
 // and post-response work across the standard and orchestrator paths.
-func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream, p chatResponseParams) error {
+//
+// A topic-agent turn (p.topicAgent) that fails before its first token
+// returns an error wrapping errTopicAgentNoAnswer having written nothing
+// (no frame, no [DONE]), so the caller can answer on the standard path.
+func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream, p chatResponseParams) (err error) {
 	stream.start(ctx)
-	defer stream.stop()
-	defer stream.done(ctx)
+	defer func() {
+		if errors.Is(err, errTopicAgentNoAnswer) {
+			return // the caller answers the turn on the standard path
+		}
+		stream.done(ctx)
+		stream.stop()
+	}()
 	deep := p.deepOrchestrator != nil
 
 	// Legacy deep chat replays its progress before opening metadata. The
@@ -831,19 +866,26 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	enhancedQuery := p.chatCtx.EnhancedQuery
 	systemPrompt := p.chatCtx.SystemPrompt
 
-	stream.writeOpeningFrames(ctx, sources, enhancedQuery, p.chatID, p.userMsgID, p.chatCtx.Conflicts)
-	for _, evt := range attachmentEvents {
-		stream.emit(ctx, evt)
-	}
-
-	// Replay any trajectory events that were buffered during
-	// PrepareChatContext (CRAG branch decisions, etc.) so the
-	// frontend's reasoning panel sees them in order. An early-opened turn
-	// already streamed them live.
-	if !deep && !stream.live {
-		for _, evt := range p.bufferedTrajectory {
+	openTurn := func() {
+		stream.writeOpeningFrames(ctx, sources, enhancedQuery, p.chatID, p.userMsgID, p.chatCtx.Conflicts)
+		for _, evt := range attachmentEvents {
 			stream.emit(ctx, evt)
 		}
+
+		// Replay any trajectory events that were buffered during
+		// PrepareChatContext (CRAG branch decisions, etc.) so the
+		// frontend's reasoning panel sees them in order. An early-opened turn
+		// already streamed them live.
+		if !deep && !stream.live {
+			for _, evt := range p.bufferedTrajectory {
+				stream.emit(ctx, evt)
+			}
+		}
+	}
+	// The topic agent opens the turn at its first token: until then it may
+	// still fail over to the standard path, which opens the turn itself.
+	if p.topicAgent == nil {
+		openTurn()
 	}
 
 	// Stream AI completion. Mirror the tryDeepChat branch's conditional
@@ -874,21 +916,45 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	// user's per-turn webSearch switch) and then the per-route allowlist
 	// (W6-R8), narrowing dispatcher and catalog together so the catalog
 	// projection and the dispatch boundary can never drift apart.
-	answerTools, useAnswerTools := h.answerToolsForTurn(ctx, answerToolsInput{
-		kbID:              p.kbID,
-		lang:              p.lang,
-		queryType:         p.queryType,
-		isGlobalSynthesis: p.isGlobalSynthesis,
-		webSearch:         p.webSearch,
-		library:           p.library,
-	}, func(pl map[string]any) { stream.emit(ctx, pl) })
+	// The topic agent brings its own tools.
+	var answerTools answerToolSet
+	var useAnswerTools bool
+	if p.topicAgent == nil {
+		answerTools, useAnswerTools = h.answerToolsForTurn(ctx, answerToolsInput{
+			kbID:              p.kbID,
+			lang:              p.lang,
+			queryType:         p.queryType,
+			isGlobalSynthesis: p.isGlobalSynthesis,
+			webSearch:         p.webSearch,
+			library:           p.library,
+		}, func(pl map[string]any) { stream.emit(ctx, pl) })
+	}
 	catalog := answerTools.catalog
 	// A route restriction can filter the catalog down to empty; running the
 	// tool loop with zero tools would be pointless scaffolding, so that case
 	// falls through to the plain streaming answer below instead.
 	runAnswerTools := shouldRunAnswerToolsLoop(useAnswerTools, catalog)
 	answerModel := h.answerModel(ctx, p.kbID)
-	if runAnswerTools {
+	var agentRes topicAgentResult
+	if p.topicAgent != nil {
+		var aerr error
+		agentRes, aerr = h.streamTopicAgentAnswer(ctx, genCtx, stream, p, systemPrompt, openTurn, streamEmit)
+		if aerr != nil && !guard.tripped() {
+			if errors.Is(aerr, errTopicAgentNoAnswer) {
+				return aerr // nothing written yet
+			}
+			logctx.From(ctx).Error("chat.send: run topic agent", "error", aerr, "chat_id", p.chatID, "kb_id", p.kbID)
+			return stream.fail(ctx, "failed to run AI stream", aerr)
+		}
+		// Retrieved chunks the agent cited from join the sources after the
+		// turn's own (topicAgentRun.numberChunks numbered them so).
+		if len(agentRes.Sources) > 0 {
+			enrichSourceDates(ctx, h.fileDates, agentRes.Sources)
+			p.chatCtx.Sources = append(p.chatCtx.Sources, agentRes.Sources...)
+			sources = p.wireSources()
+			stream.emit(ctx, map[string]any{"sources": sources})
+		}
+	} else if runAnswerTools {
 		answerTrace := answerToolSteps(func(pl map[string]any) { stream.emit(ctx, pl) })
 		shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, answerTools.systemPrompt(systemPrompt), p.history, p.userMessage)
 		err := RunAnswerWithTools(genCtx, AnswerToolsParams{
@@ -957,6 +1023,9 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		logctx.From(ctx).Warn("chat.send: degenerate answer run truncated",
 			"chat_id", p.chatID, "kb_id", p.kbID,
 			"limit", guard.tracker.Limit(), "run_length", guard.tracker.RunLength())
+	}
+	if p.topicAgent != nil {
+		fullResponse = h.finishTopicAgentAnswer(ctx, stream, p, fullResponse, agentRes)
 	}
 
 	toolCallsThisTurn := 0

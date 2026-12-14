@@ -474,6 +474,10 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	}
 	answerHistory := h.answerHistory(ctx, convRows)
 
+	// Topic agent mode (chat_topic_agent_enabled): the agent answers every
+	// streaming turn of the topic, reformat follow-ups included.
+	topicAgent := streamMode && ChatTopicAgentEnabled(ctx, h.siteConfigReader)
+
 	// Transform follow-up: "kannst du das als Tabelle erstellen?" asks to
 	// reformat the PREVIOUS ANSWER. Re-retrieving here is wrong twice over —
 	// a fresh corpus search redefines the scope (all events instead of the
@@ -483,7 +487,7 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// positive saves the condense LLM call.
 	// A question that brings new attachments is never a reformat of the
 	// previous answer.
-	if body.Enhance == "" && len(in.attachments) == 0 && ChatTransformFollowupEnabled(ctx, h.siteConfigReader) && IsTransformFollowUpQuery(body.Message) {
+	if !topicAgent && body.Enhance == "" && len(in.attachments) == 0 && ChatTransformFollowupEnabled(ctx, h.siteConfigReader) && IsTransformFollowUpQuery(body.Message) {
 		if prev := lastAIMessage(convRows); prev != nil {
 			return h.handleTransformFollowUp(ctx, w, body, chatID, kbID, lang, userID, anchor, prev, convRows, stream)
 		}
@@ -506,6 +510,16 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// frame + [DONE] instead of an HTTP 500.
 	if streamMode && ChatSSEEarlyOpenEnabled(ctx, h.siteConfigReader) {
 		stream.openEarly(ctx)
+	}
+
+	// The agent skips condense, classification, graph routing, the policy
+	// and deep chat. When it fails before its first token nothing was
+	// written, and the turn continues below as if the mode were off (the
+	// question row it wrote is reused through anchor.resolved).
+	if topicAgent {
+		if handled, err := h.answerWithTopicAgent(ctx, w, stream, in, &anchor, lang, dateLine, answerHistory); handled {
+			return err
+		}
 	}
 
 	// Condensing needs a preceding turn. A regenerate at the start of a chat

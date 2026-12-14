@@ -22,6 +22,7 @@ import (
 	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/mcp"
+	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/prompts"
 )
 
@@ -54,6 +55,10 @@ type topicAgentParams struct {
 	Scope    adkbridge.Scope
 	// CodeTurn is the turn's sandbox; nil = no code_exec.
 	CodeTurn *codeexec.Turn
+	// SourceBase is the number of sources the turn already has (inlined
+	// rules, attachments); chunks kb_search or chunk_read return are
+	// numbered after them.
+	SourceBase int
 }
 
 // topicAgentResult is what the number check and the usage ledger need.
@@ -63,6 +68,11 @@ type topicAgentResult struct {
 	CodeOutputs []string
 	// Steps counts model calls, ToolCalls the tool calls that ran.
 	Steps, ToolCalls int
+	// ToolCounts counts the calls per tool.
+	ToolCounts map[string]int
+	// Sources are the chunks kb_search and chunk_read returned, numbered
+	// SourceBase+1… in the order they were first seen.
+	Sources []ChatSource
 }
 
 const (
@@ -103,7 +113,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if err != nil {
 		return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, err)
 	}
-	run := &topicAgentRun{step: step}
+	run := &topicAgentRun{step: step, sourceBase: p.SourceBase}
 	instruction := topicAgentInstruction(p)
 	a, err := llmagent.New(llmagent.Config{
 		Name:        topicAgentName,
@@ -178,7 +188,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		streamed, respText = false, false
 	}
-	res.CodeOutputs, res.Steps, res.ToolCalls = run.result()
+	res = run.result()
 	if runErr == nil && !wrote {
 		runErr = errors.New("empty answer")
 	}
@@ -277,20 +287,62 @@ func answerText(c *genai.Content) string {
 }
 
 // topicAgentRun is the per-turn state of the callbacks: the step budget,
-// the tool steps and the code outputs.
+// the tool steps, the code outputs and the retrieved chunks.
 type topicAgentRun struct {
-	step trajectoryEmit
+	step       trajectoryEmit
+	sourceBase int
 
 	mu          sync.Mutex
 	modelCalls  int
 	toolCalls   int
+	toolCounts  map[string]int
 	codeOutputs []string
+	sources     []ChatSource
+	sourceNum   map[string]int // chunk key → source number
 }
 
-func (r *topicAgentRun) result() ([]string, int, int) {
+func (r *topicAgentRun) result() topicAgentResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]string(nil), r.codeOutputs...), r.modelCalls, r.toolCalls
+	counts := make(map[string]int, len(r.toolCounts))
+	for k, v := range r.toolCounts {
+		counts[k] = v
+	}
+	return topicAgentResult{
+		CodeOutputs: append([]string(nil), r.codeOutputs...),
+		Steps:       r.modelCalls,
+		ToolCalls:   r.toolCalls,
+		ToolCounts:  counts,
+		Sources:     append([]ChatSource(nil), r.sources...),
+	}
+}
+
+// numberChunks gives every chunk a source number (the same chunk keeps its
+// number across calls) and returns the chunks as the model sees them, with
+// that number.
+func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sourceNum == nil {
+		r.sourceNum = map[string]int{}
+	}
+	out := make([]map[string]any, 0, len(chunks))
+	for _, c := range chunks {
+		key := c.ID
+		if key == "" {
+			key = c.FileID + "\x00" + c.Content
+		}
+		n, ok := r.sourceNum[key]
+		if !ok {
+			n = r.sourceBase + len(r.sources) + 1
+			r.sourceNum[key] = n
+			r.sources = append(r.sources, ChatSource{
+				Index: n, FileName: c.FileName, FileID: c.FileID, Content: c.Content, Score: c.Score, ChunkID: c.ID,
+			})
+		}
+		out = append(out, map[string]any{"source": n, "id": c.ID, "file_name": c.FileName, "content": c.Content})
+	}
+	return out
 }
 
 func (r *topicAgentRun) spent() bool {
@@ -330,6 +382,9 @@ func (r *topicAgentRun) beforeTool(_ agent.Context, _ tool.Tool, _ map[string]an
 	return nil, nil
 }
 
+// topicAgentCiteNote tells the model how to cite the numbered chunks.
+const topicAgentCiteNote = "Cite a chunk by its source number in square brackets, e.g. [3]."
+
 // afterTool records the call as a trajectory step and keeps code_exec's
 // stdout. Stdout and arguments are logged at debug level only.
 func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
@@ -342,13 +397,29 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 	text, _ := result["result"].(string)
 	code, _ := args["code"].(string)
 	logctx.From(ctx).Debug("topic_agent.tool", "tool", name, "failed", failed, "args", args, "output", text)
+	observability.RecordTopicAgentToolCall(name)
+	r.mu.Lock()
+	if r.toolCounts == nil {
+		r.toolCounts = map[string]int{}
+	}
+	r.toolCounts[name]++
 	if name == "code_exec" && !failed {
-		r.mu.Lock()
 		r.codeOutputs = append(r.codeOutputs, text)
-		r.mu.Unlock()
+	}
+	r.mu.Unlock()
+	// Retrieved chunks become numbered sources of the answer, so a citation
+	// of one resolves like a citation of the inlined rules.
+	var replaced map[string]any
+	if chunks, ok := result["chunks"].([]mcp.ResultChunk); ok && len(chunks) > 0 && !failed {
+		replaced = make(map[string]any, len(result)+1)
+		for k, v := range result {
+			replaced[k] = v
+		}
+		replaced["chunks"] = r.numberChunks(chunks)
+		replaced["cite"] = topicAgentCiteNote
 	}
 	if r.step == nil {
-		return nil, nil
+		return replaced, nil
 	}
 	details := map[string]any{"tool": name, "failed": failed}
 	if name == "code_exec" {
@@ -370,7 +441,7 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 		details["args"] = previewArgs(string(raw))
 	}
 	r.step("topic_agent_tool", "agent_tool_call", name, details)
-	return nil, nil
+	return replaced, nil
 }
 
 func hasFunctionCall(c *genai.Content) bool {

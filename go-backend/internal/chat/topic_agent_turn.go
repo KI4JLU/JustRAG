@@ -1,0 +1,279 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/justrag/go-backend/internal/adkbridge"
+	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/codeexec"
+	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/observability"
+	"github.com/justrag/go-backend/internal/prompts"
+)
+
+// ---------------------------------------------------------------------------
+// Topic agent mode in the topic chat (chat_topic_agent_enabled).
+//
+// executeKBChat hands a streaming turn of such a topic to answerWithTopicAgent:
+// no condense, classifier, graph routing, policy or deep chat; the topic's
+// rules are inlined when they fit (topicRulesContext), else the agent searches
+// with kb_search. executeStreamingAnswer runs the agent in place of the answer
+// model, so the opening frames, persistence and post-response tasks are the
+// standard path's. An agent that fails before its first token leaves nothing
+// written and the turn is answered on the standard path.
+// ---------------------------------------------------------------------------
+
+// topicAgentTurn is what the turn log reads back from executeStreamingAnswer.
+type topicAgentTurn struct {
+	result topicAgentResult
+	// check is the number check's outcome: pass, flagged or no_amounts.
+	check string
+	files int
+}
+
+// answerWithTopicAgent answers the turn with the topic agent. handled is
+// false only when the agent failed before its first token: nothing was
+// written and the caller answers on the standard path, reusing the question
+// row through anchor.resolved.
+func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWriter, stream *chatStream, in kbChatInput, anchor *turnAnchor, lang, dateLine string, history []ai.ChatHistoryEntry) (handled bool, err error) {
+	started := time.Now()
+	body, chatID, kbID, userID := in.body, in.chatID, in.kbID, in.userID
+	log := logctx.From(ctx)
+
+	ctx, kbSystemPrompt := h.assembleSystemPrompt(ctx, chatID, kbID, userID, lang, body.Message)
+	if stream.async != nil {
+		if err := stream.async.sink.PromoteToAgent(ctx); err != nil {
+			observability.RecordTopicAgentTurn("error")
+			return true, fmt.Errorf("set multi-step turn deadline: %w", err)
+		}
+	}
+
+	cc, inlineTokens, ok := h.topicRulesContext(ctx, kbID, ChatTopicAgentInlineKBTokens(ctx, h.siteConfigReader))
+	if !ok {
+		cc, inlineTokens = &ChatContext{}, 0
+	}
+	cc.SystemPrompt = topicAgentSystemPrompt(kbSystemPrompt, lang, dateLine, cc.Context)
+
+	var codeTurn *codeexec.Turn
+	manifest := ""
+	if ChatCodeExecAvailable(ctx, h.siteConfigReader, h.codeExec) {
+		turn, m, terr := h.codeTurnFor(ctx, userID, turnDocumentsFrom(ctx))
+		if terr != nil {
+			log.Warn("chat.topic_agent.code_turn", "error", terr)
+		} else {
+			codeTurn, manifest = turn, m
+		}
+	}
+
+	userMsg, err := h.resolveTurnUserMessage(ctx, AddMessageParams{
+		ChatID:        chatID,
+		Role:          "user",
+		Content:       body.Message,
+		AttachmentIDs: newAttachmentIDs(ctx),
+	}, *anchor)
+	if err != nil {
+		log.Error("chat.send: save user message (topic agent)", "error", err, "chat_id", chatID, "kb_id", kbID)
+		observability.RecordTopicAgentTurn("error")
+		return true, stream.pipelineError(ctx, w, "failed to save user message", err)
+	}
+
+	reasoning := resolveReasoningLevel(body)
+	out := &topicAgentTurn{}
+	err = h.executeStreamingAnswer(ctx, stream, chatResponseParams{
+		span:           trace.SpanFromContext(ctx),
+		chatID:         chatID,
+		kbID:           kbID,
+		lang:           lang,
+		userMessage:    body.Message,
+		reasoningLevel: reasoning,
+		webSearch:      body.WebSearch,
+		userMsgID:      userMsg.ID,
+		chatCtx:        cc,
+		chatStartTime:  time.Now(),
+		history:        history,
+		agentMode:      "topic_agent",
+		topicAgent: &topicAgentParams{
+			KbID: kbID, ChatID: chatID, UserID: userID, Reasoning: reasoning,
+			Manifest: manifest,
+			Scope:    h.topicAgentScope(ctx, kbID, chatID, userID),
+			CodeTurn: codeTurn,
+		},
+		topicInline:   len(cc.Sources),
+		topicAgentOut: out,
+	})
+
+	outcome := "answered"
+	fallback := errors.Is(err, errTopicAgentNoAnswer)
+	switch {
+	case fallback:
+		outcome = "fallback"
+		log.Warn("chat.topic_agent.fallback", "error", err, "chat_id", chatID, "kb_id", kbID)
+		anchor.resolved = userMsg
+	case err != nil:
+		outcome = "error"
+	}
+	observability.RecordTopicAgentTurn(outcome)
+	log.Info("chat.topic_agent.turn",
+		"outcome", outcome,
+		"steps", out.result.Steps,
+		"tool_calls", out.result.ToolCalls,
+		"tool_counts", out.result.ToolCounts,
+		"code_runs", len(out.result.CodeOutputs),
+		"retrieved_sources", len(out.result.Sources),
+		"files_written", out.files,
+		"inline_tokens", inlineTokens,
+		"inline_sources", len(cc.Sources),
+		"fallback", fallback,
+		"check", out.check,
+		"duration_ms", time.Since(started).Milliseconds(),
+	)
+	if fallback {
+		return false, nil
+	}
+	return true, err
+}
+
+// topicAgentSystemPrompt is the agent's instruction before the agent block:
+// the topic prompt of the chat's role, the RAG rules with the date line and,
+// when the rules were inlined, their CONTEXT block — laid out as the standard
+// path lays it out, so shapeAnswer moves the attachments in the same way.
+func topicAgentSystemPrompt(kbSystemPrompt, lang, dateLine, context string) string {
+	var sb strings.Builder
+	if kbSystemPrompt != "" {
+		sb.WriteString(kbSystemPrompt)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString(prompts.ChatSystemPromptWithDate(lang, dateLine))
+	if context != "" {
+		sb.WriteString("\n\nCONTEXT:\n")
+		sb.WriteString(context)
+	}
+	return sb.String()
+}
+
+// topicAgentScope is the agent's tool scope from the access the chat route
+// resolved for this KB (role and source capabilities, chat preview applied).
+// A turn the KB router moved to another KB resolves that KB's access for
+// the user; without any, the scope has no role and the KB tools refuse.
+func (h *Handler) topicAgentScope(ctx context.Context, kbID, chatID, userID string) adkbridge.Scope {
+	sc := adkbridge.Scope{UserID: userID, KBID: kbID, ChatID: chatID}
+	access := kbaccess.AccessFromContext(ctx)
+	if access == nil || access.KB == nil || access.KB.ID != kbID {
+		access = nil
+		if user := auth.UserFromContext(ctx); user != nil && h.kbAccess != nil {
+			resolved, err := kbaccess.ResolveChatAccess(ctx, h.kbAccess, kbID, userID, user.Role, "")
+			if err != nil {
+				logctx.From(ctx).Warn("chat.topic_agent.scope", "kb_id", kbID, "error", err)
+			}
+			access = resolved
+		}
+	}
+	if access == nil || access.KB == nil {
+		return sc
+	}
+	sc.Role = access.Role
+	sc.IsGlobal = access.KB.IsGlobal
+	sc.Capabilities = access.Capabilities()
+	return sc
+}
+
+// streamTopicAgentAnswer runs the agent on the shaped answer inputs. The turn
+// opens (openTurn) at the first content token; the agent's tool steps wait
+// for it too, so a failure before it leaves neither frames nor stored steps.
+func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *chatStream, p chatResponseParams, systemPrompt string, openTurn func(), streamEmit func(ai.StreamEvent)) (topicAgentResult, error) {
+	ap := *p.topicAgent
+	ap.Instruction, ap.History, ap.Question = shapeAnswer(ctx, p.chatCtx, systemPrompt, p.history, p.userMessage)
+	ap.SourceBase = len(p.chatCtx.Sources)
+
+	var mu sync.Mutex
+	opened := false
+	var held []map[string]any
+	emitStep := func(pl map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !opened {
+			held = append(held, pl)
+			return
+		}
+		stream.emit(ctx, pl)
+	}
+	content := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !opened {
+			opened = true
+			openTurn()
+			for _, pl := range held {
+				stream.emit(ctx, pl)
+			}
+			held = nil
+		}
+		streamEmit(ai.StreamEvent{Content: s})
+	}
+	res, err := h.runTopicAgent(genCtx, ap, content, answerToolSteps(emitStep))
+	if p.topicAgentOut != nil {
+		p.topicAgentOut.result = res
+	}
+	return res, err
+}
+
+// finishTopicAgentAnswer runs the number check and lists the files the code
+// wrote, after the answer streamed. The note streams as the last content
+// frame and is part of the returned answer text, so the stored message and
+// the client agree (an appended content frame, as the guard's non-async
+// notice; the async snapshot appends it the same way).
+func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream, p chatResponseParams, answer string, res topicAgentResult) string {
+	texts := make([]string, 0, len(p.chatCtx.Sources))
+	for _, s := range p.chatCtx.Sources {
+		texts = append(texts, s.Content)
+	}
+	if td := turnDocumentsFrom(ctx); td != nil {
+		// Every document of the conversation: the sandbox mounts those the
+		// context budget left out, too.
+		for _, d := range td.all {
+			texts = append(texts, d.Text)
+		}
+	}
+	note := h.topicAgentNumberNote(ctx, p.chatID, p.lang, answer, res.CodeOutputs, texts)
+	check := "pass"
+	switch {
+	case note != "":
+		check = "flagged"
+		answer += note
+		stream.emit(ctx, map[string]string{"content": note})
+	case len(ParseAmountCents(answer)) == 0:
+		check = "no_amounts"
+	}
+
+	files := 0
+	if turn := p.topicAgent.CodeTurn; turn != nil {
+		if outs := turn.Outputs(); len(outs) > 0 {
+			names := make([]string, len(outs))
+			for i, o := range outs {
+				names[i] = o.Name
+			}
+			files = len(outs)
+			emitTrajectory(func(pl map[string]any) { stream.emit(ctx, pl) }, TrajectoryEvent{
+				Stage:    "topic_agent_files",
+				Decision: "files_written",
+				Reason:   strings.Join(names, ", "),
+				Findings: len(outs),
+			}, nil)
+		}
+	}
+	if p.topicAgentOut != nil {
+		p.topicAgentOut.check = check
+		p.topicAgentOut.files = files
+	}
+	return answer
+}
