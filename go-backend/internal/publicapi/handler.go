@@ -687,7 +687,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	// ------------------------------------------------------------------
 	// Non-streaming path
 	// ------------------------------------------------------------------
-	result, err := ai.GenerateCompletion(ctx, h.aiResolver, body.Message, systemPrompt, kbID, reasoningLevel != "")
+	result, err := ai.GenerateAnswer(ctx, h.aiResolver, nil, body.Message, systemPrompt, kbID, reasoningLevel)
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to generate response")
 		return

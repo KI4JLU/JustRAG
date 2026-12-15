@@ -34,10 +34,10 @@ func (s *reasoningRoleStore) ChatRoleRequiresReasoning(context.Context, string, 
 // Oracle: developer ruling 14.12.2026 — with reasoning off, a turn in a role
 // that requires reasoning asks the model for reasoning ("medium"); in a role
 // that does not, it asks for none. Both the answer of a normal turn and of a
-// reformat follow-up (transform_followup) are checked: each path resolves
-// its own reasoning level.
+// reformat follow-up (transform_followup) are checked, as each path resolves
+// its own reasoning level, and the JSON answer of a non-streaming turn.
 func TestSendMessage_RoleRequiresReasoning(t *testing.T) {
-	for _, turn := range []string{"answer", "transform_followup"} {
+	for _, turn := range []string{"answer", "answer_json", "transform_followup"} {
 		for _, required := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s required=%v", turn, required), func(t *testing.T) {
 				store := &reasoningRoleStore{required: required}
@@ -85,9 +85,10 @@ func TestSendMessage_RoleRequiresReasoning(t *testing.T) {
 					"factcheck_in_chat":           strPtr("false"),
 				}}
 				h := NewHandler(store, model, search, WithSiteConfigReader(reader), WithAsyncTurns(chatturn.NewRunner(t.Context(), nil, nil, reader), nil, nil))
+				url := fmt.Sprintf("/api/kb/kb1/chat?stream=%t", turn != "answer_json")
 				payload, err := json.Marshal(body)
 				require.NoError(t, err)
-				req := withKBAccess(injectUser(httptest.NewRequest(http.MethodPost, "/api/kb/kb1/chat?stream=true", strings.NewReader(string(payload))), "user1"),
+				req := withKBAccess(injectUser(httptest.NewRequest(http.MethodPost, url, strings.NewReader(string(payload))), "user1"),
 					"kb1", kbaccess.RoleView, kbaccess.SourcePermissions{ViewerSeeCitations: true})
 				req.SetPathValue("id", "kb1")
 				w := httptest.NewRecorder()
@@ -97,6 +98,12 @@ func TestSendMessage_RoleRequiresReasoning(t *testing.T) {
 					require.Contains(t, w.Body.String(), `"decision":"transform_followup"`)
 				}
 
+				if turn == "answer_json" && !required {
+					mu.Lock()
+					defer mu.Unlock()
+					require.Empty(t, efforts, "a JSON answer without reasoning is the unary request")
+					return
+				}
 				want := ""
 				if required {
 					want = "medium"

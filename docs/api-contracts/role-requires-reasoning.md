@@ -30,10 +30,15 @@ else the KB's active role.
   follow-ups included): `reasoningEnabled: false` in such a role answers as
   `reasoningEnabled: true, reasoningLevel: "medium"`. A level the request asked
   for stays. The stream carries `reasoning` frames as with the toggle on.
-- **Public API** (`POST /api/v1/kb/{id}/chat`), **OpenAI-compat stream** and
-  **`/owui`**: the same, in the KB's active role.
+- **Public API** (`POST /api/v1/kb/{id}/chat`), **OpenAI-compat**,
+  **`/owui`** (each streaming and not) and **MCP `ask_kb`**: the same, in the
+  KB's active role.
+- **Agent chat** (`POST /api/kb/{id}/agui/chat`): a turn without
+  `forwardedProps.reasoning` runs at `"medium"`, in the KB's active role,
+  when the KB's model is flagged as reasoning.
 - The thinking budget (~4096 tokens, `ai/thinking_budget.go`) applies as with
-  the toggle on.
+  the toggle on, to answers that are not streamed too: they collect the same
+  model stream (`ai.GenerateAnswer`). The agent chat has no budget.
 
 ## Suggested UI
 

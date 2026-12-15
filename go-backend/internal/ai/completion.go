@@ -60,7 +60,7 @@ func GenerateCompletionWithHistory(ctx context.Context, resolver *ConfigResolver
 	if err != nil {
 		return nil, fmt.Errorf("ai: resolve config: %w", err)
 	}
-	return generateCompletionHistoryInner(ctx, config, history, prompt, systemPrompt, config.ChatModel, wantReasoning, 0.2)
+	return generateCompletionHistoryInner(ctx, config, history, prompt, systemPrompt, config.ChatModel, wantReasoning, unaryAnswerTemperature)
 }
 
 // GenerateCompletionWithModel is like GenerateCompletion but lets the caller
@@ -81,7 +81,7 @@ func GenerateCompletionWithModel(ctx context.Context, resolver *ConfigResolver, 
 				"fallback", config.ChatModel)
 		}
 	}
-	return generateCompletionInner(ctx, config, prompt, systemPrompt, model, wantReasoning, 0.2)
+	return generateCompletionInner(ctx, config, prompt, systemPrompt, model, wantReasoning, unaryAnswerTemperature)
 }
 
 // GenerateCompletionCapped is GenerateCompletionWithModel plus an output cap,

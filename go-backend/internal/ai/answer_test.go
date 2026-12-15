@@ -1,0 +1,159 @@
+package ai
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"testing"
+	"time"
+)
+
+func answerResolver(t *testing.T, s *answerServer) *ConfigResolver {
+	t.Helper()
+	return resolverWithModel(buildChatServer(t, s.handler).URL, "qwen-answer", true)
+}
+
+// Oracle: docs/api-contracts/role-requires-reasoning.md — an answer that is
+// not streamed reasons as the toggle does. The request must carry the switch
+// (gemma-4 does not think without it).
+func TestGenerateAnswer_WithEffortAsksForReasoning(t *testing.T) {
+	s := &answerServer{reply: func(_ int, w http.ResponseWriter, r *http.Request) {
+		writeSSE(w, r, map[string]string{"reasoning_content": "denke "}, map[string]string{"reasoning_content": "nach"},
+			map[string]string{"content": "Die "}, map[string]string{"content": "Antwort."})
+	}}
+	res, err := GenerateAnswer(context.Background(), answerResolver(t, s), nil, "q", "s", "", "medium")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Content != "Die Antwort." || res.Reasoning != "denke nach" {
+		t.Errorf("got content %q reasoning %q", res.Content, res.Reasoning)
+	}
+	reqs := s.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("%d requests, want 1", len(reqs))
+	}
+	kw, _ := kwargs(reqs[0]).(map[string]any)
+	if reqs[0]["reasoning_effort"] != "medium" || kw["enable_thinking"] != true {
+		t.Errorf("request does not ask for reasoning: %v", reqs[0])
+	}
+}
+
+// Oracle: the thinking budget holds for an answer that is not streamed.
+func TestGenerateAnswer_ThinkingBudget(t *testing.T) {
+	withBudget(t, 5)
+	s := &answerServer{reply: func(n int, w http.ResponseWriter, r *http.Request) {
+		if n == 0 {
+			writeSSE(w, r, thinkingDeltas(200)...)
+			return
+		}
+		writeSSE(w, r, map[string]string{"content": "Antwort."})
+	}}
+	res, err := GenerateAnswer(context.Background(), answerResolver(t, s), nil, "q", "s", "", "medium")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Content != "Antwort." {
+		t.Errorf("content = %q", res.Content)
+	}
+	if n := len(s.requests()); n != 2 {
+		t.Errorf("%d requests, want 2 (the cut and the continuation)", n)
+	}
+}
+
+// Oracle: without an effort the request is the unary one, as before.
+func TestGenerateAnswer_WithoutEffortStaysUnary(t *testing.T) {
+	s := &answerServer{reply: func(_ int, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"Antwort."}}]}`)
+	}}
+	res, err := GenerateAnswer(context.Background(), answerResolver(t, s), nil, "q", "s", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := s.requests()[0]
+	if res.Content != "Antwort." || req["stream"] == true || req["reasoning_effort"] != nil || kwargs(req) != nil {
+		t.Errorf("content %q, request %v", res.Content, req)
+	}
+}
+
+// Oracle: the unary completions' retry rule — 5xx is retried, a 4xx is not,
+// and an aborted stream never yields its truncated text.
+func TestGenerateAnswer_Retries(t *testing.T) {
+	ctx := WithRetryBaseDelay(context.Background(), time.Millisecond)
+	ok := func(w http.ResponseWriter, r *http.Request) {
+		writeSSE(w, r, map[string]string{"content": "Antwort."})
+	}
+	cases := []struct {
+		name     string
+		reply    func(n int, w http.ResponseWriter, r *http.Request)
+		requests int
+		wantErr  bool
+	}{
+		{"503 then answer", func(n int, w http.ResponseWriter, r *http.Request) {
+			if n == 0 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			ok(w, r)
+		}, 2, false},
+		{"empty stream then answer", func(n int, w http.ResponseWriter, r *http.Request) {
+			if n == 0 {
+				writeSSE(w, r)
+				return
+			}
+			ok(w, r)
+		}, 2, false},
+		{"aborted stream then answer", func(n int, w http.ResponseWriter, r *http.Request) {
+			if n == 0 {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"abgeschn\"}}]}\n\n")
+				_ = http.NewResponseController(w).Flush()
+				panic(http.ErrAbortHandler)
+			}
+			ok(w, r)
+		}, 2, false},
+		{"always 503", func(_ int, w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}, 3, true},
+		{"401", func(_ int, w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}, 1, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := &answerServer{reply: c.reply}
+			res, err := GenerateAnswer(ctx, answerResolver(t, s), nil, "q", "s", "", "medium")
+			if (err != nil) != c.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			if err == nil && res.Content != "Antwort." {
+				t.Errorf("content = %q", res.Content)
+			}
+			if n := len(s.requests()); n != c.requests {
+				t.Errorf("%d requests, want %d", n, c.requests)
+			}
+		})
+	}
+}
+
+// Oracle: a caller that goes away gets its context error, not a truncated
+// answer.
+func TestGenerateAnswer_Cancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &answerServer{reply: func(_ int, w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"abgeschn\"}}]}\n\n")
+		_ = http.NewResponseController(w).Flush()
+		cancel()
+		<-r.Context().Done()
+	}}
+	res, err := GenerateAnswer(ctx, answerResolver(t, s), nil, "q", "s", "", "medium")
+	if !errors.Is(err, context.Canceled) || res != nil {
+		t.Errorf("got %v, %v; want context.Canceled", res, err)
+	}
+	if n := len(s.requests()); n != 1 {
+		t.Errorf("%d requests, want 1", n)
+	}
+}

@@ -74,9 +74,8 @@ func recordingModel(t *testing.T) (*ai.ConfigResolver, func() []modelCall) {
 
 // Oracle: developer ruling 14.12.2026 — the plugin asking for no reasoning,
 // in a KB whose active role requires it, still gets a thinking answer: the
-// stream asks for "medium" and switches thinking on, the unary call does not
-// switch thinking off. In a role that does not require it, both run without
-// thinking.
+// streamed and the non-streamed answer ask for "medium" and switch thinking
+// on. In a role that does not require it, both run without thinking.
 func TestPipelineAnswerer_RoleRequiresReasoning(t *testing.T) {
 	ctx := context.Background()
 	for _, required := range []bool{true, false} {
@@ -88,7 +87,7 @@ func TestPipelineAnswerer_RoleRequiresReasoning(t *testing.T) {
 		}
 		for range ch {
 		}
-		if _, err := a.Generate(ctx, "kb-1", nil, "Frage", "System", false); err != nil {
+		if _, err := a.Generate(ctx, "kb-1", nil, "Frage", "System", ""); err != nil {
 			t.Fatalf("generate: %v", err)
 		}
 		got := calls()
@@ -100,8 +99,8 @@ func TestPipelineAnswerer_RoleRequiresReasoning(t *testing.T) {
 			if stream.effort != "medium" || stream.enableThinking == nil || !*stream.enableThinking {
 				t.Errorf("stream in a role that requires reasoning = %+v, want effort medium and thinking on", stream)
 			}
-			if unary.enableThinking != nil && !*unary.enableThinking {
-				t.Errorf("unary call in a role that requires reasoning switched thinking off")
+			if unary.effort != "medium" || unary.enableThinking == nil || !*unary.enableThinking {
+				t.Errorf("Generate in a role that requires reasoning = %+v, want effort medium and thinking on", unary)
 			}
 			continue
 		}

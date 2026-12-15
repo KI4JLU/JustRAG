@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -49,16 +51,17 @@ func effortRecorder(t *testing.T) (*ai.ConfigResolver, func() []string) {
 }
 
 // Oracle: developer ruling 14.12.2026 — this surface asks for no reasoning,
-// except in a KB whose role requires it: then the streamed answer asks for
-// "medium".
+// except in a KB whose role requires it: then the answer, streamed or
+// not, asks for "medium".
 func TestChatCompletions_RoleRequiresReasoning(t *testing.T) {
-	for _, required := range []bool{true, false} {
+	for _, c := range []struct{ required, stream bool }{{true, true}, {false, true}, {true, false}, {false, false}} {
+		required := c.required
 		store := &mockStore{kbByID: &kbaccess.KnowledgeBase{ID: testKBID}, kbRole: kbaccess.RoleView, requiresReasoning: required}
 		resolver, efforts := effortRecorder(t)
 		h := openaicompat.NewHandler(store, resolver, oneChunkSearcher{})
 		req := newRequest(http.MethodPost, "/openai/v1/chat/completions", map[string]any{
 			"model":    "kb-" + testKBID,
-			"stream":   true,
+			"stream":   c.stream,
 			"messages": []map[string]string{{"role": "user", "content": "Frist?"}},
 		})
 		req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: testUserID, Role: "user"}))
@@ -67,12 +70,18 @@ func TestChatCompletions_RoleRequiresReasoning(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
 		}
-		want := ""
-		if required {
-			want = "medium"
+		want := []string{""}
+		switch {
+		case required:
+			want = []string{"medium"}
+		case !c.stream:
+			want = nil // the unary request
 		}
-		if got := efforts(); len(got) != 1 || got[0] != want {
-			t.Errorf("required=%v: streamed reasoning_effort = %q, want [%q]", required, got, want)
+		if got := efforts(); !slices.Equal(got, want) {
+			t.Errorf("%+v: streamed reasoning_effort = %q, want %q", c, got, want)
+		}
+		if !strings.Contains(rr.Body.String(), "Antwort.") {
+			t.Errorf("%+v: no answer in %s", c, rr.Body.String())
 		}
 	}
 }

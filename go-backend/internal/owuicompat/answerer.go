@@ -25,7 +25,7 @@ type Answerer interface {
 	// Stream generates the answer; kbID "" uses the global default model.
 	Stream(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt, reasoningEffort string, temperature float64) (<-chan ai.StreamEvent, error)
 	// Generate is the non-streaming variant.
-	Generate(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt string, wantReasoning bool) (string, error)
+	Generate(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt, effort string) (string, error)
 }
 
 // KBPromptReader loads a KB's system prompt and whether its role requires
@@ -96,13 +96,13 @@ func (p *pipelineAnswerer) Stream(ctx context.Context, kbID string, history []ai
 	return ai.StreamCompletionWithHistory(ctx, p.resolver, history, prompt, systemPrompt, kbID, effort, temp)
 }
 
-func (p *pipelineAnswerer) Generate(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt string, wantReasoning bool) (string, error) {
-	wantReasoning = wantReasoning || p.requiresReasoning(ctx, kbID)
-	if !wantReasoning {
+func (p *pipelineAnswerer) Generate(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt, effort string) (string, error) {
+	effort = kbbehavior.ReasoningLevelFor(effort, effort == "" && p.requiresReasoning(ctx, kbID))
+	if effort == "" {
 		// Reasoning off means off: a reasoning-flagged model thinks by default.
 		ctx = ai.WithoutThinking(ctx)
 	}
-	res, err := ai.GenerateCompletionWithHistory(ctx, p.resolver, history, prompt, systemPrompt, kbID, wantReasoning)
+	res, err := ai.GenerateAnswer(ctx, p.resolver, history, prompt, systemPrompt, kbID, effort)
 	if err != nil {
 		return "", err
 	}
