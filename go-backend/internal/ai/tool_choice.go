@@ -18,7 +18,7 @@ func mustCallTool(req ChatRequest) bool { return req.ToolChoice == "required" }
 // and alone. Only when the request without it is refused too may the caller
 // blame chat_template_kwargs: an endpoint that refuses tool_choice, or the two
 // together, must not be remembered as one that does not know the thinking
-// switch. The rejection itself is not remembered; it costs one request a turn.
+// switch. The rejection itself is not remembered; it costs one request a call.
 func openToolStream(ctx context.Context, client *Client, req ChatRequest) (<-chan StreamChunk, ChatRequest, error) {
 	ch, err := client.StreamChatCompletion(ctx, req)
 	if err == nil || !mustCallTool(req) || !rejectedRequestParams(err) {

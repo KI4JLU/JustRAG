@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -529,40 +530,113 @@ func docTurn() *codeexec.Turn {
 	return turn
 }
 
-// With a document and code_exec the first call must use a tool; no other call
-// must, or the agent could never answer.
-func TestTopicAgentFirstCallNeedsTool(t *testing.T) {
+// strictCodeRegistry is topicAgentRegistry with a code_exec that refuses an
+// empty program, as the real one does.
+func strictCodeRegistry(t *testing.T) *mcp.Registry {
+	reg := topicAgentRegistry(t, "code_exec")
+	reg.RegisterBuiltin(mcp.Tool{Name: "code_exec", Description: "code_exec", InputSchema: json.RawMessage(`{"type":"object"}`), Origin: "builtin",
+		Handler: mcp.ToolHandlerFunc(func(_ context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
+			var args struct{ Code string }
+			if json.Unmarshal(raw, &args) != nil || args.Code == "" {
+				return mcp.ToolResult{}, &mcp.VisibleError{Msg: "The code did not run: it is empty."}
+			}
+			return mcp.ToolResult{Text: "The code ran.", Meta: map[string]any{mcp.MetaStdout: "1\n"}}, nil
+		})})
+	return reg
+}
+
+// offers names the tools of every request, "!" marking those that must call one.
+func offers(fc *agentFakeClient) (out []string) {
+	for _, r := range fc.requests() {
+		names := toolNames(r)
+		slices.Sort(names)
+		s := strings.Join(names, " ")
+		if r.ToolChoice != nil {
+			s = fmt.Sprint(r.ToolChoice, "! ", s)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// With a document the agent has only code_exec, and must call it, until code
+// ran, for two calls at most: a model that had to call some tool computed
+// "30-1" with the calculator and never opened the document.
+func TestTopicAgentOpensDocumentFirst(t *testing.T) {
+	const (
+		only = "required! code_exec"
+		full = "calculator chunk_read code_exec document_outline kb_search"
+		none = "" // the final retry has no tools
+	)
+	code := topicToolTurn("c", "code_exec", `{"code":"print(1)"}`)
+	empty := topicToolTurn("c", "code_exec", `{"code":""}`)
+	invalid := topicToolTurn("c", "code_exec", `{"code":`)
+	calc := topicToolTurn("c", "calculator", `{"query":"30-1"}`)
+	unknown := topicToolTurn("c", "open_file", `{}`)
 	for name, tc := range map[string]struct {
-		turn   *codeexec.Turn
-		skip   []string
-		forced bool
+		turn  *codeexec.Turn
+		turns [][]ai.StreamChunk
+		want  []string
 	}{
-		"document":                      {docTurn(), nil, true},
-		"no document":                   {codeexec.NewTurn("u1", nil), nil, false},
-		"no sandbox":                    {nil, nil, false},
-		"document, code_exec not there": {docTurn(), []string{"code_exec"}, false},
+		"code ran":          {docTurn(), [][]ai.StreamChunk{code, calc, emptyTurn()}, []string{only, full, full, none}},
+		"calculator named":  {docTurn(), [][]ai.StreamChunk{calc, calc, calc, emptyTurn()}, []string{only, only, full, full, none}},
+		"then code":         {docTurn(), [][]ai.StreamChunk{calc, code, emptyTurn()}, []string{only, only, full, none}},
+		"unknown tool":      {docTurn(), [][]ai.StreamChunk{unknown, code, emptyTurn()}, []string{only, only, full, none}},
+		"empty code":        {docTurn(), [][]ai.StreamChunk{empty, empty, emptyTurn()}, []string{only, only, full, none}},
+		"invalid arguments": {docTurn(), [][]ai.StreamChunk{invalid, code, emptyTurn()}, []string{only, only, full, none}},
+		"text only":         {docTurn(), [][]ai.StreamChunk{emptyTurn()}, []string{only, none}},
+		"no document":       {codeexec.NewTurn("u1", nil), [][]ai.StreamChunk{calc, emptyTurn()}, []string{full, full, none}},
+		"no sandbox this turn": {nil, [][]ai.StreamChunk{calc, emptyTurn()}, []string{
+			"calculator chunk_read document_outline kb_search", "calculator chunk_read document_outline kb_search", none}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The run ends empty, so the last request is the final retry.
-			fc := &agentFakeClient{turns: [][]ai.StreamChunk{topicToolTurn("call-1", "calculator", `{"query":"1"}`), emptyTurn(), agentTextTurn("Ok.")}}
+			fc := &agentFakeClient{turns: append(slices.Clone(tc.turns), agentTextTurn("Ok."))}
 			p := topicAgentTestParams(false)
 			p.CodeTurn = tc.turn
 			var rec topicRecorder
-			if _, err := topicAgentHandler(fc, topicAgentRegistry(t, tc.skip...)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep); err != nil {
+			res, err := topicAgentHandler(fc, strictCodeRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+			if err != nil {
 				t.Fatal(err)
 			}
-			want := []any{nil, nil, nil}
-			if tc.forced {
-				want[0] = "required"
+			if got := offers(fc); !slices.Equal(got, tc.want) {
+				t.Errorf("offered per call:\n%q, want\n%q", got, tc.want)
 			}
-			var got []any
-			for _, r := range fc.requests() {
-				got = append(got, r.ToolChoice)
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("tool_choice per call = %v, want %v", got, want)
+			// A call from the restricted request runs like any other.
+			if name == "code ran" && (res.CodeRuns != 1 || res.ToolCounts["calculator"] != 1) {
+				t.Errorf("result = %+v", res)
 			}
 		})
+	}
+}
+
+// Turns share the handler and the registry; restricting one must not show in
+// another (run with -race).
+func TestTopicAgentParallelTurnsKeepTheirTools(t *testing.T) {
+	h := topicAgentHandler(nil, strictCodeRegistry(t))
+	clients := make([]*agentFakeClient, 8)
+	var next atomic.Int32
+	h.topicAgent.modelFor = func(context.Context, string, string) (*adkbridge.Model, error) {
+		return adkbridge.NewModel(clients[next.Add(1)-1], "gemma"), nil
+	}
+	for i := range clients {
+		clients[i] = &agentFakeClient{turns: [][]ai.StreamChunk{topicToolTurn("c", "code_exec", `{"code":"print(1)"}`), agentTextTurn("Ok.")}}
+	}
+	var wg sync.WaitGroup
+	for range clients {
+		wg.Go(func() {
+			p := topicAgentTestParams(false)
+			p.CodeTurn = docTurn()
+			var rec topicRecorder
+			if _, err := h.runTopicAgent(context.Background(), p, rec.onContent, rec.onStep); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	for _, fc := range clients {
+		if got := offers(fc); !slices.Equal(got, []string{"required! code_exec", "calculator chunk_read code_exec document_outline kb_search"}) {
+			t.Errorf("offered per call = %q", got)
+		}
 	}
 }
 
@@ -590,6 +664,9 @@ func TestTopicAgentToolChoiceRejectedStillAnswers(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
 		choices = append(choices, body["tool_choice"])
+		if n := strings.Count(string(raw), `"type":"function"`); n != 1 || !strings.Contains(string(raw), `"name":"code_exec"`) {
+			t.Errorf("a request offers %d tools, want code_exec only: %s", n, raw)
+		}
 		if body["tool_choice"] != nil {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
@@ -614,17 +691,27 @@ func TestTopicAgentToolChoiceRejectedStillAnswers(t *testing.T) {
 	}
 }
 
-// The forced call works on copies: ADK's config stays as it was, and the
-// final retry of that call has no tool config left.
+// The restricted call works on copies: the config and tool list of ADK and of
+// the final retry stay whole, and the retry has no tool config left.
 func TestTopicAgentToolConfigIsNotShared(t *testing.T) {
-	cfg := &genai.GenerateContentConfig{}
-	req := &model.LLMRequest{Config: cfg}
-	r := &topicAgentRun{toolFirst: true}
+	tl := &genai.Tool{FunctionDeclarations: []*genai.FunctionDeclaration{{Name: "calculator"}, {Name: "code_exec"}, {Name: "kb_search"}}}
+	cfg := &genai.GenerateContentConfig{Tools: []*genai.Tool{tl}}
+	req := &model.LLMRequest{Config: cfg, Tools: map[string]any{"calculator": 1, "code_exec": 1, "kb_search": 1}}
+	r := &topicAgentRun{codeFirst: true}
 	if _, err := r.beforeModel(nil, req); err != nil {
 		t.Fatal(err)
 	}
-	if req.Config.ToolConfig == nil || cfg.ToolConfig != nil {
-		t.Errorf("request tool config %v, shared config %v", req.Config.ToolConfig, cfg.ToolConfig)
+	if req.Config.ToolConfig == nil || len(req.Config.Tools) != 1 || len(req.Config.Tools[0].FunctionDeclarations) != 1 ||
+		req.Config.Tools[0].FunctionDeclarations[0].Name != "code_exec" {
+		t.Errorf("request config = %+v", req.Config)
+	}
+	var names []string
+	for _, d := range tl.FunctionDeclarations {
+		names = append(names, d.Name)
+	}
+	if cfg.ToolConfig != nil || len(cfg.Tools) != 1 || cfg.Tools[0] != tl || !slices.Equal(names, []string{"calculator", "code_exec", "kb_search"}) ||
+		r.lastReq.Config != cfg || len(req.Tools) != 3 {
+		t.Errorf("shared state changed: config %+v, declarations %v, %d tools", cfg, names, len(req.Tools))
 	}
 	if got := withoutTools(req.Config).ToolConfig; got != nil {
 		t.Errorf("a call without tools keeps the tool config %v", got)
