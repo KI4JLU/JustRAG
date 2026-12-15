@@ -221,7 +221,7 @@ describe('paged sidebar history', () => {
     const event = { chatId: '50', kbId: 'kb', turn: { id: 'turn', status: 'running' as const, reason: null, revision: 0 }, unread: false };
     vi.mocked(splitLeadingEmoji).mockClear();
     act(() => turns.receive(event));
-    expect(marker(row)).toEqual(['running', 'chatTurnRunning']);
+    expect(marker(row)).toEqual(['running', 'workStateWorking']);
     expect(vi.mocked(splitLeadingEmoji)).toHaveBeenCalledExactlyOnceWith('History 51');
     act(() => turns.receive({ ...event, turn: { ...event.turn, status: 'finished', revision: 1 }, unread: true }));
     expect(marker(row)).toEqual(['unread', 'chatTurnUnread']);
@@ -237,9 +237,9 @@ describe('paged sidebar history', () => {
     // An agent's open question stays on the row after the chat was read.
     const paused = { id: 'paused', status: 'finished' as const, reason: null, revision: 3, approvalPending: true };
     act(() => turns.receive({ ...event, turn: paused, unread: false }));
-    expect(marker(row)).toEqual(['attention', 'chatTurnNeedsInput']);
+    expect(marker(row)).toEqual(['attention', 'workStateWaiting']);
     act(() => turns.receive({ ...event, turn: { ...paused, id: 'resumed', status: 'running', approvalPending: undefined }, unread: false }));
-    expect(marker(row)).toEqual(['running', 'chatTurnRunning']);
+    expect(marker(row)).toEqual(['running', 'workStateWorking']);
     expect(titles()).toEqual(longHistory.map(chat => chat.title));
     expect(requests()).toHaveLength(5);
   });

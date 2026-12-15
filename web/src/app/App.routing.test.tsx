@@ -1288,7 +1288,7 @@ describe('Atlas agent chat in the shell', () => {
     window.history.replaceState(null, '', chatUrl(C9));
     const app = render(<App />);
     const show = await screen.findByRole('button', { name: new RegExp('^' + translations.agentShowCode.de) }, SLOW);
-    expect(screen.getByPlaceholderText(translations.agentWaiting.de)).toBeDisabled();
+    expect(screen.getByPlaceholderText(translations.workStateWaiting.de)).toBeDisabled();
     if (!allowChat) expect(screen.queryByRole('button', { name: translations.agentAllowChat.de })).toBeNull();
     show.focus();
     await userEvent.keyboard('{Enter}');
@@ -1493,8 +1493,10 @@ describe('Atlas agent chat in the shell', () => {
     enable(url => url.endsWith(`/api/chats/${C9}`) ? { ...entry, canSend: false, sendDisabledReason: 'step_limit_reached' } : undefined);
     window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
+    // After a reload the step limit is the same request card as live (KI4JLU/Atlas#361), the composer switched off.
     expect(await screen.findByText(translations.agentLimitTitle.de, {}, SLOW)).toBeVisible();
-    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    expect(screen.getByTestId('agent-step-limit')).toBeVisible();
+    expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toBeDisabled();
     expect(screen.queryByRole('button', { name: translations.agentTopic.de })).toBeNull();
     screen.getByRole('button', { name: translations.agentStartNew.de }).focus();
     await userEvent.keyboard('{Enter}');

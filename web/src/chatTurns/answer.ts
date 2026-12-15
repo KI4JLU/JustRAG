@@ -1,4 +1,5 @@
 import type { AgentInterrupt } from './agent';
+import { withThinking } from './toolSteps';
 import type { Message, TrajectoryEvent } from '../types';
 import { addMessageToTree, remapMessageId, removeSubtree, updateMessageInTree } from '../utils/messageTree';
 
@@ -59,8 +60,9 @@ export function applyAnswerFrame(answer: TurnAnswer, event: Record<string, unkno
     if (Array.isArray(event.sources)) patch.sources = event.sources as Message['sources'];
     if (typeof event.reasoning === 'string') {
       patch.reasoning = (patch.reasoning ?? '') + event.reasoning;
-      const trajectory = patch.trajectory ?? [];
-      if (!trajectory.some(e => e.stage === 'reasoning')) patch.trajectory = [...trajectory, { stage: 'reasoning' }];
+      // Each stretch of thinking is its own step, with its text, as the server stores it.
+      // A resumed answer continues the paused one's steps (mergeTurnAnswer seeds them).
+      if (event.reasoning) patch.trajectory = withThinking(patch.trajectory ?? answer.optimisticAnswer?.trajectory ?? [], event.reasoning);
     }
     if (event.structuredTable) patch.structured_table = event.structuredTable as Message['structured_table'];
     if (Array.isArray(event.conflicts)) patch.conflicts = event.conflicts as Message['conflicts'];
@@ -122,5 +124,7 @@ export function mergeTurnAnswer(tree: Map<string, Message>, turn: TurnAnswer): M
       tree.set(id, { ...tree.get(id)!, parentMessageId: enhancedId });
     }
   }
-  return updateMessageInTree(tree, id, patch);
+  // A resumed answer shows the paused answer's steps until its own arrive.
+  const seeded = patch.trajectory == null && optimisticAnswer?.trajectory ? { ...patch, trajectory: optimisticAnswer.trajectory } : patch;
+  return updateMessageInTree(tree, id, seeded);
 }

@@ -3,6 +3,7 @@ import { RIGHT_LABEL_KEY } from '../../utils/kbRoleRights';
 import { GLOSSARY_RIGHT_LABEL_KEY } from '../../utils/glossaryRoleRights';
 import { MCP_BUILTIN_LABELS } from './mcpServers';
 import { AGENT_SEARCH_KEYS } from './agentSections';
+import { AGENT_TOOL_KEYS } from './agentSettings';
 
 /*
  * What the admin dialog's search matches besides a section's name: the labels of the fields,
@@ -28,7 +29,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     ],
     agents: [
         'adminTabAgents', 'adminAtlasAgent', 'admAgentChat', 'admAgentGate', 'admAgentApproval',
-        'asstName', 'asstDescription', 'admAgentModel', 'admAgentTools', 'admAgentCode', 'admAgentTopicSearch',
+        'asstName', 'asstDescription', 'admAgentModel', 'admAgentTools', ...AGENT_TOOL_KEYS,
         'plugins', 'pluginAdd', 'pluginSources', 'pluginSource', 'pluginAvailability', 'pluginOverview', 'pluginRepo', 'pluginBranch', 'pluginSync', 'pluginEnabled',
         'pluginCredentials', 'pluginGitUsername', 'pluginGitToken', 'pluginClearGitToken', 'pluginAutomaticSync', 'pluginSchedule', 'pluginAutoActivate',
         'pluginManual', 'pluginNightly', 'pluginWebhook', 'pluginWebhookUrl', 'pluginWebhookSecret', 'pluginWebhookRotate',

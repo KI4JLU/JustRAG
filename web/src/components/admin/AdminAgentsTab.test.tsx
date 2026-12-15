@@ -75,9 +75,8 @@ it('loads the main agent even when its availability is off and displays its runt
     expect(await screen.findByDisplayValue('Beratung')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Verfügbar für' })).toHaveTextContent('Aus');
     expect(screen.getByText('active-answer-model')).toBeVisible();
-    expect(screen.getByText('code_exec, kb_search, memory_read')).toBeVisible();
-    expect(screen.getByText('Nicht verfügbar')).toBeVisible();
-    expect(screen.getByText('Verfügbar mit angehängtem Thema')).toBeVisible();
+    // An older server without tool levels shows no tool section.
+    expect(screen.queryByText('Lesende Werkzeuge')).toBeNull();
     expect(save()).toBeDisabled();
 });
 
@@ -294,4 +293,82 @@ it('retries a failed agent load while keeping a staged approval change', async (
     await screen.findByDisplayValue('Beratung');
     expect(approval()).not.toBeChecked();
     expect(save()).toBeEnabled();
+});
+
+const web = { search_max_uses: 5, fetch_max_uses: 5, allowed_domains: [], blocked_domains: [], location: { city: '', region: '', country: '' } };
+const toolAgent: AdminAgent = {
+    ...agent,
+    settings: { ...agent.settings, tools: { kb_search: 'allow', web_search: 'ask_chat', code_exec: 'ask_chat' }, web },
+    defaults: { ...agent.defaults, tools: { kb_search: 'allow', web_search: 'ask_chat', code_exec: 'ask_chat' }, web },
+    tool_status: [
+        { name: 'kb_search', group: 'read', level: 'allow', default: 'allow', available: true, condition: 'needs_topic' },
+        { name: 'web_search', group: 'read', level: 'ask_chat', default: 'ask_chat', available: false, reason: 'web_search_not_configured' },
+        { name: 'code_exec', group: 'act', level: 'ask_chat', default: 'ask_chat', available: false, reason: 'sandbox_unavailable' },
+    ],
+};
+const choose = async (label: string, option: string) => {
+    fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+    await userEvent.click(await screen.findByRole('option', { name: option }));
+};
+
+it('shows each tool with its level and the reason it cannot run, and saves levels and web options', async () => {
+    responses({ agent_chat_enabled: 'true' }, toolAgent);
+    await open();
+    await screen.findByDisplayValue('Beratung');
+    expect(screen.getByText('Lesende Werkzeuge')).toBeVisible();
+    expect(screen.getByText('Nur in Chats mit angehängtem Thema.')).toBeVisible();
+    expect(screen.getByText('Nicht verfügbar: API-Schlüssel oder Suchmaschinen-ID fehlt (Suche).')).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Im Web suchen' })).toHaveTextContent('Pro Chat fragen');
+    // The read group mixes levels; setting the group sets every row of it.
+    expect(screen.getByRole('combobox', { name: 'Alle Lesende Werkzeuge' })).toHaveTextContent('Unterschiedlich');
+    await choose('Alle Lesende Werkzeuge', 'Immer fragen');
+    expect(screen.getByRole('combobox', { name: 'Im Thema suchen' })).toHaveTextContent('Immer fragen');
+    await choose('Python ausführen', 'Blockiert');
+    expect(screen.getByText('Blockiert: der Agent bekommt dieses Werkzeug nicht.')).toBeVisible();
+    edit(screen.getByRole('textbox', { name: 'Websuchen pro Antwort' }), '3');
+    await choose('Domains', 'Nur diese Domains');
+    edit(screen.getByRole('textbox', { name: 'Domainliste' }), 'Uni-Giessen.de\n\n');
+    edit(screen.getByRole('textbox', { name: 'Land' }), 'de');
+    await userEvent.click(save());
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(updateUrl, expect.objectContaining({
+        tools: { kb_search: 'ask', web_search: 'ask', code_exec: 'block' },
+        web: { ...web, search_max_uses: 3, allowed_domains: ['uni-giessen.de'], location: { city: '', region: '', country: 'DE' } },
+    }));
+});
+
+it('refuses invalid web options before saving', async () => {
+    responses({ agent_chat_enabled: 'true' }, toolAgent);
+    await open();
+    await screen.findByDisplayValue('Beratung');
+    edit(screen.getByRole('textbox', { name: 'Websuchen pro Antwort' }), '21');
+    await choose('Domains', 'Alle außer diesen');
+    edit(screen.getByRole('textbox', { name: 'Domainliste' }), 'https://x.de/path');
+    edit(screen.getByRole('textbox', { name: 'Land' }), 'Deutschland');
+    await userEvent.click(save());
+    expect(axios.put).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: 'Websuchen pro Antwort' })).toHaveFocus();
+    for (const field of ['Websuchen pro Antwort', 'Domainliste', 'Land']) {
+        expect(screen.getByRole('textbox', { name: field })).toHaveAttribute('aria-invalid', 'true');
+    }
+});
+
+it('needs a domain for a domain list and keeps unreadable web options off on an unrelated save', async () => {
+    responses({ agent_chat_enabled: 'true' }, { ...toolAgent, web_invalid: true });
+    // The server answers a save with the full settings, web defaults included.
+    vi.mocked(axios.put).mockImplementation(async (_url, data) => ({ data: { ...toolAgent.settings, ...(data as object) } }));
+    await open();
+    await screen.findByDisplayValue('Beratung');
+    expect(screen.getByText(translations.admAgentWebInvalid.de)).toBeVisible();
+    edit(name(), 'Neu');
+    await userEvent.click(save());
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(updateUrl, expect.not.objectContaining({ web: expect.anything() }));
+    await choose('Domains', 'Nur diese Domains');
+    await userEvent.click(save());
+    expect(axios.put).toHaveBeenCalledOnce();
+    expect(screen.getByRole('textbox', { name: 'Domainliste' })).toHaveAttribute('aria-invalid', 'true');
+    for (const bad of ['a..de', '-x.de']) {
+        edit(screen.getByRole('textbox', { name: 'Domainliste' }), bad);
+        await userEvent.click(save());
+        expect(axios.put).toHaveBeenCalledOnce();
+    }
 });

@@ -1,8 +1,9 @@
+import { SeededThinking, ToolStepTracker } from './toolSteps';
 import { PluginActivityTracker } from './pluginActivity';
 import { agentAttachments, approvalKey, postAgentTurn, type AgentActivity, type AgentCheckpoint, type AgentResume, type QuestionApproval } from './agent';
 import { httpErrorFrom } from '../utils/userErrors';
 import { API_BASE_URL, authFetch } from '../api';
-import type { ChatEntry, ChatTurnEvent, ChatTurnReason, ChatTurnStatus, ChatTurnSummary, Message } from '../types';
+import type { ChatEntry, ChatTurnEvent, ChatTurnReason, ChatTurnStatus, ChatTurnSummary, Message, TrajectoryEvent } from '../types';
 import { nextChatRead } from '../utils/chatReadSequence';
 import { buildMessageMap, getPathToRoot } from '../utils/messageTree';
 import { applyAnswerFrame, reconcileAnswerPatch, savedAnswerMetadata, type TurnAnswer } from './answer';
@@ -23,6 +24,8 @@ interface TurnSnapshot {
   stateSnapshot?: { snapshot?: AgentCheckpoint & { contextCompacting?: boolean } };
   approvalPending?: boolean;
   queued?: boolean;
+  /** When a running turn's work started (ISO), for the work log's clock after a reload. */
+  workStartedAt?: string;
 }
 
 interface OptimisticMessages {
@@ -122,6 +125,11 @@ class TurnRequestError extends Error {
 
 /** One store per signed-in app. Answer frames and sidebar summaries have
  * separate subscriptions, so tokens never invalidate the history list. */
+/** The steps of a live answer so far; a resumed answer starts from the paused one's. */
+function liveSteps(answer: TurnAnswer): TrajectoryEvent[] {
+  return answer.patch.trajectory ?? answer.optimisticAnswer?.trajectory ?? [];
+}
+
 export class ChatTurnStore {
   private markers = new Map<string, Marker>();
   private observations = new Map<string, number>();
@@ -469,8 +477,10 @@ export class ChatTurnStore {
   }
 
   // The notification stream may replace the pause card before admission returns.
+  // `steps` are the paused answer's: the resumed answer continues them, so its
+  // approved call keeps its row and gets its result there.
   async resume(chatId: string, agentId: string, key: string, choices: AgentResume[], language: string,
-    kbId: string | undefined, optimistic: QuestionApproval[], admitted: () => void) {
+    kbId: string | undefined, optimistic: QuestionApproval[], steps: TrajectoryEvent[] | undefined, admitted: () => void) {
     if (this.resuming.has(chatId)) return;
     const controller = new AbortController();
     this.resuming.set(chatId, controller);
@@ -482,8 +492,11 @@ export class ChatTurnStore {
       if (!response.ok) throw await httpErrorFrom(response);
       const id = response.headers.get('X-Chat-Turn-Id');
       if (!id || response.headers.get('X-Chat-Id') !== chatId) throw new Error('missing admission');
+      const trajectory = steps?.filter(step => step.stage !== 'agent_worked');
+      this.accept(chatId, id, response, controller, { answer: { role: 'ai', content: '', ...(trajectory?.length && { trajectory }) } }, true);
+      // After the resumed answer is in the tree: selecting its question first would show
+      // the question without an answer for one render.
       admitted();
-      this.accept(chatId, id, response, controller, { answer: { role: 'ai', content: '' } }, true);
     } catch (error) {
       this.discardPendingApprovals(chatId, optimistic);
       if (!controller.signal.aborted) throw error;
@@ -597,6 +610,7 @@ export class ChatTurnStore {
       turnStatus: snapshot.status,
       turnReason: snapshot.reason ?? null,
       turnQueued: snapshot.status === 'running' && snapshot.queued === true,
+      turnWorkStartedAt: snapshot.status === 'running' && snapshot.workStartedAt ? Date.parse(snapshot.workStartedAt) || undefined : undefined,
       pluginActivity: undefined,
       // Reset fields from discarded frames when replacing a checkpoint.
       ...savedAnswerMetadata(last), ...(files && { attachments: agentAttachments(files) }), isDeepSearch: last?.isDeepSearch,
@@ -638,6 +652,9 @@ export class ChatTurnStore {
     const path = turnPath(chatId, turnId);
     let response = first;
     let plugins = new PluginActivityTracker();
+    let tools = new ToolStepTracker();
+    // Set on a reattach: the reloaded answer may hold thinking the stream replays.
+    let thinking: SeededThinking | undefined;
     // AG-UI POSTs carry the chat and turn IDs in headers, but no admitted
     // frame. Match the optimistic bubbles to the stored IDs at the checkpoint.
     let reload = !!first && !!attachment.agui;
@@ -654,7 +671,10 @@ export class ChatTurnStore {
             return;
           }
           plugins = new PluginActivityTracker();
+          tools = new ToolStepTracker();
           await this.applySnapshot(chatId, snapshot, attachment);
+          const reattached = this.answers.get(chatId)?.get(turnId);
+          thinking = reattached ? new SeededThinking(liveSteps(reattached)) : undefined;
           if (snapshot.status !== 'running' && !snapshot.postResponsePending) {
             await response?.body?.cancel();
             return;
@@ -749,16 +769,20 @@ export class ChatTurnStore {
               }
             } else if (typeof event.type === 'string' && event.type.startsWith('TOOL_CALL_') && !answer.reconciled) {
               const pluginActivity = plugins.receive(event);
-              if (pluginActivity !== answer.patch.pluginActivity) {
-                // A named skill becomes a step at once; the stored answer carries the same step.
-                const steps = answer.patch.trajectory ?? [];
+              // Each tool call is a step at once; the stored answer carries the same steps.
+              const called = tools.receive(event, liveSteps(answer));
+              if (pluginActivity !== answer.patch.pluginActivity || called) {
+                // A named skill becomes a step at once too.
+                const steps = called ?? liveSteps(answer);
                 const skill = pluginActivity?.kind === 'skill' ? pluginActivity.name : undefined;
                 const trajectory = skill && !steps.some(step => step.stage === 'agent_skill_load' && step.query === skill)
-                  ? [...steps, { stage: 'agent_skill_load', query: skill }] : answer.patch.trajectory;
+                  ? [...steps, { stage: 'agent_skill_load', query: skill }] : called ?? answer.patch.trajectory;
                 this.publish(chatId, { ...answer, patch: { ...answer.patch, pluginActivity, trajectory } });
               }
             } else if (event.type === 'REASONING_MESSAGE_CONTENT') {
-              this.publish(chatId, applyAnswerFrame(answer, { reasoning: event.delta }));
+              // Each stretch of thinking is a step of its own, between the tool calls (applyAnswerFrame).
+              const delta = typeof event.delta === 'string' && thinking ? thinking.receive(event.messageId, event.delta) : event.delta;
+              if (delta) this.publish(chatId, applyAnswerFrame(answer, { reasoning: delta }));
             }
             return;
           }

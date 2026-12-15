@@ -157,10 +157,13 @@ describe('ChatView — message footer', () => {
 
   // Oracle: Sten's decision (2026-12-07) — a stopped answer gets no
   // "Continue" action; the user writes a follow-up.
-  it('shows the stopped notice without an action', () => {
+  // Oracle: KI4JLU/Atlas#361 point 8 — a stop is the work log's header state, not a separate notice.
+  it('says stopped in the work log, without a notice or an action', () => {
     messages = [{ ...answer, turnStatus: 'stopped' }];
     render(<ChatView />);
-    expect(screen.getByText('chatTurnStopped')).toBeVisible();
+    expect(screen.getByTestId('work-log')).toHaveAttribute('data-state', 'stopped');
+    expect(screen.getByTestId('work-log-header')).toHaveTextContent('workStateStopped');
+    expect(screen.queryByText('chatTurnStopped')).toBeNull();
     expect(screen.queryByRole('button', { name: 'chatTurnContinue' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'chatTurnRetry' })).toBeNull();
   });
@@ -244,13 +247,15 @@ describe('ChatView — message footer', () => {
     }
   });
 
-  it('marks the wait for the first token with a spinner, not a thinking label', () => {
+  // Oracle: KI4JLU/Atlas#361 — the answer's work log header is the one
+  // progress line from the first second; no separate dots row.
+  it('marks the wait for the first token with the answer\'s work log header, not a separate status line', () => {
     loading = true;
     messages = [question, { id: 'temp-ai-1', role: 'ai', content: '' }];
     render(<ChatView />);
-    const line = screen.getByTestId('chat-status-line');
-    expect(within(line).getByRole('status')).toHaveTextContent('preparingAnswer');
-    expect(line).not.toHaveTextContent('thinking');
+    expect(screen.getAllByTestId('work-log-header')).toHaveLength(1);
+    expect(screen.getByTestId('work-log')).toHaveAttribute('data-state', 'working');
+    expect(screen.queryByTestId('chat-status-line')).not.toBeInTheDocument();
   });
 
   // Oracle: Sten's request (2026-12-07) — a send over the limit waits in the
@@ -260,15 +265,6 @@ describe('ChatView — message footer', () => {
     messages = [question, { id: 'temp-ai-1', role: 'ai', content: '', turnStatus: 'running', turnQueued: true }];
     render(<ChatView />);
     expect(screen.getByRole('status')).toHaveTextContent('chatTurnQueued');
-    expect(screen.queryByTestId('chat-status-line')).not.toBeInTheDocument();
-  });
-
-  it('keeps the deep-search wait distinguishable', () => {
-    loading = true;
-    messages = [question, { id: 'temp-ai-1', role: 'ai', content: '', isDeepSearch: true }];
-    render(<ChatView />);
-    const line = screen.getByTestId('chat-status-line');
-    expect(within(line).getByRole('status')).toHaveTextContent('searchingDeeper');
-    expect(line).toHaveTextContent('searchingDeeper');
+    expect(screen.getByTestId('work-log')).toHaveAttribute('data-state', 'queued');
   });
 });

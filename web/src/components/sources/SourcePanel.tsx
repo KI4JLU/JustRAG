@@ -55,7 +55,11 @@ async function downloadFile(fileId: string, fileName: string) {
 // one, so the file is read once when it may carry it.
 function useOriginUrl(target: SourcePanelTarget, fileOrigin: string | undefined, canPreview: boolean): string | undefined {
     const { source } = target;
-    const inPassages = useMemo(() => source.passages.map(p => originUrlOf(p.content ?? '')).find(Boolean), [source]);
+    // A web page the agent read opens at its own, server-checked address;
+    // a "Source:" line in its text is page content, never a link target.
+    const inPassages = useMemo(() => source.url
+        ? (/^https?:\/\//i.test(source.url) ? source.url : undefined)
+        : source.passages.map(p => originUrlOf(p.content ?? '')).find(Boolean), [source]);
     const mayCarry = !inPassages && canPreview && !!source.fileId
         && (fileOrigin === 'confluence' || fileOrigin === 'rss')
         && (source.kind === 'markdown' || source.kind === 'text' || source.kind === 'document');

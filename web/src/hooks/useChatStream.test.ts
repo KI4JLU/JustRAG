@@ -482,7 +482,9 @@ describe('useChatStream.handleSendMessage — roleId', () => {
 // reasoning frame appends one `reasoning` marker to the streaming message's
 // trajectory (the backend stores the same marker), later frames add none.
 describe('useChatStream — reasoning marker', () => {
-  it('setzt den Marker einmal, nach den Schritten davor', async () => {
+  // Oracle: the server's recorder (trajectory_record.go) — one reasoning step
+  // with its text per stretch, where it happened; agent_worked once saved.
+  it('records each stretch of thinking as a step with its text, after the steps before it', async () => {
     // aiMessageId first, as in the conflicts test above: the harness reads
     // every frame within one act(), so the tree updates are batched.
     authFetchMock.mockResolvedValueOnce(okResponse([
@@ -499,7 +501,12 @@ describe('useChatStream — reasoning marker', () => {
     });
     const ai = result.current.messageTree.get('ai-think');
     expect(ai?.reasoning).toBe('Ich prüfe die Frist.');
-    expect(ai?.trajectory?.map(e => e.stage)).toEqual(['plan', 'reasoning', 'answer']);
+    const steps = ai?.trajectory ?? [];
+    expect(steps.filter(e => e.stage !== 'agent_worked').map(e => [e.stage, e.text ?? ''])).toEqual([
+      ['plan', ''], ['reasoning', 'Ich prüfe die Frist.'], ['answer', ''],
+    ]);
+    // The save frame adds the time worked, once, as the stored answer has it.
+    expect(steps.filter(e => e.stage === 'agent_worked')).toEqual([{ stage: 'agent_worked', duration_ms: expect.any(Number) }]);
   });
 });
 

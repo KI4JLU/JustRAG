@@ -1,3 +1,4 @@
+import { withThinking } from '../chatTurns/toolSteps';
 import { postAgentTurn } from '../chatTurns/agent';
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, TrajectoryEvent, MessageConflict, MessageAttachment } from '../types';
@@ -208,6 +209,9 @@ export function useChatStream({
       }, 1000);
     };
     setLoading(true);
+    // When the turn began: the answer's agent_worked step measures from here
+    // once it is saved, as the stored answer's does on the server.
+    const turnStart = Date.now();
     // Whether the server took the turn (the question is stored from then on).
     // The composer keeps its attachments when it did not, for a retry.
     let accepted = false;
@@ -450,7 +454,16 @@ export function useChatStream({
             aiNodeId = event.aiMessageId as string;
             // Atomically remap the tree node and update the active leaf in a single state update
             // to prevent an intermediate render where activeLeafId points to a non-existent node
-            setMessageTree(prev => remapMessageId(prev, prevAiTempId, event.aiMessageId as string));
+            setMessageTree(prev => {
+              const tree = remapMessageId(prev, prevAiTempId, event.aiMessageId as string);
+              // The time worked, as the stored answer carries it (agent_worked): the work log's
+              // header reads the same before and after a reload.
+              const node = tree.get(aiNodeId);
+              if (!node || node.trajectory?.some(e => e.stage === 'agent_worked')) return tree;
+              return updateMessageInTree(tree, aiNodeId, {
+                trajectory: [...(node.trajectory ?? []), { stage: 'agent_worked', duration_ms: Math.max(1, Date.now() - turnStart) }],
+              });
+            });
             if (requestIdRef.current === thisRequestId) {
               setActiveLeafId(aiNodeId);
               if (!answerSaved && originChatId) turns?.legacyAnswerSaved(originChatId, aiNodeId);
@@ -480,15 +493,13 @@ export function useChatStream({
           if (event.reasoning) {
             setMessageTree(prev => {
               const existing = prev.get(aiNodeId);
-              // The thinking takes its place among the steps where it began
-              // — the marker the backend stores at the same point
-              // (messages.trajectory), so a reload shows the same order.
-              const trajectory = existing?.trajectory ?? [];
-              const marked = trajectory.some(e => e.stage === 'reasoning');
+              // Each stretch of thinking is a step of its own where it happened,
+              // with its text — what the backend stores (messages.trajectory),
+              // so a reload shows the same rows in the same order.
               return updateMessageInTree(prev, aiNodeId, {
                 reasoning: (existing?.reasoning || '') + (event.reasoning as string),
                 sources: aiSources,
-                ...(marked ? {} : { trajectory: [...trajectory, { stage: 'reasoning' }] }),
+                trajectory: withThinking(existing?.trajectory ?? [], event.reasoning as string),
               });
             });
           }

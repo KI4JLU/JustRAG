@@ -1,5 +1,5 @@
 import {
-    ExternalLink, FileAudio, FileImage, FilePen, FileSpreadsheet, FileText, FileType, FileVideo, Presentation, type LucideIcon,
+    ExternalLink, FileAudio, Globe, FileImage, FilePen, FileSpreadsheet, FileText, FileType, FileVideo, Presentation, type LucideIcon,
 } from 'lucide-react';
 import { Button, cn } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -19,6 +19,7 @@ const KIND_ICON: Record<SourceKind, LucideIcon> = {
     audio: FileAudio,
     video: FileVideo,
     document: FilePen,
+    web: Globe,
 };
 
 /** The 36px type tile every document source shares (preview, panel, modal). */
@@ -96,21 +97,37 @@ export function SourcePreview({ source, passage, span, totalSources, onShowAll, 
                     <SourceExcerpt content={passage.content} span={span} clamp focus={focus} layout={sheet ? 'stack' : 'grid'} />
                 </div>
             )}
-            {(onShowAll || onOpenSource) && (
+            {(onShowAll || onOpenSource || source.url) && (
                 <div className={cn('flex gap-2', sheet ? 'grid grid-cols-2' : 'justify-end')}>
                     {onShowAll && (
                         <Button type="button" variant="outline" className={cn('py-0 text-sm', sheet ? 'h-12 px-4' : 'h-8 px-3')} onClick={onShowAll}>
                             {totalSources > 1 ? fillTemplate(t('sourcesShowAll'), { count: totalSources }) : t('sourcesShowList')}
                         </Button>
                     )}
-                    {onOpenSource && (
-                        <Button type="button" className={cn('py-0 text-sm', sheet ? 'h-12 px-4' : 'h-8 px-3')} onClick={onOpenSource}>
-                            {t('openInSource')}
-                        </Button>
-                    )}
+                    {source.url ? <WebPageLink url={source.url} className={cn('py-0 text-sm', sheet ? 'h-12 px-4' : 'h-8 px-3')} />
+                        : onOpenSource && (
+                            <Button type="button" className={cn('py-0 text-sm', sheet ? 'h-12 px-4' : 'h-8 px-3')} onClick={onOpenSource}>
+                                {t('openInSource')}
+                            </Button>
+                        )}
                 </div>
             )}
         </div>
+    );
+}
+
+/** Opens a cited web page in a new tab; the page never learns where the link was. */
+function WebPageLink({ url, className, variant, size }: { url: string; className?: string; variant?: 'ghost'; size?: 'sm' }) {
+    const { t } = useTheme();
+    // Only http(s): a stored address is page data, never a javascript: link.
+    if (!/^https?:\/\//i.test(url)) return null;
+    return (
+        <Button asChild variant={variant} size={size} className={className}>
+            <a href={url} target="_blank" rel="noopener noreferrer">
+                <ExternalLink className="size-4" aria-hidden="true" />
+                {t('sourceOpenWebPage')}
+            </a>
+        </Button>
     );
 }
 
@@ -124,7 +141,7 @@ export function SourcePreview({ source, passage, span, totalSources, onShowAll, 
 function CompactPreview({ source, passage, span, onOpenSource, titleId, focus, notice }: Omit<SourcePreviewProps, 'variant'>) {
     const { t } = useTheme();
     const Icon = KIND_ICON[source.kind];
-    const chip = typeChip(source.fileName);
+    const chip = source.url ? null : typeChip(source.fileName);
     return (
         <div className="flex flex-col gap-2">
             <div className="flex min-w-0 items-center gap-2">
@@ -138,12 +155,13 @@ function CompactPreview({ source, passage, span, onOpenSource, titleId, focus, n
                     </span>
                 )}
                 <span className="flex-1" />
-                {onOpenSource && (
-                    <Button type="button" variant="ghost" size="sm" className="shrink-0" onClick={onOpenSource}>
-                        <ExternalLink className="size-4" aria-hidden="true" />
-                        {t('openInSource')}
-                    </Button>
-                )}
+                {source.url ? <WebPageLink url={source.url} variant="ghost" size="sm" className="shrink-0" />
+                    : onOpenSource && (
+                        <Button type="button" variant="ghost" size="sm" className="shrink-0" onClick={onOpenSource}>
+                            <ExternalLink className="size-4" aria-hidden="true" />
+                            {t('openInSource')}
+                        </Button>
+                    )}
             </div>
             {notice && (
                 <p className="m-0 rounded-[var(--ui-radius-row)] bg-warning-container px-3 py-2 text-xs text-on-warning-container">{notice}</p>

@@ -181,6 +181,9 @@ export function withoutCitations(message: Message): Message {
     verification: message.verification
       ? { ...message.verification, citations: keptCitations && keptCitations.length > 0 ? keptCitations : undefined }
       : message.verification,
-    trajectory: message.trajectory?.map(e => (e.chunks ? { ...e, chunks: undefined } : e)),
+    // As the server redacts stored steps (redactTrajectory): no chunks, no argument previews, and
+    // no tool call's query (the model's argument can name a source) — live steps alike.
+    trajectory: message.trajectory?.map(e => (e.chunks || e.args || (e.decision === 'agent_tool_call' && e.query)
+      ? { ...e, chunks: undefined, args: undefined, ...(e.decision === 'agent_tool_call' && { query: undefined }) } : e)),
   };
 }

@@ -1,3 +1,4 @@
+import { WORK_STATE_KEY } from '../agentSteps/workState';
 import type { SidebarItemStatus } from '@ki4jlu/design-system';
 import { useChatTurnMarker } from '../../chatTurns/context';
 import { turnNoticeKey } from '../../chatTurns/notice';
@@ -20,8 +21,9 @@ export function useHistoryTurn(item: HistoryItem) {
     : turn?.approvalPending ? 'attention'
     : !unread ? undefined
     : status === 'failed' && !manualUnread ? 'failed' : 'unread';
-  const label = shown === 'running' ? t('chatTurnRunning')
-    : shown === 'attention' ? t('chatTurnNeedsInput')
+  // A turn's state in the work log's words (WORK_STATE_KEY).
+  const label = shown === 'running' ? t(WORK_STATE_KEY.working)
+    : shown === 'attention' ? t(WORK_STATE_KEY.waiting)
     : shown === 'failed' ? t('chatTurnFailedUnread')
     : shown === 'unread' ? unreadLabel : undefined;
   const notice = turnNoticeKey(status, turn?.reason);

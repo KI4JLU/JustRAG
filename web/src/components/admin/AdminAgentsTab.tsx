@@ -9,10 +9,11 @@ import { userErrorMessage } from '../../utils/userErrors';
 import { useSearchMatches } from '../../hooks/useSearchReveal';
 import { FieldRow, SelectFieldRow, TextareaFieldRow } from '../form/SettingsFieldRow';
 import { useAdminAgentSettings, type PluginSelection } from '../../contexts/AdminAgentSettingsContext';
-import type { AgentSettings } from './agentSettings';
+import { AGENT_TOOL_KEYS, type AgentSettings } from './agentSettings';
 import { FooterActions } from './FooterActions';
 import { AddPlugin, PluginCatalog } from './plugins/PluginCatalog';
 import { PluginEditor } from './plugins/PluginEditor';
+import { AgentToolsSection, AgentWebSection } from './AgentToolsSection';
 
 function LoadingRows() {
     return <Stack aria-busy="true"><Skeleton className="h-12" /><Skeleton className="h-16" /></Stack>;
@@ -22,7 +23,7 @@ const AVAILABILITY = { all: 'admAgentAll', admins: 'admAgentAdmins', off: 'admAg
 /** The labels of the Atlas Agent's own page: a dialog search for one of them opens that page. */
 const FORM_KEYS = [
     'admAgentChat', 'admAgentGate', 'admAgentApproval', 'asstName', 'asstDescription', 'admAgentModel', 'admAgentTools',
-    'admAgentCode', 'admAgentTopicSearch', 'admAgentSteps', 'admAgentAvailability', 'admAgentRestore',
+    'admAgentSteps', 'admAgentAvailability', 'admAgentRestore', ...AGENT_TOOL_KEYS,
 ];
 
 export default function AdminAgentsTab({ footerSlot }: { footerSlot?: HTMLElement | null }) {
@@ -146,13 +147,6 @@ export function AtlasAgentPage({ footerSlot, onBack, children }: { footerSlot?: 
                                     onChange={e => edit('description', e.target.value)} error={errors.description} />
                                 <SettingsRow label={t('admAgentModel')} description={t('admAgentModelHelp')}
                                     control={agent.model || t('admAgentNoProvider')} />
-                                <SettingsRow label={t('admAgentTools')} description={t('admAgentToolsHelp')}>
-                                    <p>{agent.tools.join(', ') || t('admAgentNoTools')}</p>
-                                </SettingsRow>
-                                <SettingsRow label={t('admAgentCode')}
-                                    control={t(agent.code_exec_available ? 'admAgentAvailable' : 'admAgentUnavailable')} />
-                                <SettingsRow label={t('admAgentTopicSearch')}
-                                    control={t(agent.kb_tools_available ? 'admAgentTopicAttached' : 'admAgentUnavailable')} />
                                 <FieldRow label={t('admAgentSteps')} name="max_steps" inputMode="numeric"
                                     placeholder={t('admAgentUnlimited')} help={t('admAgentStepsHelp')}
                                     value={draft.max_steps} disabled={saving} error={errors.max_steps}
@@ -164,6 +158,8 @@ export function AtlasAgentPage({ footerSlot, onBack, children }: { footerSlot?: 
                                     ]} onValueChange={v => edit('availability', v as AgentSettings['availability'])} />
                             </Stack> : !loadError && <LoadingRows />}
                     </PanelSection>}
+                    {enabled && <AgentToolsSection />}
+                    {enabled && <AgentWebSection />}
                     {children}
                     {loadError != null && <Alert tone="error"><AlertDescription>
                         {userErrorMessage(loadError, t, { fallbackKey: 'siteConfigFetchError' })}

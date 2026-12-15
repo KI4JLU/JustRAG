@@ -3,7 +3,8 @@ import { Activity, Bot, Clock, FileText, Library, Lock, MessageSquare, Search, S
 import { Badge, SidebarCard, SidebarCardList, SidebarPanel, SidebarSection, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { KnowledgeBase, Message } from '../../types';
-import { TOOL_TITLE } from '../agentSteps/buildSteps';
+import { toolNoun } from '../agentSteps/buildSteps';
+import { WORK_STATE_KEY } from '../agentSteps/workState';
 import { chatCapabilities, type ToolUse } from './chatCapabilities';
 
 export type AgentChatStatus = 'idle' | 'ready' | 'answering' | 'waiting' | 'limit' | 'readOnly';
@@ -20,8 +21,9 @@ interface Props {
 }
 
 const STATUS_KEY: Record<AgentChatStatus, string> = {
-  idle: 'detailsStatusIdle', ready: 'detailsStatusReady', answering: 'detailsStatusAnswering',
-  waiting: 'detailsStatusWaiting', limit: 'detailsStatusLimit', readOnly: 'detailsStatusReadOnly',
+  // A turn's state in the work log's words (WORK_STATE_KEY); the chat's own states are the sheet's.
+  idle: 'detailsStatusIdle', ready: 'detailsStatusReady', answering: WORK_STATE_KEY.working,
+  waiting: WORK_STATE_KEY.waiting, limit: 'detailsStatusLimit', readOnly: 'detailsStatusReadOnly',
 };
 const TOOL_ICON: Record<string, ReactNode> = {
   kb_search: <Search aria-hidden="true" />, keyword_search: <Search aria-hidden="true" />, web_search: <Search aria-hidden="true" />,
@@ -70,7 +72,7 @@ export function AgentChatDetails({ agentName, status, messages, startedAt, toolU
               status={agent.running ? 'running' : undefined} extra={agent.count > 0 && !agent.running ? value(`×${agent.count}`) : undefined} />))}
           {tools.length > 0 && section('tools', t('detailsTools'), count(tools.length),
             tools.map(tool => <SidebarCard key={tool.name} icon={TOOL_ICON[tool.name] ?? <Wrench aria-hidden="true" />}
-              title={TOOL_TITLE[tool.name] ? t(TOOL_TITLE[tool.name]) : tool.name} extra={value(`×${tool.count}`)} />))}
+              title={toolNoun(t, tool.name)} extra={value(`×${tool.count}`)} />))}
         </ul>
       </Stack>
     </SidebarPanel>

@@ -21,14 +21,26 @@ import { fillTemplate } from '../../utils/sourceDisplay';
  *   stage and step) is one row; so is the standard path's search with the
  *   passages compression dropped afterwards, and an answer-time tool call
  *   with its result.
+ * - Every row has a lifecycle status (StepStatus). A tool's title comes from
+ *   one verb table (TOOL_VERBS) and its tense follows the status: "Sucht im
+ *   Web …" while it runs, "Im Web gesucht" once done, "Websuche
+ *   fehlgeschlagen" / "abgelehnt" / "abgebrochen" / "wartet auf Freigabe".
  */
 
 export type StepKind =
     | 'thinking' | 'plan' | 'search' | 'decision' | 'answer' | 'refine' | 'team'
     | 'tool' | 'graph' | 'check' | 'read' | 'listing' | 'attachment' | 'other';
 
+/**
+ * Where a step is: `running` now, `waiting` for the user's decision (an
+ * approval), or settled — `done`, `failed`, `declined` (the user refused the
+ * call) or `stopped` (the turn ended before the step did).
+ */
+export type StepStatus = 'running' | 'waiting' | 'done' | 'failed' | 'declined' | 'stopped';
+
 export interface Step {
     key: string;
+    status: StepStatus;
     /** The backend stage, kept for a data attribute only. */
     stage: string;
     kind: StepKind;
@@ -47,6 +59,20 @@ export interface Step {
     diff?: DiffChunk[];
     /** The thinking row: its detail is the reasoning text. */
     thinking?: boolean;
+    /** A thinking row's own text (one stretch); a legacy thinking row shows the answer's reasoning. */
+    text?: string;
+    /** A tool call's id: the row shows the call's approval. */
+    toolCallId?: string;
+    /** A tool row's tool name, for its title. */
+    tool?: string;
+    /** A tool row's outcome once its result came: `done` or `failed`. */
+    outcome?: 'done' | 'failed';
+    /** A row whose own work is not finished (no result, no end event yet). */
+    open?: boolean;
+    /** A group row (groupSteps): how many calls it stands for. */
+    group?: number;
+    /** A resolved request's outcome, shown as a badge after the title (a dead end the user answered). */
+    badge?: { text: string; tone: 'success' | 'neutral' };
 }
 
 type T = (key: string) => string;
@@ -95,22 +121,55 @@ export function firstLine(text: string): string {
     return line.replace(/^(#{1,6}\s+|[-*+]\s+|>\s+|\d+[.)]\s+)/, '').replace(/[*_`]/g, '');
 }
 
-export const TOOL_TITLE: Record<string, string> = {
-    kb_search: 'stepToolKbSearch',
-    graph_search: 'stepToolGraphSearch',
-    web_search: 'stepToolWebSearch',
-    recent_documents: 'stepToolRecentDocuments',
-    table_query: 'stepToolTable',
-    keyword_search: 'stepToolKeywordSearch',
-    chunk_read: 'stepToolChunkRead',
-    document_outline: 'stepToolOutline',
-    count_mentions: 'stepToolCountMentions',
-    calculator: 'stepToolCalculator',
-    memory_read: 'stepToolMemoryRead',
-    memory_write: 'stepToolMemoryWrite',
-    code_exec: 'stepToolCodeExec',
-    sql_query: 'stepToolTable',
+/** A tool's three forms: while it runs, once done, and its name for the other states. */
+interface ToolVerbs { running: string; done: string; noun: string }
+
+function verbs(stem: string): ToolVerbs {
+    return { running: `${stem}Running`, done: `${stem}Done`, noun: stem };
+}
+
+/** The one verb table: per tool, the translation keys of its three forms. */
+export const TOOL_VERBS: Record<string, ToolVerbs> = {
+    kb_search: verbs('verbKbSearch'),
+    graph_search: verbs('verbGraphSearch'),
+    web_search: verbs('verbWebSearch'),
+    recent_documents: verbs('verbRecentDocuments'),
+    table_query: verbs('verbTable'),
+    sql_query: verbs('verbTable'),
+    keyword_search: verbs('verbKeywordSearch'),
+    chunk_read: verbs('verbChunkRead'),
+    document_outline: verbs('verbOutline'),
+    count_mentions: verbs('verbCountMentions'),
+    calculator: verbs('verbCalculator'),
+    memory_read: verbs('verbMemoryRead'),
+    memory_write: verbs('verbMemoryWrite'),
+    code_exec: verbs('verbCodeExec'),
+    web_fetch: verbs('verbWebFetch'),
+    run_skill_script: verbs('verbSkillScript'),
 };
+
+const GENERIC_VERBS = verbs('verbTool');
+const STATUS_TITLE: Partial<Record<StepStatus, string>> = {
+    failed: 'stepStatusFailed', declined: 'stepStatusDeclined', stopped: 'stepStatusStopped', waiting: 'stepStatusWaiting',
+};
+
+/** A tool's name (the details sheet), or the raw name for a tool the table does not know. */
+export function toolNoun(t: T, tool: string): string {
+    return TOOL_VERBS[tool] ? t(TOOL_VERBS[tool].noun) : tool;
+}
+
+// A plugin's sub-agent or connector tool: delegate_<name>_<hash>, mcp_<name>_<hash>.
+const PLUGIN_TOOL = /^(delegate|mcp)_([a-zA-Z0-9_-]{1,30})_[0-9a-f]{20}$/;
+
+/** A tool row's title for its status, from the verb table. */
+export function toolTitle(t: T, tool: string, status: StepStatus): string {
+    const plugin = PLUGIN_TOOL.exec(tool);
+    const forms = TOOL_VERBS[tool] ?? (plugin ? verbs(plugin[1] === 'delegate' ? 'verbSubagent' : 'verbConnector') : GENERIC_VERBS);
+    const name: Record<string, string> = plugin ? { name: plugin[2] } : {};
+    const statusKey = STATUS_TITLE[status];
+    if (statusKey) return tf(t, statusKey, { name: tf(t, forms.noun, name) });
+    return tf(t, status === 'running' ? forms.running : forms.done, name);
+}
 
 const WARNING_OUTCOMES = new Set([
     'abstained', 'plan_error', 'iter_error', 'budget_exhausted', 'budget_exceeded', 'judge_error', 'search_error',
@@ -150,7 +209,7 @@ function answerSummary(t: T, e: TrajectoryEvent): string | undefined {
  * says the turn was a team's (its hops are specialists, not searches).
  */
 function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLaterPlan: boolean, fmtDate: (iso: string) => string): Step | null {
-    const base = { key, stage: e.stage, warning: false };
+    const base = { key, stage: e.stage, warning: false, status: 'done' as StepStatus };
     const queries = queriesOf(e);
     const files = filesOf(e);
     switch (e.stage) {
@@ -160,13 +219,14 @@ function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLa
         case 'agent_skill_load':
             // A skill of a plugin, loaded by the agent: the skill's name is the step's one line.
             return { ...base, kind: 'tool', title: t('pluginSkillLoad'), summary: e.query || undefined };
+
         case 'plan':
             if (e.decision === 'team_route') {
                 return { ...base, kind: 'team', title: t('stepTeamRoute'), summary: queries.join(', ') || undefined, rationale: e.reason || undefined };
             }
             if (e.reason === 'supervisor.dispatch') return { ...base, kind: 'plan', title: t('stepPlanDispatch') };
             if (queries.length === 0) {
-                return hasLaterPlan ? null : { ...base, kind: 'plan', title: t('stepPlanStarting') };
+                return hasLaterPlan ? null : { ...base, kind: 'plan', title: t('stepPlanStarting'), open: true };
             }
             return {
                 ...base, kind: 'plan', title: t('stepPlan'),
@@ -175,7 +235,7 @@ function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLa
             };
         case 'iterate':
             return {
-                ...base, kind: 'search', title: tf(t, 'stepRound', { n: e.step ?? 1 }),
+                ...base, kind: 'search', title: tf(t, 'stepRound', { n: e.step ?? 1 }), open: openRound(e),
                 summary: join(findingsText(t, e), queries.length > 0 ? quoted(queries) : undefined),
                 queries, files, rationale: e.reason || undefined,
             };
@@ -184,13 +244,13 @@ function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLa
                 return { ...base, kind: 'team', title: e.query || t('stepSpecialist'), summary: typeof e.findings === 'number' ? tn(t, 'stepResults', e.findings) : undefined, files };
             }
             return {
-                ...base, kind: 'search', title: tf(t, 'stepSearchN', { n: e.step ?? 1 }),
+                ...base, kind: 'search', title: tf(t, 'stepSearchN', { n: e.step ?? 1 }), open: openRound(e),
                 summary: join(findingsText(t, e), queries.length > 0 ? quoted(queries) : undefined),
                 queries, files,
             };
         case 'search':
             return {
-                ...base, kind: 'search', title: tf(t, 'stepSearchN', { n: e.step ?? 1 }),
+                ...base, kind: 'search', title: tf(t, 'stepSearchN', { n: e.step ?? 1 }), open: openRound(e),
                 summary: join(findingsText(t, e), queries.length > 0 ? quoted(queries) : undefined),
                 queries, files,
             };
@@ -217,7 +277,7 @@ function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLa
             if (e.decision === 'abstained') return { ...base, kind: 'answer', warning: true, title: t('stepAnswerAbstained') };
             return { ...base, kind: 'answer', warning: WARNING_OUTCOMES.has(e.decision ?? ''), title: t('stepAnswer'), summary: answerSummary(t, e) };
         case 'refine_start':
-            return { ...base, kind: 'refine', title: t('stepRefineStart'), summary: e.claims_before ? tn(t, 'stepRefineClaims', e.claims_before) : undefined };
+            return { ...base, kind: 'refine', title: t('stepRefineStart'), open: true, summary: e.claims_before ? tn(t, 'stepRefineClaims', e.claims_before) : undefined };
         case 'refine_complete': {
             if (e.reason === 'unchanged' || !e.diff || e.diff.length === 0) {
                 return { ...base, kind: 'refine', title: t('stepRefineUnchanged') };
@@ -278,7 +338,17 @@ function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLa
     }
 }
 
-function decisionStep(t: T, e: TrajectoryEvent, base: Pick<Step, 'key' | 'stage' | 'warning'>, queries: string[], files: string[]): Step | null {
+/** A dead end's actions (agentchat_actions.go), by id: the badge of the one the user chose. */
+const INPUT_CHOICE: Record<string, string> = {
+    web: 'stepInputChoseWeb', library: 'stepInputChoseLibrary', upload: 'stepInputChoseUpload', confluence: 'stepInputChoseConfluence',
+};
+
+/** A round announced at its start has no findings until its end event arrives. */
+function openRound(e: TrajectoryEvent): boolean {
+    return !!e.step && typeof e.findings !== 'number';
+}
+
+function decisionStep(t: T, e: TrajectoryEvent, base: Pick<Step, 'key' | 'stage' | 'warning' | 'status'>, queries: string[], files: string[]): Step | null {
     switch (e.decision) {
         case 'crag_proceed':
         case 'crag_proceed_after_rewrite':
@@ -300,9 +370,9 @@ function decisionStep(t: T, e: TrajectoryEvent, base: Pick<Step, 'key' | 'stage'
         case 'budget_exceeded':
             return { ...base, kind: 'decision', warning: true, title: t('stepBudget') };
         case 'agent_tool_call': {
-            const titleKey = TOOL_TITLE[e.reason ?? ''];
+            // The title follows the status: set by buildSteps once the status is known.
             return {
-                ...base, kind: 'tool', title: titleKey ? t(titleKey) : t('stepToolCall'),
+                ...base, kind: 'tool', title: '', tool: e.reason ?? '', toolCallId: e.tool_call_id || undefined, open: true,
                 summary: join(typeof e.findings === 'number' ? tn(t, 'stepResults', e.findings) : undefined, e.query ? quoted([e.query]) : undefined),
                 // A tool without search text (calculator, chunk_read) shows its arguments.
                 lines: !e.query && e.args ? [e.args] : undefined,
@@ -314,6 +384,14 @@ function decisionStep(t: T, e: TrajectoryEvent, base: Pick<Step, 'key' | 'stage'
             return null;
         case 'insufficient_context':
             return { ...base, kind: 'decision', warning: true, title: t('stepInsufficientContext') };
+        case 'agent_input':
+            // A dead end the user answered: the request, resolved into a row with its outcome.
+            return {
+                ...base, kind: 'decision', title: t(e.reason === 'no_files' ? 'stepInputNoFiles' : 'stepInputNoEvidence'),
+                badge: e.query
+                    ? { text: t(INPUT_CHOICE[e.query] ?? 'stepInputChoseOther'), tone: 'success' }
+                    : { text: t('stepInputCancelled'), tone: 'neutral' },
+            };
         case 'agent_dispatch':
             return { ...base, kind: 'team', title: e.reason === 'retriever' ? t('stepSpecialistRetriever') : t('stepSpecialist') };
         case 'team_route':
@@ -334,10 +412,72 @@ function legacyThinkingIndex(trajectory: TrajectoryEvent[]): number {
 }
 
 export interface BuildStepsOptions {
-    /** The reasoning is still streaming: the thinking row says so. */
+    /** The reasoning is still streaming: the last thinking row runs. */
     thinkingLive?: boolean;
+    /** The turn is working now: a row whose work is not finished runs. */
+    live?: boolean;
+    /** The turn ended early: a row whose work is not finished ended so too. */
+    ended?: 'stopped' | 'failed';
+    /** Tool calls by id the user decided on: a refused one is declined. */
+    approvals?: ReadonlyMap<string, { approved: boolean }>;
+    /** Tool calls by id that wait for the user's decision. */
+    waiting?: ReadonlySet<string>;
+    /** The turn waits for a decision whose calls are not known yet: an open call waits. */
+    paused?: boolean;
     /** Formats an ISO date (the recency listing's window start); default as is. */
     formatDate?: (iso: string) => string;
+}
+
+/** A trace title's length at most, in characters: a short line; the row's detail holds the whole stretch. */
+const TRACE_TITLE_CHARS = 60;
+
+/** A trace line as a row title: its first sentence, cut at a word to TRACE_TITLE_CHARS with "…". */
+export function traceTitle(line: string): string {
+    const sentence = /^(.{12,}?[.!?])(?=\s|$)/u.exec(line)?.[1] ?? line;
+    const chars = Array.from(sentence);
+    if (chars.length <= TRACE_TITLE_CHARS) return sentence;
+    const cut = chars.slice(0, TRACE_TITLE_CHARS).join('');
+    const space = cut.lastIndexOf(' ');
+    return (space > TRACE_TITLE_CHARS / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:–-]+$/u, '') + ' …';
+}
+
+/** The thinking's one line while folded: the first line, the latest while it is written. */
+export function thinkingPreview(text: string, live: boolean): string {
+    if (!live) return firstLine(text);
+    const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+    return lines.length ? firstLine(lines[lines.length - 1]) : '';
+}
+
+/**
+ * The row's status, and the title that follows from it, once the whole
+ * trajectory is read. `last` says the row is the last one; `lastWork` that no
+ * other step but thinking follows it — an unfinished round with work after it
+ * has ended (its end event can be missing: Go omits zero findings).
+ */
+function settle(t: T, step: Step, opts: BuildStepsOptions, lastThinking: boolean, lastWork: boolean, reasoning?: string): Step {
+    const fallback: StepStatus = opts.live ? 'running' : opts.ended ?? 'done';
+    if (step.thinking) {
+        const live = !!opts.thinkingLive && opts.live !== false && lastThinking;
+        const status: StepStatus = live ? 'running' : 'done';
+        // The title is the trace's own line (its first, its latest while written), not a label
+        // that says the model "thinks"; without text the row names the step: "Wird analysiert …" / "Analysiert".
+        // A legacy row (no stretch text) reads the answer's reasoning.
+        const trace = step.text ?? reasoning;
+        const line = trace ? thinkingPreview(trace, live) : '';
+        return { ...step, status, title: line ? traceTitle(line) : t(live ? 'stepThinkingLive' : 'stepThinking') };
+    }
+    if (step.tool !== undefined) {
+        const id = step.toolCallId;
+        const denied = !!id && opts.approvals?.get(id)?.approved === false;
+        let status: StepStatus;
+        if (denied) status = 'declined';
+        else if (step.outcome) status = step.outcome;
+        else if ((id && opts.waiting?.has(id)) || opts.paused) status = 'waiting';
+        // A settled answer's call without a result never ran to its end (an approval that expired, say).
+        else status = opts.live ? 'running' : opts.ended ?? 'stopped';
+        return { ...step, status, title: toolTitle(t, step.tool, status), warning: false };
+    }
+    return { ...step, status: step.open && lastWork ? fallback : 'done' };
 }
 
 export function buildSteps(
@@ -348,7 +488,10 @@ export function buildSteps(
 ): Step[] {
     const events = trajectory ?? [];
     const teamTurn = events.some(e => e.stage === 'plan' && e.decision === 'team_route');
-    const hasReasoning = !!reasoning && reasoning.trim().length > 0;
+    // An agent chat answer carries each stretch of thinking as its own event
+    // with its text; then the answer's reasoning is theirs joined, no row of its own.
+    const ownThinking = events.some(e => e.stage === REASONING_STAGE && e.text);
+    const hasReasoning = !ownThinking && !!reasoning && reasoning.trim().length > 0;
     const marker = events.findIndex(e => e.stage === REASONING_STAGE);
     const thinkingAt = hasReasoning ? (marker === -1 ? legacyThinkingIndex(events) : marker) : -1;
 
@@ -362,27 +505,27 @@ export function buildSteps(
     const rowEvent = new Map<number, TrajectoryEvent>();
     const lastPlan = events.reduce((acc, e, i) => (e.stage === 'plan' && queriesOf(e).length > 0 ? i : acc), -1);
 
-    const pushThinking = () => {
-        steps.push({
-            key: 'thinking', stage: REASONING_STAGE, kind: 'thinking', warning: false, thinking: true,
-            title: t(opts.thinkingLive ? 'stepThinkingLive' : 'stepThinking'),
-            summary: firstLine(reasoning ?? '') || undefined,
-        });
+    // The row's detail is the thinking itself; its title is its trace line, set with its status (settle).
+    const pushThinking = (key = 'thinking', text?: string) => {
+        steps.push({ key, stage: REASONING_STAGE, kind: 'thinking', warning: false, thinking: true, text, title: '', status: 'done' });
     };
 
     events.forEach((e, i) => {
         if (i === thinkingAt) pushThinking();
-        if (e.stage === REASONING_STAGE) return;
+        if (e.stage === REASONING_STAGE) {
+            if (ownThinking && e.text) pushThinking(`thinking-${i}`, e.text);
+            return;
+        }
         if (e.stage === 'decision' && TOOL_RESULT.has(e.decision ?? '')) {
-            const prior = openTool.get(e.reason ?? '');
+            // An agent chat result names its call; the others follow their tool's last call.
+            const callKey = e.tool_call_id ? `id:${e.tool_call_id}` : e.reason ?? '';
+            const prior = openTool.get(callKey);
             if (prior === undefined) return;
-            openTool.delete(e.reason ?? '');
+            openTool.delete(callKey);
             const merged = { ...rowEvent.get(prior)!, findings: e.findings };
             const next = stepFor(t, merged, steps[prior].key, teamTurn, false, fmtDate);
             if (next) {
-                steps[prior] = e.decision === 'agent_tool_call_failed'
-                    ? { ...next, warning: true, summary: join(t('stepToolFailed'), next.summary) }
-                    : next;
+                steps[prior] = { ...next, open: false, outcome: e.decision === 'agent_tool_call_failed' ? 'failed' : 'done' };
                 rowEvent.set(prior, merged);
             }
             return;
@@ -406,10 +549,15 @@ export function buildSteps(
         steps.push(step);
         rowEvent.set(steps.length - 1, e);
         if (mergeKey) open.set(mergeKey, steps.length - 1);
-        if (e.stage === 'decision' && e.decision === 'agent_tool_call') openTool.set(e.reason ?? '', steps.length - 1);
+        if (e.stage === 'decision' && e.decision === 'agent_tool_call') {
+            openTool.set(e.tool_call_id ? `id:${e.tool_call_id}` : e.reason ?? '', steps.length - 1);
+        }
     });
     if (thinkingAt >= events.length) pushThinking();
-    return steps;
+    // Only the last row can still be thinking: a stretch followed by a step has ended.
+    const last = steps.length - 1;
+    const lastWork = steps.reduce((acc, s, i) => (s.thinking ? acc : i), -1);
+    return steps.map((step, i) => settle(t, step, opts, i === last, i === lastWork, hasReasoning ? reasoning : undefined));
 }
 
 function mergeEvents(a: TrajectoryEvent, b: TrajectoryEvent): TrajectoryEvent {
@@ -425,10 +573,9 @@ function mergeEvents(a: TrajectoryEvent, b: TrajectoryEvent): TrajectoryEvent {
 // The header's phrase per kind, in the order the kinds first occur. A kind
 // whose key has a `…One` form counts its steps; the others read the same for
 // one step or several ("nachgedacht", "Faktencheck durchgeführt").
-const SUMMARY_KEY: Record<StepKind, { key: string; counted: boolean }> = {
+const SUMMARY_KEY: Record<Exclude<StepKind, 'thinking'>, { key: string; counted: boolean }> = {
     plan: { key: 'stepsSumPlan', counted: false },
     search: { key: 'stepsSumSearch', counted: true },
-    thinking: { key: 'stepsSumThinking', counted: false },
     decision: { key: 'stepsSumDecision', counted: true },
     answer: { key: 'stepsSumAnswer', counted: false },
     refine: { key: 'stepsSumRefine', counted: false },
@@ -446,19 +593,23 @@ const SUMMARY_KEY: Record<StepKind, { key: string; counted: boolean }> = {
 const SUMMARY_PHRASES = 3;
 
 /**
- * The collapsed header's one line: what the steps did, grouped by kind in the
- * order they happened — "Plan erstellt, 2 Suchen durchgeführt und 4 weitere
- * Schritte". Up to three phrases are named; with more kinds, two are named and
- * the rest is counted as further steps.
+ * The collapsed header's one line after the time: what the steps did, grouped
+ * by kind in the order they happened — "Plan erstellt, 2 Suchen durchgeführt
+ * und 4 weitere Schritte". Up to three phrases are named; with more kinds, two
+ * are named and the rest is counted as further steps. Thinking is no work
+ * of its own and is left out; only thinking gives an empty line.
  */
 export function summarizeSteps(steps: Step[], t: T): string {
-    const groups: { kind: StepKind; n: number }[] = [];
+    const groups: { kind: Exclude<StepKind, 'thinking'>; n: number }[] = [];
     for (const s of steps) {
+        // Thinking is no work of its own, and a refused or unfinished call did not run.
+        // A resolved request (badge) is the reader's choice, not the agent's work.
+        if (s.kind === 'thinking' || s.badge || s.status === 'declined' || (s.tool !== undefined && s.status === 'stopped')) continue;
         const g = groups.find(x => x.kind === s.kind);
         if (g) g.n++;
         else groups.push({ kind: s.kind, n: 1 });
     }
-    const phrase = (g: { kind: StepKind; n: number }) => {
+    const phrase = (g: { kind: Exclude<StepKind, 'thinking'>; n: number }) => {
         const { key, counted } = SUMMARY_KEY[g.kind];
         return counted ? tn(t, key, g.n) : t(key);
     };
@@ -474,6 +625,46 @@ export function summarizeSteps(steps: Step[], t: T): string {
         ? `${parts.slice(0, -1).join(', ')} ${t('stepsSumAnd')} ${parts[parts.length - 1]}`
         : parts[0] ?? '';
     return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Fewest consecutive calls of one tool that become a group row. */
+const GROUP_MIN = 2;
+
+/**
+ * A settled log's group level: consecutive finished calls of the same tool are
+ * one row — "Im Web gesucht (3×)" — whose detail lists each call's line. A call
+ * the reader decided on (`decided`: it carries an approval badge), a failed one
+ * and anything between two calls (thinking, another step) break the run. Only
+ * for a settled log: while the turn works every call is its own row, so a group
+ * never forms under the reader's eyes.
+ */
+export function groupSteps(steps: Step[], t: T, decided: (step: Step) => boolean = () => false): Step[] {
+    const out: Step[] = [];
+    const groupable = (s: Step) => s.tool !== undefined && s.status === 'done' && !decided(s);
+    for (let i = 0; i < steps.length;) {
+        const first = steps[i];
+        let end = i + 1;
+        if (groupable(first)) {
+            while (end < steps.length && groupable(steps[end]) && steps[end].tool === first.tool) end++;
+        }
+        const run = steps.slice(i, end);
+        if (run.length < GROUP_MIN) {
+            out.push(first);
+            i++;
+            continue;
+        }
+        const queries = [...new Set(run.flatMap(s => s.queries ?? []))];
+        const files = [...new Set(run.flatMap(s => s.files ?? []))];
+        out.push({
+            key: `group-${first.key}`, stage: first.stage, kind: first.kind, status: 'done', warning: false, tool: first.tool,
+            title: tf(t, 'stepGroupCount', { title: first.title, n: run.length }),
+            lines: run.map(s => s.summary || s.lines?.[0] || s.title),
+            queries: queries.length ? queries : undefined, files: files.length ? files : undefined,
+            group: run.length,
+        });
+        i = end;
+    }
+    return out;
 }
 
 /** Whether an answer has any step row to show. */

@@ -44,13 +44,13 @@ describe('AgentChatDetails', () => {
   it('lists the bound topic, the subagents and the tools with their counts', () => {
     const kb = { id: 'kb', name: 'Prüfungsordnungen', visibility: 'private', memberCount: 4, fileCount: 12, myRole: 'view' } as unknown as KnowledgeBase;
     render(<AgentChatDetails agentName="Atlas Agent" status="answering" messages={messages} startedAt="2026-12-02T04:20:00Z" kb={kb} toolUse={toolUse} />);
-    expect(screen.getByText('detailsStatusAnswering')).toBeInTheDocument();
+    expect(screen.getByText('workStateWorking')).toBeInTheDocument();
     expect(screen.getByText('Prüfungsordnungen')).toBeInTheDocument();
     expect(within(row('detailsScope')).getByText('detailsScopeShared')).toBeInTheDocument();
     expect(within(row('detailsDocuments')).getByText('12')).toBeInTheDocument();
     expect(within(row('detailsAccess')).getByText('detailsAccessRead')).toBeInTheDocument();
     expect(screen.getByText('fristen')).toBeInTheDocument();
-    expect(within(row('stepToolKbSearch')).getByText('×2')).toBeInTheDocument();
+    expect(within(row('verbKbSearch')).getByText('×2')).toBeInTheDocument();
     expect(within(row('wiki')).getByText('×1')).toBeInTheDocument();
   });
 });

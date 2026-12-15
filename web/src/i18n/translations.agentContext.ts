@@ -9,8 +9,6 @@ export const agentContextTranslations = {
   detailsStarted: { de: 'Gestartet', en: 'Started' },
   detailsStatusIdle: { de: 'Nicht gestartet', en: 'Not started' },
   detailsStatusReady: { de: 'Bereit', en: 'Ready' },
-  detailsStatusAnswering: { de: 'Antwortet …', en: 'Answering …' },
-  detailsStatusWaiting: { de: 'Wartet auf Freigabe', en: 'Waiting for approval' },
   detailsStatusLimit: { de: 'Limit erreicht', en: 'Limit reached' },
   detailsStatusReadOnly: { de: 'Nur lesen', en: 'Read only' },
   detailsResources: { de: 'Ressourcen', en: 'Resources' },

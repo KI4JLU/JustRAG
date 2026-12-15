@@ -89,6 +89,7 @@ export function useChat({
   // An agent chat's topic is a setting of the chat, not a place: its new-chat
   // text stays put when the topic changes or disappears.
   const draftKb = agent ? null : currentKb?.id;
+  const isAgentChat = !!agent;
   const [draft] = useState(() => createComposerDraft(draftKeyFor(draftKb, null)));
 
   // The role a NEW chat starts in (a role card on the start page). Sent
@@ -380,6 +381,10 @@ export function useChat({
         setActiveLeafId(leaf => {
           if (leaf === optimisticAnswer?.id || leaf === questionId || (!leaf && persistedPath?.length)
             || (leaf?.startsWith('temp-error-') && persistedPath?.length)) return answerId;
+          // A resumed agent turn answers the paused one's question: it takes the paused answer's place
+          // directly. In an agent chat every answer to one question is a run of the same turn (regenerate
+          // and edit open a branch chat); a topic chat's sibling the reader shows stays.
+          if (isAgentChat && leaf && questionId && leaf !== answerId && messageTreeRef.current.get(leaf)?.parentMessageId === questionId) return answerId;
           // Another device can add a new turn under the last visible answer.
           if (persistedPath?.at(-2)?.id === questionId && persistedPath?.at(-3)?.id === leaf) return answerId;
           return leaf;
@@ -394,7 +399,7 @@ export function useChat({
     present();
     if (target && !turns.chatAnswers(activeChatId)?.get(target.turnId)) turns.open(activeChatId, target.turnId);
     return unsubscribe;
-  }, [turns, activeChatId, chatLoadStatus, chatVisible, transcriptKey, setMessageTree, setActiveLeafId, runningTarget]);
+  }, [turns, activeChatId, chatLoadStatus, chatVisible, transcriptKey, setMessageTree, setActiveLeafId, runningTarget, messageTreeRef, isAgentChat]);
 
   const latestTurn = marker?.turn;
   useEffect(() => {
