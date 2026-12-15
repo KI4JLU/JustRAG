@@ -1,7 +1,8 @@
 // Unit tests for the policyaccept HTTP surface.
 //
 // Oracle: the contract in API.md — GET reports {version, required,
-// acceptedAt?} with version "" and required false while the key is unset;
+// acceptedAt?} with version "" and required false while the key is unset,
+// and while required the newest earlier acceptance and the change note;
 // POST answers 409 policy_version_changed when the store refuses the version
 // as not current (including while the notice is off), 400 for a missing
 // version or bad JSON, 200 with the acceptance time otherwise. The store and
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -26,34 +28,34 @@ import (
 
 const testUserID = "11111111-1111-1111-1111-111111111111"
 
+// fakeCfg is the stored site_config state fakeStore.Snapshot reports.
 type fakeCfg struct {
 	value *string
+	note  *string
 	err   error
 }
 
-func (f fakeCfg) GetSiteConfigValue(_ context.Context, key string) (*string, error) {
-	if key != policyaccept.VersionKey {
-		return nil, nil
-	}
-	return f.value, f.err
-}
-
 type fakeStore struct {
+	cfg      fakeCfg
 	accepted map[string]time.Time // version → time, for testUserID
 	current  string               // the version Accept takes; others are ErrVersionChanged
 	gotUser  string
 	err      error
 }
 
-func (f *fakeStore) AcceptedAt(_ context.Context, userID, version string) (*time.Time, error) {
+func (f *fakeStore) Snapshot(_ context.Context, userID string) (policyaccept.Snapshot, error) {
 	f.gotUser = userID
-	if f.err != nil {
-		return nil, f.err
+	if f.cfg.err != nil {
+		return policyaccept.Snapshot{}, f.cfg.err
 	}
-	if at, ok := f.accepted[version]; ok {
-		return &at, nil
+	snap := policyaccept.Snapshot{Version: f.cfg.value, Note: f.cfg.note}
+	for v, at := range f.accepted {
+		snap.Acceptances = append(snap.Acceptances, policyaccept.Acceptance{Version: v, AcceptedAt: at})
 	}
-	return nil, nil
+	sort.Slice(snap.Acceptances, func(i, j int) bool {
+		return snap.Acceptances[i].AcceptedAt.After(snap.Acceptances[j].AcceptedAt)
+	})
+	return snap, nil
 }
 
 func (f *fakeStore) Accept(_ context.Context, userID, version string) (time.Time, error) {
@@ -85,9 +87,12 @@ func authed(method, body string) *http.Request {
 }
 
 type state struct {
-	Version    string  `json:"version"`
-	Required   bool    `json:"required"`
-	AcceptedAt *string `json:"acceptedAt"`
+	Version            string  `json:"version"`
+	Required           bool    `json:"required"`
+	AcceptedAt         *string `json:"acceptedAt"`
+	PreviousVersion    string  `json:"previousVersion"`
+	PreviousAcceptedAt *string `json:"previousAcceptedAt"`
+	ChangeNote         string  `json:"changeNote"`
 }
 
 func decode(t *testing.T, rec *httptest.ResponseRecorder) state {
@@ -115,9 +120,6 @@ func TestGet(t *testing.T) {
 		{name: "invalid stored value is off", cfg: fakeCfg{value: strp("v 2 <b>")}, wantStatus: 200},
 		{name: "not yet accepted", cfg: fakeCfg{value: strp("2026-07-13")}, wantStatus: 200,
 			wantVersion: "2026-07-13", wantRequired: true},
-		{name: "only an older version accepted", cfg: fakeCfg{value: strp("2026-11-01")},
-			accepted: map[string]time.Time{"2026-07-13": earlier}, wantStatus: 200,
-			wantVersion: "2026-11-01", wantRequired: true},
 		{name: "current version accepted", cfg: fakeCfg{value: strp(" 2026-07-13 ")},
 			accepted: map[string]time.Time{"2026-07-13": earlier}, wantStatus: 200,
 			wantVersion: "2026-07-13", wantAccepted: true},
@@ -125,8 +127,8 @@ func TestGet(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{accepted: tc.accepted}
-			h := policyaccept.NewHandler(store, tc.cfg)
+			store := &fakeStore{cfg: tc.cfg, accepted: tc.accepted}
+			h := policyaccept.NewHandler(store)
 			rec := httptest.NewRecorder()
 			h.Get(rec, authed(http.MethodGet, ""))
 			if rec.Code != tc.wantStatus {
@@ -139,8 +141,55 @@ func TestGet(t *testing.T) {
 			if s.Version != tc.wantVersion || s.Required != tc.wantRequired || (s.AcceptedAt != nil) != tc.wantAccepted {
 				t.Fatalf("got %+v, want version=%q required=%v accepted=%v", s, tc.wantVersion, tc.wantRequired, tc.wantAccepted)
 			}
+			if s.PreviousVersion != "" || s.PreviousAcceptedAt != nil || s.ChangeNote != "" {
+				t.Fatalf("got previous/note %+v without a note set or an earlier acceptance", s)
+			}
 			if tc.wantVersion != "" && store.gotUser != testUserID {
 				t.Fatalf("store asked for user %q, want the caller", store.gotUser)
+			}
+		})
+	}
+}
+
+// A returning user — one who accepted earlier versions — is told which one
+// they accepted last and when, and gets the admin's note; someone who already
+// accepted the current version gets neither.
+func TestGetReturningUser(t *testing.T) {
+	first := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	last := time.Date(2026, 7, 14, 8, 0, 0, 0, time.UTC)
+	accepted := map[string]time.Time{"2026-03-01": first, "2026-07-13": last}
+	tests := []struct {
+		name     string
+		cfg      fakeCfg
+		wantPrev string
+		wantNote string
+	}{
+		{name: "with note", cfg: fakeCfg{value: strp("2026-11-27"), note: strp("  Neuer Hinweis zur Websuche.\n")},
+			wantPrev: "2026-07-13", wantNote: "Neuer Hinweis zur Websuche."},
+		{name: "blank note", cfg: fakeCfg{value: strp("2026-11-27"), note: strp("   ")}, wantPrev: "2026-07-13"},
+		{name: "oversized note is none", cfg: fakeCfg{value: strp("2026-11-27"),
+			note: strp(strings.Repeat("ä", policyaccept.ChangeNoteMaxRunes+1))}, wantPrev: "2026-07-13"},
+		{name: "current version accepted", cfg: fakeCfg{value: strp("2026-07-13"), note: strp("note")}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := policyaccept.NewHandler(&fakeStore{cfg: tc.cfg, accepted: accepted})
+			rec := httptest.NewRecorder()
+			h.Get(rec, authed(http.MethodGet, ""))
+			if rec.Code != 200 {
+				t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+			}
+			s := decode(t, rec)
+			if s.PreviousVersion != tc.wantPrev || s.ChangeNote != tc.wantNote {
+				t.Fatalf("got previous=%q note=%q, want %q / %q", s.PreviousVersion, s.ChangeNote, tc.wantPrev, tc.wantNote)
+			}
+			if wantAt := tc.wantPrev != ""; (s.PreviousAcceptedAt != nil) != wantAt {
+				t.Fatalf("previousAcceptedAt = %v, want set=%v", s.PreviousAcceptedAt, wantAt)
+			}
+			if tc.wantPrev != "" {
+				if got, err := time.Parse(time.RFC3339, *s.PreviousAcceptedAt); err != nil || !got.Equal(last) {
+					t.Fatalf("previousAcceptedAt = %q, want %v", *s.PreviousAcceptedAt, last)
+				}
 			}
 		})
 	}
@@ -169,7 +218,7 @@ func TestAccept(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeStore{accepted: map[string]time.Time{}, current: tc.current}
-			h := policyaccept.NewHandler(store, fakeCfg{value: strp(tc.current)})
+			h := policyaccept.NewHandler(store)
 			rec := httptest.NewRecorder()
 			h.Accept(rec, authed(http.MethodPost, tc.body))
 			if rec.Code != tc.wantStatus {
@@ -198,7 +247,7 @@ func TestAccept(t *testing.T) {
 }
 
 func TestUnauthenticated(t *testing.T) {
-	h := policyaccept.NewHandler(&fakeStore{}, fakeCfg{value: strp("v1")})
+	h := policyaccept.NewHandler(&fakeStore{cfg: fakeCfg{value: strp("v1")}})
 	for _, m := range []string{http.MethodGet, http.MethodPost} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(m, "/api/user/policy-acceptance", strings.NewReader(`{"version":"v1"}`))
@@ -223,5 +272,20 @@ func TestValidateVersion(t *testing.T) {
 		if err := policyaccept.ValidateVersion(v); err == nil {
 			t.Errorf("ValidateVersion(%q) = nil, want an error", v)
 		}
+	}
+}
+
+func TestValidateChangeNote(t *testing.T) {
+	for _, v := range []string{"", "  ", "Neuer Hinweis zur Websuche.", strings.Repeat("ä", policyaccept.ChangeNoteMaxRunes)} {
+		if err := policyaccept.ValidateChangeNote(v); err != nil {
+			t.Errorf("ValidateChangeNote(%d runes) = %v, want nil", len([]rune(v)), err)
+		}
+	}
+	// Whitespace counts: the value is stored as sent.
+	if err := policyaccept.ValidateChangeNote(strings.Repeat("a", policyaccept.ChangeNoteMaxRunes) + "  "); err == nil {
+		t.Fatal("padded note over the limit accepted")
+	}
+	if err := policyaccept.ValidateChangeNote(strings.Repeat("ä", policyaccept.ChangeNoteMaxRunes+1)); err == nil {
+		t.Error("ValidateChangeNote(limit+1 runes) = nil, want an error")
 	}
 }
