@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CHANGELOG_ENTRIES, CHANGELOG_NOTE_FILES, changelogAnchor, changelogEntry } from './entries';
+import { CHANGELOG_ENTRIES, CHANGELOG_NOTE_FILES, changelogAnchor } from './entries';
+import { CHANGELOG_HEADS, changelogHead } from './heads';
 import { compareVersionsDesc, parseNote } from './parseNote';
 
 const VALID = `---
@@ -71,12 +72,16 @@ describe('compareVersionsDesc', () => {
   });
 });
 
-describe('changelogEntry / changelogAnchor', () => {
+describe('changelogHead / changelogAnchor', () => {
+  it('the heads name the same releases as the full notes, without their text', () => {
+    expect(CHANGELOG_HEADS).toEqual(CHANGELOG_ENTRIES.map(({ version, date, title }) => ({ version, date, title })));
+  });
+
   it('finds a release and builds its anchor', () => {
-    const first = CHANGELOG_ENTRIES[0];
-    expect(changelogEntry(first.version)).toBe(first);
-    expect(changelogEntry('v1.0.0')).toBeUndefined();
-    expect(changelogEntry(undefined)).toBeUndefined();
+    const first = CHANGELOG_HEADS[0];
+    expect(changelogHead(first.version)).toBe(first);
+    expect(changelogHead('v1.0.0')).toBeUndefined();
+    expect(changelogHead(undefined)).toBeUndefined();
     expect(changelogAnchor('v26.12.1')).toBe('v26-12-1');
   });
 });

@@ -7,7 +7,8 @@ import { translations, type Language } from '../../i18n/translations';
 import { CHANGELOG_ENTRIES } from '../../changelog/entries';
 import { clearReleaseNotes, showReleaseNotes } from '../../changelog/releaseNotesRequest';
 import { useState } from 'react';
-import { ReleaseNotesDialog, ReleaseNotesHost } from './ReleaseNotesDialog';
+import { ReleaseNotesDialog } from './ReleaseNotesDialog';
+import { ReleaseNotesHost } from './ReleaseNotesHost';
 import type { ChangelogEntry } from '../../changelog/entries';
 
 /* Oracle: the shipped notes (CHANGELOG_ENTRIES) and translations.ts. */

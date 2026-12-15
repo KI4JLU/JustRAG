@@ -1,6 +1,6 @@
 import type { AppNotification, NotificationCategory, NotificationType } from './api';
 import { isSafeNoticeHref } from '../utils/systemNotice';
-import { changelogEntry } from '../changelog/entries';
+import { changelogHead } from '../changelog/heads';
 
 /*
  * A notification's copy, rendered client-side from `type` + `data` (the
@@ -245,7 +245,7 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
     case 'release': {
       const version = str(d.version);
       // The release's own headline when the changelog has its notes.
-      const entry = changelogEntry(version);
+      const entry = changelogHead(version);
       return {
         title: fill(t('notifReleaseTitle'), { app: appName, version: version ?? '' }),
         body: entry ? entry.title[lang === 'en' ? 'en' : 'de'] : t('notifReleaseBody'),

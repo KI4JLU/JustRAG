@@ -70,7 +70,7 @@ import { viewportHeight } from '../utils/viewport';
 import { chatWebSearchRequestField } from '../utils/chatWebSearch';
 import { kbSourceRights } from '../utils/kbAccess';
 import { RatingRequestHost } from '../components/publication/TopicRatingDialog';
-import { ReleaseNotesHost } from '../components/changelog/ReleaseNotesDialog';
+import { ReleaseNotesHost } from '../components/changelog/ReleaseNotesHost';
 
 // Lazy Loaded Components
 

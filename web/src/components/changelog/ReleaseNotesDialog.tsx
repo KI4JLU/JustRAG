@@ -9,19 +9,7 @@ import { CHANGELOG_ENTRIES, changelogAnchor, type ChangelogEntry } from '../../c
 import { useAuth } from '../../contexts/AuthContext';
 import { appNameFrom, appNameText } from '../../utils/appName';
 import { ChangelogArticle } from './ChangelogArticle';
-import { clearReleaseNotes, showReleaseNotes, useReleaseNotesRequest } from '../../changelog/releaseNotesRequest';
 import { PUBLIC_PATHS } from '../../routing/legal';
-
-/** Shows the release notes dialog while a release is requested, wherever the user is in the app. */
-export function ReleaseNotesHost() {
-  const version = useReleaseNotesRequest();
-  // The host lives as long as the signed-in session: a request must not
-  // carry over to the next one.
-  useEffect(() => clearReleaseNotes, []);
-  if (!version || !CHANGELOG_ENTRIES.some((e) => e.version === version)) return null;
-  // No key per release: paging stays in the one open dialog.
-  return <ReleaseNotesDialog version={version} onShow={showReleaseNotes} onClose={clearReleaseNotes} />;
-}
 
 /**
  * One release's notes in a dialog, opened from its notification. The header
