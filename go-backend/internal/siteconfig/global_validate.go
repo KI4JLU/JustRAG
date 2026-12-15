@@ -49,7 +49,8 @@ var globalValidators = map[string]func(string) error{
 	"system_notice_link_label":  validateMaxRunes(systemNoticeLabelMaxRunes),
 	"system_notice_templates":   validateSystemNoticeTemplates,
 
-	policyaccept.VersionKey: policyaccept.ValidateVersion,
+	policyaccept.VersionKey:    policyaccept.ValidateVersion,
+	policyaccept.ChangeNoteKey: policyaccept.ValidateChangeNote,
 
 	// The translation extension: its switch and the target language users
 	// start with.
