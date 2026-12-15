@@ -711,9 +711,9 @@ func TestTurnMounts(t *testing.T) {
 	turn.AddDerived(DerivedFile{"a.csv", []byte("x")}, DerivedFile{"b/c.txt", nil})
 	got := turn.Mounts()
 	want := []Mount{
-		{UserFileID: "1", DerivedIndex: -1, Name: "a.csv"},
-		{DerivedIndex: 0, Name: "a (2).csv"},
-		{DerivedIndex: 1, Name: SafeName("b/c.txt")},
+		{UserFileID: "1", DerivedIndex: -1, Name: "a.csv", Fits: true},
+		{DerivedIndex: 0, Name: "a (2).csv", Fits: true},
+		{DerivedIndex: 1, Name: SafeName("b/c.txt"), Fits: true},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Mounts() = %+v, want %+v", got, want)

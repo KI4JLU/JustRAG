@@ -116,7 +116,8 @@ func (t *Turn) unlock() { <-t.slot }
 type input struct {
 	id, name string
 	data     []byte
-	derived  int // position in AddDerived order; -1 for a stored file
+	size     int64 // as stored with the row; the real one counts in a run
+	derived  int   // position in AddDerived order; -1 for a stored file
 }
 
 // Mount is the name a file of the turn has in the sandbox's input directory.
@@ -124,6 +125,10 @@ type Mount struct {
 	UserFileID   string // "" for a derived file
 	DerivedIndex int    // position in AddDerived call order; -1 for a stored file
 	Name         string
+	// Fits reports whether a run gets the file within its limits (100 files,
+	// 50 MiB), by the sizes known now. Files the code writes come first in the
+	// next run and can push out the last ones.
+	Fits bool
 }
 
 // Mounts returns the names the turn's files are mounted under, in the order
@@ -131,8 +136,15 @@ type Mount struct {
 func (t *Turn) Mounts() []Mount {
 	ins := t.inputs()
 	out := make([]Mount, len(ins))
+	files, budget := 0, int64(maxInputBytes)
 	for i, in := range ins {
 		out[i] = Mount{UserFileID: in.id, DerivedIndex: in.derived, Name: in.name}
+		// As fetchInputs: a file over the budget is left out, later ones may fit.
+		if files < maxInputFiles && in.size <= budget {
+			files++
+			budget -= in.size
+			out[i].Fits = true
+		}
 	}
 	return out
 }
@@ -144,22 +156,22 @@ func (t *Turn) inputs() []input {
 	var ins []input
 	type key struct{ id, name string }
 	seen := map[key]bool{}
-	add := func(id, name string) {
-		in := input{id: id, name: SafeName(name), derived: -1}
+	add := func(id, name string, size int64) {
+		in := input{id: id, name: SafeName(name), size: size, derived: -1}
 		if k := (key{in.id, in.name}); !seen[k] {
 			seen[k] = true
 			ins = append(ins, in)
 		}
 	}
 	for _, o := range slices.Backward(t.Outputs()) {
-		add(o.ID, o.Name)
+		add(o.ID, o.Name, o.Size)
 	}
 	for _, f := range t.files {
-		add(f.ID, f.Name)
+		add(f.ID, f.Name, f.Size)
 	}
 	t.mu.Lock()
 	for i, d := range t.derived {
-		ins = append(ins, input{name: SafeName(d.Name), data: d.Data, derived: i})
+		ins = append(ins, input{name: SafeName(d.Name), data: d.Data, size: int64(len(d.Data)), derived: i})
 	}
 	t.mu.Unlock()
 

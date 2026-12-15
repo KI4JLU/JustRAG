@@ -30,6 +30,10 @@ type layoutTextProvider interface {
 // together: the answer waits for them.
 const layoutTextTimeout = 30 * time.Second
 
+// maxTextTables bounds the CSVs read from text lines in one turn: a document
+// with many small ledgers must not use up the files a run can have.
+const maxTextTables = 20
+
 // layoutText returns uf's line-true text, "" when there is none. uf is a row
 // the caller loaded for the turn's user.
 func (h *Handler) layoutText(ctx context.Context, uf *userfiles.UserFile) string {
@@ -54,7 +58,7 @@ func (h *Handler) layoutText(ctx context.Context, uf *userfiles.UserFile) string
 // is made here, from the original, once per turn. Nothing is stored.
 //
 // Derived names start with the document's id ("A1_<name>"), so two documents of
-// one name never collide; the manifest lists the names the turn really mounts.
+// one name never collide; the manifest and the indexes list only files a run gets within its limits.
 func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocuments) (turn *codeexec.Turn, manifest string, layouts []string, err error) {
 	if td == nil || len(td.all) == 0 {
 		return codeexec.NewTurn(userID, nil), "", nil, nil
@@ -63,26 +67,24 @@ func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocume
 	slices.Reverse(docs) // newest first
 
 	var files []userfiles.UserFile
-	var derived []codeexec.DerivedFile
 	type docPlan struct {
-		origID    string // "" if the original could not be loaded
-		origSize  int64
-		md, index int // derived indexes
-		txt       int // derived index, -1 without a layout text
-		tables    []doctables.Table
-		csvs      []int // derived indexes, as tables
-		outside   int   // see doctables.ExtractTextLines
+		origID   string // "" if the original could not be loaded
+		origSize int64
+		base     string
+		layout   string
+		tables   []doctables.Table
+		skipped  int // tables of the .md without a CSV
+		outside  int // see doctables.ExtractTextLines
+		// derived indexes; txt is -1 without a layout text, csvs are as tables
+		md, txt, index int
+		csvs           []int
 	}
 	plans := make([]docPlan, len(docs))
-	addDerived := func(name string, data []byte) int {
-		derived = append(derived, codeexec.DerivedFile{Name: name, Data: data})
-		return len(derived) - 1
-	}
+	textTables := 0
 	layoutCtx, cancel := context.WithTimeout(ctx, layoutTextTimeout)
 	defer cancel()
 	for i, d := range docs {
 		p := &plans[i]
-		layout := ""
 		if h.libraryFiles != nil && d.UserFileID != "" {
 			uf, err := h.libraryFiles.Get(ctx, userID, d.UserFileID)
 			if err != nil || uf == nil {
@@ -90,37 +92,99 @@ func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocume
 			} else {
 				files = append(files, *uf)
 				p.origID, p.origSize = uf.ID, uf.Size
-				layout = h.layoutText(layoutCtx, uf)
+				p.layout = h.layoutText(layoutCtx, uf)
 			}
 		}
-		base := d.DocID + "_" + codeexec.SafeName(d.Name)
-		p.md = addDerived(base+".md", []byte(d.Text))
-		tables, skipped := doctables.ExtractWithSkipped(d.Text)
-		p.txt = -1
-		if layout != "" {
-			p.txt = addDerived(base+".txt", []byte(layout))
-			layouts = append(layouts, layout)
-			var lines []doctables.Table
-			lines, p.outside = doctables.ExtractTextLines(layout, tables)
-			tables = append(tables, lines...)
+		p.base = d.DocID + "_" + codeexec.SafeName(d.Name)
+		p.tables, p.skipped = doctables.ExtractWithSkipped(d.Text)
+		if p.layout == "" {
+			continue
 		}
-		for _, t := range tables {
-			p.csvs = append(p.csvs, addDerived(doctables.FileName(base, t.N), t.CSV()))
+		layouts = append(layouts, p.layout)
+		var lines []doctables.Table
+		lines, p.outside = doctables.ExtractTextLines(p.layout, p.tables)
+		for _, t := range lines {
+			if textTables == maxTextTables {
+				p.outside += len(t.Rows) // a row is a line
+				continue
+			}
+			textTables++
+			p.tables = append(p.tables, t)
 		}
-		p.tables = tables
-		p.index = addDerived(doctables.IndexName(base), doctables.IndexWithNotes(base, tables,
-			doctables.IndexNotes{Skipped: skipped, AmountLinesOutside: p.outside}))
 	}
 
-	turn = codeexec.NewTurn(userID, files)
-	turn.AddDerived(derived...)
+	// The texts and the index of every document come before any CSV: what does
+	// not fit into a run is left out from the end.
+	var derived []codeexec.DerivedFile
+	build := func() *codeexec.Turn {
+		derived = nil
+		add := func(name string, data []byte) int {
+			derived = append(derived, codeexec.DerivedFile{Name: name, Data: data})
+			return len(derived) - 1
+		}
+		for i, d := range docs {
+			p := &plans[i]
+			p.md, p.txt = add(p.base+".md", []byte(d.Text)), -1
+			if p.layout != "" {
+				p.txt = add(p.base+".txt", []byte(p.layout))
+			}
+			p.index = add(doctables.IndexName(p.base), doctables.IndexWithNotes(p.base, p.tables,
+				doctables.IndexNotes{Skipped: p.skipped, AmountLinesOutside: p.outside}))
+		}
+		for i := range plans {
+			p := &plans[i]
+			p.csvs = nil
+			for _, t := range p.tables {
+				p.csvs = append(p.csvs, add(doctables.FileName(p.base, t.N), t.CSV()))
+			}
+		}
+		t := codeexec.NewTurn(userID, files)
+		t.AddDerived(derived...)
+		return t
+	}
+	turn = build()
+	fits := func() map[int]bool {
+		out := map[int]bool{}
+		for _, m := range turn.Mounts() {
+			if m.DerivedIndex >= 0 && m.Fits {
+				out[m.DerivedIndex] = true
+			}
+		}
+		return out
+	}
+	// A table whose CSV does not fit leaves the index as well. That only makes
+	// the index smaller, so the other files still fit.
+	mounted, dropped := fits(), false
+	for i := range plans {
+		p := &plans[i]
+		var kept []doctables.Table
+		for k, t := range p.tables {
+			switch {
+			case mounted[p.csvs[k]]:
+				kept = append(kept, t)
+				continue
+			case t.Source == "":
+				p.skipped++
+			default:
+				p.outside += len(t.Rows)
+			}
+			dropped = true
+		}
+		p.tables = kept
+	}
+	if dropped {
+		turn = build()
+		mounted = fits()
+	}
 
 	origName := map[string]string{}
 	derivedName := map[int]string{}
 	for _, m := range turn.Mounts() {
-		if m.DerivedIndex >= 0 {
+		switch {
+		case !m.Fits:
+		case m.DerivedIndex >= 0:
 			derivedName[m.DerivedIndex] = m.Name
-		} else {
+		default:
 			origName[m.UserFileID] = m.Name
 		}
 	}
@@ -128,7 +192,11 @@ func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocume
 	line := func(name string, size int64) {
 		fmt.Fprintf(&out, "/work/in/%s (%d bytes)\n", name, size)
 	}
-	dline := func(i int) { line(derivedName[i], int64(len(derived[i].Data))) }
+	dline := func(i int) {
+		if mounted[i] {
+			line(derivedName[i], int64(len(derived[i].Data)))
+		}
+	}
 	for _, p := range plans {
 		if n, ok := origName[p.origID]; ok && p.origID != "" {
 			line(n, p.origSize)
@@ -140,8 +208,10 @@ func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocume
 		for _, i := range p.csvs {
 			dline(i)
 		}
-		dline(p.index)
-		fmt.Fprintf(&out, "tables: %d (see /work/in/%s)\n", len(p.tables), derivedName[p.index])
+		if mounted[p.index] {
+			dline(p.index)
+			fmt.Fprintf(&out, "tables: %d (see /work/in/%s)\n", len(p.tables), derivedName[p.index])
+		}
 		for k, t := range p.tables {
 			if t.Source == "" {
 				continue
@@ -152,7 +222,7 @@ func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocume
 			}
 			out.WriteString("\n")
 		}
-		if p.outside > 0 {
+		if p.outside > 0 && mounted[p.txt] {
 			fmt.Fprintf(&out, "%s: %d lines with an amount are in no CSV\n", derivedName[p.txt], p.outside)
 		}
 	}

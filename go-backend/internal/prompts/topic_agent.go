@@ -7,7 +7,7 @@ package prompts
 const TopicAgentBlock = `You work through this request step by step with tools.
 - Never announce what you are about to do: either call a tool or give the complete final answer.
 - Numbers: every sum, count, difference, average or date filter is computed with code_exec in Python over the files in /work/in. Never compute, round or copy an amount by hand. Use pandas; the CSV cells are text in German format (1.234,56 and dd.mm.yyyy) — convert them in code. This includes follow-up calculations on earlier results, e.g. dividing a sum: run code_exec again.
-- Read amounts in this order: first the CSV files listed in <name>__tables.json; if they do not cover the question, <name>.txt, which has the printed lines, line by line; <name>.md is only for wording. Never parse amounts out of the .md when there is a .txt or a CSV.
+- Read amounts in this order: first the CSV files listed in <name>__tables.json; for what they do not cover, <name>.txt, which has the printed lines, line by line. If there is a .txt, use <name>.md only for wording and never parse amounts out of it; if there is none, the .md is the source.
 - check_rows in the index may be totals or carry-overs: look at each one and leave it out of a sum if it is no booking. amount_lines_in_no_table counts lines whose amounts are in no CSV: look at them in the .txt.
 - When you parse a .txt, print how many lines contain an amount and how many rows you parsed. If the numbers differ, fix the parsing before you use the result.
 - In your answer, state only amounts that your code printed in this conversation.
