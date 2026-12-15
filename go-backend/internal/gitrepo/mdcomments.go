@@ -297,10 +297,11 @@ func backtickRun(b []byte, i int) int {
 // three spaces of indent, a run of at least three, closed by a run of the
 // same character at least as long with nothing after it).
 type fenceState struct {
-	open  bool
-	char  byte
-	size  int
-	quote int // block-quote depth the fence opened at; it closes only there
+	open   bool
+	char   byte
+	size   int
+	quote  int // block-quote depth the fence opened at; it closes only there
+	indent int // column of a fence that opened a list item, else 0; its closing run is indented up to there
 }
 
 // fenceRun returns the fence character and run length a line starts with
@@ -364,6 +365,28 @@ func trimIndent(t []byte) []byte {
 	return t
 }
 
+// columns is the width of b with tabs advancing to the next multiple of four.
+func columns(b []byte) int {
+	col := 0
+	for _, c := range b {
+		if c == '\t' {
+			col += 4 - col%4
+		} else {
+			col++
+		}
+	}
+	return col
+}
+
+// cutIndent drops leading spaces and tabs of t up to column width.
+func cutIndent(t []byte, width int) []byte {
+	i := 0
+	for i < len(t) && (t[i] == ' ' || t[i] == '\t') && columns(t[:i+1]) <= width {
+		i++
+	}
+	return t[i:]
+}
+
 // cutListMarker strips a list marker ("- ", "* ", "+ ", "1. ", "1) ") from
 // the start of t.
 func cutListMarker(t []byte) ([]byte, bool) {
@@ -383,7 +406,9 @@ func cutListMarker(t []byte) ([]byte, bool) {
 func (f *fenceState) openOn(line []byte) bool {
 	depth, body := unquote(line)
 	// A fence can open a list item ("- ```html").
+	indent := 0
 	if rest, ok := cutListMarker(trimIndent(body)); ok {
+		indent = columns(body[:len(body)-len(bytes.TrimLeft(rest, " \t"))])
 		body = rest
 	}
 	c, n, info := fenceRun(body)
@@ -393,7 +418,7 @@ func (f *fenceState) openOn(line []byte) bool {
 	if c == '`' && bytes.IndexByte(info, '`') >= 0 {
 		return false // a backtick fence's info string may not hold a backtick
 	}
-	*f = fenceState{open: true, char: c, size: n, quote: depth}
+	*f = fenceState{open: true, char: c, size: n, quote: depth, indent: indent}
 	return true
 }
 
@@ -412,7 +437,9 @@ func (f *fenceState) closeOn(line []byte) {
 	if depth != f.quote {
 		return
 	}
-	c, n, rest := fenceRun(body)
+	// Inside a list item the closing run sits at the item's indent, which
+	// can be past the three spaces a fence may have on its own.
+	c, n, rest := fenceRun(cutIndent(body, f.indent))
 	if n >= f.size && c == f.char && len(bytes.TrimSpace(rest)) == 0 {
 		*f = fenceState{}
 	}
