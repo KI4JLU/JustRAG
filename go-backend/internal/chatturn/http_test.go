@@ -425,3 +425,34 @@ func TestTurnReadsAuthorizeFirstAttachment(t *testing.T) {
 		})
 	}
 }
+
+// Oracle: runFrom — a running turn's work starts at its dequeue, or at its
+// admission when it never waited; a queued or ended turn has no work start.
+func TestListGivesTheWorkStart(t *testing.T) {
+	admitted := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	dequeued := admitted.Add(30 * time.Second)
+	for _, tc := range []struct {
+		name string
+		turn Snapshot
+		want string
+	}{
+		{"running", Snapshot{ID: httpTurn, Status: Running, StartedAt: admitted}, `"workStartedAt":"2026-12-15T09:00:00Z"`},
+		{"dequeued", Snapshot{ID: httpTurn, Status: Running, StartedAt: admitted, dequeuedAt: dequeued}, `"workStartedAt":"2026-12-15T09:00:30Z"`},
+		{"queued", Snapshot{ID: httpTurn, Status: Running, StartedAt: admitted, Queued: true}, ""},
+		{"finished", Snapshot{ID: httpTurn, Status: Finished, StartedAt: admitted}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, relay := testRelay(t)
+			store := &httpFake{scope: chatScope{kbID: "kb"}, turn: tc.turn}
+			h := NewHandler(store, relay, NewRunner(t.Context(), nil, relay, nil), &kbFake{role: kbaccess.RoleOwner}, nil, func(text string) string { return text })
+			w := httptest.NewRecorder()
+			h.List(w, turnRequest(t, http.MethodGet, "/", "owner"))
+			require.Equal(t, http.StatusOK, w.Code)
+			if tc.want == "" {
+				require.NotContains(t, w.Body.String(), "workStartedAt")
+			} else {
+				require.Contains(t, w.Body.String(), tc.want)
+			}
+		})
+	}
+}

@@ -46,6 +46,8 @@ func (f *Fetcher) initTier1() {
 		if jar != nil {
 			client.SetCookieJar(jar)
 		}
+		bare := newReqClient(f.cfg)
+		bare.SetCookieJar(nil)
 		// When running package tests (allowLoopbackForTests=true), replace
 		// the SSRF-safe dialer with a plain net.Dialer so httptest.NewServer
 		// fixtures on 127.0.0.1 are reachable. This branch is never taken in
@@ -53,8 +55,9 @@ func (f *Fetcher) initTier1() {
 		if allowLoopbackForTests.Load() {
 			plain := &net.Dialer{Timeout: f.cfg.DialTimeout}
 			client.SetDial(plain.DialContext)
+			bare.SetDial(plain.DialContext)
 		}
-		f.reqC = client
+		f.reqC, f.reqBare = client, bare
 		f.rl = newHostLimiter(f.ctx, f.cfg.PerHostRPS, f.cfg.PerHostConcurrency, f.cfg.GlobalConcurrency)
 	})
 }
@@ -66,6 +69,8 @@ func (f *Fetcher) fetchTier1(ctx context.Context, rawURL string, opts Options) (
 		if err := validateURL(ctx, rawURL); err != nil {
 			return nil, err
 		}
+	} else if err := checkURLPolicy(ctx, rawURL); err != nil {
+		return nil, err
 	}
 	timeout := opts.Timeout
 	if timeout == 0 {
@@ -86,7 +91,11 @@ func (f *Fetcher) fetchTier1(ctx context.Context, rawURL string, opts Options) (
 	}
 	ua = resolveUserAgent(ua)
 
-	resp, err := f.reqC.R().
+	client := f.reqC
+	if opts.Stateless {
+		client = f.reqBare
+	}
+	resp, err := client.R().
 		SetContext(ctx).
 		SetHeaders(map[string]string{
 			"User-Agent":                ua,

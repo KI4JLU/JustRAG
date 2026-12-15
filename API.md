@@ -1002,6 +1002,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | GET | `/chats/{id}/messages` |
 | GET | `/chats/{id}/context` | Owner-readable independent agent context shares and summaries, including unavailable agents |
 | POST | `/chats/{id}/context/compact` | Compact an idle owned thread of an available agent (10 requests/minute per authenticated user, category `agent_generate`) |
+| GET | `/chats/{id}/tool-calls/{callId}/code` | The code one code call of an agent chat ran, for its step: `{"tool":"code_exec","code"}` or `{"tool":"run_skill_script","args"}` (the script call's path and arguments), read from the agent's stored events. Readable like `GET /chats/{id}/messages`; `404` for another tool, an unknown call, or a reader without `seeCitations`. The step list itself carries no code |
 | GET | `/chats/{id}/agent-events` |
 | GET | `/chats/{id}/turns` |
 | GET | `/chats/{id}/turns/{turnId}/stream` |
@@ -1066,7 +1067,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 - `GET /agents` (authenticated) lists available agents as `[{id,name,description}]`, or `[]` when global `agent_chat_enabled` is off (default).
 - `GET /agents/{agentId}/chats` (authenticated) lists the caller's threads for that agent, newest first. KB-bound threads require current KB view access, including for direct transcript, snapshot and replay reads. With the global gate on, an unavailable agent still returns readable owner history. Unknown agents and the global gate off return 404.
 - With `agent_chat_enabled` on, independent agent rows in `GET /chats/{id}`, `GET /chats` (paged and unpaged), topic and agent history include `agentId`, `agentName`, `canSend` and, when false, `sendDisabledReason` (`agent_unavailable` or `step_limit_reached`). With the global gate off, ordinary chat detail and transcript keep their existing owner and topic access rules. [History wire contract](docs/api-contracts/agent-chat.md#historical-chats-and-current-send-access).
-- `GET /admin/agents` (system admin) lists effective agent settings, code defaults, model and tool capabilities. `PUT /admin/agents/{agentId}` replaces `{name, description, max_steps, availability}` and returns the saved values. Public discovery and admission apply availability at request time.
+- `GET /admin/agents` (system admin) lists effective agent settings, code defaults, model, and per tool its level and whether it can run (`tool_status`). `PUT /admin/agents/{agentId}` replaces `{name, description, max_steps, availability}`, optionally the tool levels (`tools`: `allow` | `ask_chat` | `ask` | `block`) and web options (`web`), and returns the saved values. Public discovery and admission apply availability at request time. Contract: `docs/api-contracts/agent-chat.md#agent-tools-and-approval-levels`.
 - `GET, POST /admin/agent-plugins`, `GET, PUT, DELETE /admin/agent-plugins/{id}`, `POST /admin/agent-plugins/{id}/sync` and `POST /admin/agent-plugins/{id}/activate` manage Git credentials, sync schedules, automatic activation, connector settings and immutable snapshots (system admins). The public push webhook enqueues a sync using its per-plugin secret. [Payloads and webhook setup](docs/api-contracts/agent-plugins.md#credentials-and-automatic-sync)
 - `GET, PUT /agents/{agentId}/plugins` list available plugins and set the signed-in user's switch. See the [plugin API and repository format](docs/api-contracts/agent-plugins.md).
 - `GET /chats/{id}/agent-events?limit=50&cursor=…` (system admin, owned readable agent chat) returns ordered protocol events, step counts by agent and an opaque next cursor. Both admin surfaces require global `agent_chat_enabled`. See the [admin agent contract](docs/api-contracts/agent-chat.md#admin-agenten-settings).
@@ -1146,10 +1147,16 @@ are removed by the worker's `userfiles_orphan_sweep` after 24 h. The file itself
 
 **Agent steps on reload.** A streamed turn stores its steps with the AI message (`messages.trajectory`,
 migration 0102), and `GET /chats/{id}/messages` returns them as `trajectory` on that message: the
-`agentTrajectory` events the stream sent, in stream order, plus one `{"stage": "reasoning"}` entry
-where the model's reasoning began (its text stays in `reasoning`). `refined_text` is not stored, the
-refined answer is the message's `content`. The key is omitted when the turn had no steps: a
-non-streaming turn, a turn with reasoning only, and every answer from before the migration.
+`agentTrajectory` events the stream sent, in stream order, with each stretch of the model's
+reasoning as a `{"stage": "reasoning", "text"}` entry where it happened (a run of `reasoning` frames
+up to the next step; at most 32,000 characters over the answer — a later stretch is kept as `"…"`
+— redacted like the answer; the whole
+reasoning stays in `reasoning` too), and last `{"stage": "agent_worked", "duration_ms"}`: how long
+the turn took from its start until the answer was stored. `agent_worked` is stored, not streamed;
+the live UI counts on its own clock and adds the same step when the answer is saved. Answers stored
+before stretches existed carry one `{"stage": "reasoning"}` entry without text where the reasoning
+began. `refined_text` is not stored, the refined answer is the message's `content`. The key is
+omitted when the turn had no steps: a non-streaming turn, and every answer from before the migration.
 
 The standard path (no orchestrator) streams its search as a step too: `{"stage": "retrieval",
 "step": 1, "query", "queries" (decomposed sub-questions), "findings" (hits), "chunks"}`, followed by

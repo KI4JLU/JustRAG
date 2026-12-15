@@ -756,14 +756,23 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO messages (id, chat_id, parent_message_id, role, content, sources, is_enhanced, enhanced_query,
 			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at)
-			SELECT map.new_id, $3, parent.new_id, m.role, m.content, m.sources, m.is_enhanced, m.enhanced_query,
+			SELECT map.new_id, $3, parent.new_id, m.role,
+			       -- An agent answer resumed after a pause shows the paused runs' text before its own
+			       -- (AgentChatView); the branch keeps no siblings, so the copy carries it in its content.
+			       CASE WHEN $4 AND m.role = 'ai' AND m.parent_message_id IS NOT NULL THEN concat_ws(E'\n\n',
+			           (SELECT string_agg(btrim(p.content), E'\n\n' ORDER BY p.created_at) FROM messages p
+			            WHERE p.chat_id = m.chat_id AND p.parent_message_id = m.parent_message_id AND p.role = 'ai'
+			              AND p.created_at < m.created_at AND p.turn_status = 'finished' AND btrim(p.content) <> ''),
+			           NULLIF(m.content, ''))
+			       ELSE m.content END,
+			       m.sources, m.is_enhanced, m.enhanced_query,
 			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory,
 			       CASE WHEN m.turn_status = 'running' THEN 'failed' ELSE m.turn_status END,
 			       CASE WHEN m.turn_status = 'running' THEN 'interrupted' ELSE m.turn_reason END, m.created_at
 			FROM unnest($1::uuid[], $2::uuid[]) AS map(old_id, new_id)
 			JOIN messages m ON m.id = map.old_id
 			LEFT JOIN unnest($1::uuid[], $2::uuid[]) AS parent(old_id, new_id) ON parent.old_id = m.parent_message_id`,
-			oldIDs, newIDs, row.ID); err != nil {
+			oldIDs, newIDs, row.ID, kind == "agent"); err != nil {
 			return fmt.Errorf("copy messages: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `

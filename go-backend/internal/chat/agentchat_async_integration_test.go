@@ -145,6 +145,7 @@ func newAsyncAgentFixture(t *testing.T, model *asyncAgentProvider, opts ...func(
 	mux.HandleFunc("POST /api/chats/{id}/branch", transcript.BranchChat)
 	mux.HandleFunc("GET /api/chats/{id}", transcript.GetChat)
 	mux.HandleFunc("GET /api/chats/{id}/messages", transcript.GetMessages)
+	mux.HandleFunc("GET /api/chats/{id}/tool-calls/{callId}/code", transcript.GetAgentToolCode)
 	mux.HandleFunc("GET /api/chats/{id}/turns", replay.List)
 	mux.HandleFunc("GET /api/chats/{id}/turns/{turnId}/stream", replay.Stream)
 	mux.HandleFunc("POST /api/chats/{id}/turns/{turnId}/cancel", post.Cancel)

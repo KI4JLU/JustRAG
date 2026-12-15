@@ -12,7 +12,7 @@ one before changing a feature**:
 | `docs/glossary-access.md` | Translator glossary roles + resolution ladder, visibility (private / global), adding people (bulk, pending invites, invite links), ownership transfer |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0137**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0138**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, translator, …) |
@@ -29,7 +29,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 **Chat**
 - `agent_plugin_allowed_sources` (global-only, default `[]`) — HTTPS prefixes for Atlas plugins with optional encrypted Git credentials, nightly/push sync, reviewed or automatic activation, and approval-bound sandbox scripts. Migration 0134. Contract: `docs/api-contracts/agent-plugins.md`.
 - `agent_compaction_*` (global-only, on for independent agent chat) — ADK tail retention, owner context API and bounded tool results. Existing ADK event storage. `internal/chat/agentchat_{compaction,context,tool_output}.go`, `docs/api-contracts/agent-context.md`.
-- `agent_chat_enabled` (global-only, off) — Atlas Agent discovery, per-user agent threads and detached AG-UI turns with an optional read-only KB. Admin settings and the owner-scoped Agent-Protokoll use the same gate. Migs 0134/0136, `internal/chat/agentchat_{definition,surface,settings,read,protocol,protocol_store}.go`, `docs/api-contracts/agent-chat.md`.
+- `agent_chat_enabled` (global-only, off) — Atlas Agent discovery, per-user agent threads and detached AG-UI turns with an optional read-only KB. Admin settings and the owner-scoped Agent-Protokoll use the same gate. Per tool an admin level `allow` / `ask_chat` / `ask` / `block` (internal reads default `allow`, the rest `ask_chat`), `web_search` + `web_fetch` as agent tools (caps, domain lists, location in the agent's web options; `web_fetch` reads only URLs already in the chat), web pages cited as sources with `url`, and one approval per plugin sub-agent delegation. Migs 0134/0136/0138, `internal/chat/agentchat_{definition,surface,settings,tools,web,read,protocol,protocol_store}.go`, `docs/api-contracts/agent-chat.md`.
 - `chat_async_turns_enabled` (global-only, off) — resumable chat turns with durable checkpoints, explicit cancel and per-user limits. Mig 0126, `internal/chatturn`, contract `docs/api-contracts/async-chat-turns.md`.
 - `chat_agent_chat_enabled` (off, per-KB) — AG-UI agent chat `POST /api/kb/{id}/agui/chat` on ADK (`internal/chat/agentchat_*.go`, `internal/adkbridge`, `internal/agui`; the last two must not import `chat`). Contract `docs/api-contracts/agent-chat.md`. Mig 0082/0083.
 - `chat_sse_early_open_enabled` (off, per-KB) — opens SSE before retrieval, pings, late errors become an error frame. `internal/chat/sse_turn.go`.

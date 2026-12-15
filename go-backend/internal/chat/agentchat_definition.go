@@ -10,6 +10,13 @@ type AgentDefinition struct {
 	Tools        []string `json:"-"`
 	Availability string   `json:"-"`
 	MaxSteps     *int     `json:"-"`
+	// ToolLevels holds the admin's saved levels; a listed tool without an
+	// entry keeps its catalog default (see ToolLevel).
+	ToolLevels map[string]ToolLevel `json:"-"`
+	Web        WebOptions           `json:"-"`
+	// WebInvalid is set when the stored web options fail validation: the
+	// web tools are then off (fail closed), never run without their lists.
+	WebInvalid bool `json:"-"`
 }
 
 // AgentDefinitions returns fresh definitions so callers may apply overrides.
@@ -17,7 +24,9 @@ func AgentDefinitions() []AgentDefinition {
 	return []AgentDefinition{{
 		ID: "atlas", Availability: "all", Name: "Atlas Agent", Description: "Ein Assistent für Gespräche und Fragen zu einem angehängten Thema.",
 		Instruction: "You are Atlas Agent. Answer the user's question conversationally in their language. Ground answers about an attached knowledge base in the provided sources and say when the evidence is insufficient.",
-		Tools:       []string{"kb_search", "memory_read", "memory_write", "web_search", "code_exec"},
+		Tools:       []string{"kb_search", "load_skill", "memory_read", "memory_write", "web_search", webFetchToolName, "code_exec"},
+		ToolLevels:  map[string]ToolLevel{},
+		Web:         defaultWebOptions(),
 	}}
 }
 

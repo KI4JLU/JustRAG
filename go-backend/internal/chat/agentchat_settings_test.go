@@ -23,11 +23,11 @@ func TestDecodeAgentSettings(t *testing.T) {
 		input[tc.field] = tc.value
 		body, err := json.Marshal(input)
 		require.NoError(t, err)
-		_, err = decodeAgentSettings(strings.NewReader(string(body)))
+		_, err = decodeAgentSettings(strings.NewReader(string(body)), AgentDefinitions()[0])
 		require.Equal(t, tc.valid, err == nil, "%s %v", tc.field, tc.value)
 	}
 	for _, body := range []string{`{"name":"Atlas","description":"","availability":"all"}`, `{"name":"Atlas","description":"","max_steps":null,"availability":"all"}{}`} {
-		_, err := decodeAgentSettings(strings.NewReader(body))
+		_, err := decodeAgentSettings(strings.NewReader(body), AgentDefinitions()[0])
 		require.Error(t, err)
 	}
 }

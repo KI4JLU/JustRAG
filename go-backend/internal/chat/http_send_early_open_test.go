@@ -228,8 +228,12 @@ func TestSendMessage_StoresTrajectory(t *testing.T) {
 			if wire == 0 {
 				t.Fatalf("turn streamed no steps: %q", w.Body.String())
 			}
-			if len(ai.Trajectory) != wire {
-				t.Fatalf("stored %d steps, streamed %d: %+v", len(ai.Trajectory), wire, ai.Trajectory)
+			// Every streamed step, then the stored-only agent_worked step.
+			if len(ai.Trajectory) != wire+1 {
+				t.Fatalf("stored %d steps, streamed %d (+1 agent_worked): %+v", len(ai.Trajectory), wire, ai.Trajectory)
+			}
+			if last := ai.Trajectory[wire]; last.Stage != AgentWorkedStage || last.DurationMs < 1 {
+				t.Errorf("stored last step = %+v, want agent_worked with a duration", last)
 			}
 			if name != "deep_chat" {
 				if got := ai.Trajectory[0]; got.Stage != "retrieval" || got.Query != "hello" || got.Findings != 1 {

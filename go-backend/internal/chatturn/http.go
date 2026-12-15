@@ -213,8 +213,16 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for i := range turns {
+		if turns[i].Status == Running && !turns[i].Queued {
+			from := turns[i].runFrom()
+			turns[i].WorkStartedAt = &from
+		}
 		if a := turns[i].AGUI; a != nil {
-			turns[i].StateSnapshot = a.Snapshot(string(turns[i].Status), string(turns[i].Reason), turns[i].ApprovalPending)
+			state := *a
+			if !citations {
+				state = state.WithoutArguments()
+			}
+			turns[i].StateSnapshot = state.Snapshot(string(turns[i].Status), string(turns[i].Reason), turns[i].ApprovalPending)
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -435,7 +443,7 @@ func (h *Handler) tail(ctx context.Context, w *httputil.SSEStream, scope streamS
 		}
 		terminal := state.Status != Running && !state.PostResponsePending
 		if terminal && state.AGUI != nil && cursor >= state.Cursor {
-			return sendAgentTerminal(w, state, cursor)
+			return sendAgentTerminal(w, state, cursor, citations)
 		}
 		if terminal {
 			switch {
@@ -556,11 +564,15 @@ func sendGap(w *httputil.SSEStream) error {
 // separate range so they cannot reuse IDs from a lost, uncheckpointed batch.
 const agentTerminalCursor = int64(1 << 52)
 
-func sendAgentTerminal(w *httputil.SSEStream, state Snapshot, cursor int64) error {
+func sendAgentTerminal(w *httputil.SSEStream, state Snapshot, cursor int64, citations bool) error {
 	if cursor > state.Cursor && cursor < agentTerminalCursor || state.FinishedAt == nil {
 		return sendGap(w)
 	}
-	events := state.AGUI.Terminal(state.ChatID, state.AnswerMessageID, string(state.Status), string(state.Reason), *state.FinishedAt)
+	replay := *state.AGUI
+	if !citations {
+		replay = replay.WithoutArguments()
+	}
+	events := replay.Terminal(state.ChatID, state.AnswerMessageID, string(state.Status), string(state.Reason), *state.FinishedAt)
 	if cursor >= agentTerminalCursor+int64(len(events)) {
 		return sendGap(w)
 	}

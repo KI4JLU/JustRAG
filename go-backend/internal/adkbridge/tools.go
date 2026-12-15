@@ -96,6 +96,11 @@ func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 	if err != nil {
 		return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
 	}
+	// A denial stands even when the tool's approval mode changed to never
+	// while the call was paused.
+	if c := ctx.ToolConfirmation(); c != nil && !c.Confirmed {
+		return map[string]any{"error": "The user denied this tool call. It did not run."}, nil
+	}
 	if t.spec.Policy.Approval != ApprovalNever {
 		key, request := t.spec.Name, args
 		if t.spec.ApprovalRequest != nil {
@@ -104,15 +109,10 @@ func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 				return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
 			}
 		}
-		if c := ctx.ToolConfirmation(); c != nil {
-			if !c.Confirmed {
-				if t.spec.Name == "code_exec" || t.spec.ExternalArguments {
-					return map[string]any{"error": "The user denied this tool call. It did not run."}, nil
-				}
-				return nil, fmt.Errorf("tool %q: %w", t.spec.Name, tool.ErrConfirmationRejected)
-			}
-		} else {
-			if sc.ChatApproval != nil {
+		// A denial returned above: a result, not an error, so the model
+		// explains or goes on without the tool and the turn still answers.
+		if ctx.ToolConfirmation() == nil {
+			if sc.ChatApproval != nil && t.spec.Policy.Approval == ApprovalAlways {
 				approved, err := sc.ChatApproval(ctx, key, ctx.FunctionCallID())
 				if err != nil {
 					return nil, err
@@ -237,4 +237,26 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 // from the model or client are never trusted.
 func injectScopeIDs(args map[string]any, sc Scope) {
 	mcp.SetScopeArgs(args, sc.KBID, sc.ChatID)
+}
+
+// WithApproval returns t with its approval mode set to a, for a bridge
+// tool (NewTool, RegistryTools). Any other tool is returned unchanged: its
+// own policy stays in force.
+func WithApproval(t tool.Tool, a Approval) tool.Tool {
+	d, ok := t.(*dispatchTool)
+	if !ok {
+		return t
+	}
+	c := *d
+	c.spec.Policy.Approval = a
+	return &c
+}
+
+// ApprovalOf is the approval mode of a bridge tool, and ApprovalAlways
+// for any other tool (its own code decides; assume it may ask).
+func ApprovalOf(t tool.Tool) Approval {
+	if d, ok := t.(*dispatchTool); ok {
+		return d.spec.Policy.Approval
+	}
+	return ApprovalAlways
 }

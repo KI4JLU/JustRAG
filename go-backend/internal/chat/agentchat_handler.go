@@ -57,12 +57,16 @@ type AgentChatDeps struct {
 	AI           *ai.ConfigResolver
 	Search       *vector.SearchService
 	Registry     *mcp.Registry // memory_* tools, dead-end web action; may be nil
-	Sessions     *adkbridge.PGSessionService
-	Auth         *auth.Middleware
-	Runs         *adkbridge.RunStore
-	Usage        usage.Recorder // may be nil
-	TurnRunner   *chatturn.Runner
-	TurnReader   *chatturn.Handler
+	// WebSearch and WebFetcher back the agent's web_search and web_fetch
+	// tools; nil leaves the tool out.
+	WebSearch  WebSearcher
+	WebFetcher WebPageFetcher
+	Sessions   *adkbridge.PGSessionService
+	Auth       *auth.Middleware
+	Runs       *adkbridge.RunStore
+	Usage      usage.Recorder // may be nil
+	TurnRunner *chatturn.Runner
+	TurnReader *chatturn.Handler
 	// SessionMemory, when set, enables the memory_* tools on KBs with
 	// chat session memory on.
 	SessionMemory sessionmem.Store
@@ -404,19 +408,36 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 			}
 			tools = append(tools, codeTools...)
 		}
-		tools = slices.DeleteFunc(tools, func(t tool.Tool) bool { return !slices.Contains(def.Tools, t.Name()) })
-		allowed = slices.DeleteFunc(allowed, func(name string) bool { return !slices.Contains(def.Tools, name) })
+		web := h.newWebTurn(def, props)
+		tools = append(tools, h.webTools(ctx, def, web)...)
+		if _, ok := act["web_search"]; ok {
+			switch {
+			case def.WebInvalid:
+				delete(act, "web_search")
+				allowed = slices.DeleteFunc(allowed, func(n string) bool { return n == "web_search" })
+			case web.search != nil:
+				act["web_search"] = web.dispatchAction
+			case web.opts.restricted():
+				// The registry's search knows no domain lists or location.
+				delete(act, "web_search")
+				allowed = slices.DeleteFunc(allowed, func(n string) bool { return n == "web_search" })
+			}
+		}
+		tools = agentToolsAtLevels(def, tools)
+		allowed = slices.DeleteFunc(allowed, func(name string) bool { return def.ToolLevel(name) == ToolBlock })
 		tools, err = h.addPluginTools(ctx, &props, baseModel, tools)
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range props.resumeTools {
-			if (strings.HasPrefix(name, "mcp_") || name == skillScriptTool) && !slices.ContainsFunc(tools, func(t tool.Tool) bool { return t.Name() == name }) {
-				tools = append(tools, disabledConnectorResume{name: name})
-			}
-		}
 		if props.resumeAnswer && !props.codeEnabled {
 			tools = append(tools, disabledCodeResume{})
+		}
+		// A paused call whose tool is gone now (blocked, switched off,
+		// definition changed) still needs a tool to resolve it.
+		for _, name := range props.resumeTools {
+			if !slices.ContainsFunc(tools, func(t tool.Tool) bool { return t.Name() == name }) {
+				tools = append(tools, disabledConnectorResume{name: name})
+			}
 		}
 	}
 	var counter FileCounter
@@ -505,17 +526,14 @@ func (h *AgentChatHandler) model(ctx context.Context, kbID, effort string) (*adk
 	return adkbridge.NewModelFactory(h.d.AI).For(ctx, kbID, "", effort)
 }
 
-// answerTools are the answer agent's tools: kb_search over the turn's
-// retriever (production pipeline, numbered into the turn's sources) and
-// memory_read/memory_write when session memory is on for the KB — only
-// tools whose policy needs no approval (Ruling P2-R15).
+// answerTools are the answer agent's topic tools: kb_search over the
+// turn's retriever (production pipeline, numbered into the turn's sources)
+// and memory_read/memory_write when session memory is on for the KB. They
+// keep their default policy here; an agent's levels apply in runner.
 //
-// Why no approval-gated tools (web_search, remote/unknown tools): in adk-go
-// v2.5.0 a tool confirmation raised inside a workflow AgentNode cannot be
-// resumed. workflowagent's resume detection only handles adk_request_input
-// (the dead-end pause); an adk_request_confirmation reply falls through to
-// a fresh workflow run from Start, so the approved call never runs. Web
-// search stays reachable through the dead-end "web" action.
+// A tool that asks for approval pauses and resumes inside the workflow
+// AgentNode (adk-go v2.9.0 resumes a RequestConfirmation there), so the
+// answer agent may hold such tools.
 func (h *AgentChatHandler) answerTools(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever) []tool.Tool {
 	if kbID == "" {
 		return nil
@@ -542,17 +560,20 @@ func (h *AgentChatHandler) answerTools(ctx context.Context, kbID string, reader 
 			out = append(out, more...)
 		}
 	}
-	return approvalFreeTools(out)
+	return out
 }
 
-// approvalFreeTools drops every tool whose policy needs approval (see
-// answerTools for why). The single gate for the answer agent's tools.
-func approvalFreeTools(tools []tool.Tool) []tool.Tool {
-	out := tools[:0:0]
+// agentToolsAtLevels applies def's levels to its built-in tools: a blocked
+// or unlisted tool is dropped, every other one gets its level's approval
+// mode. The single gate between the built-in tools and the model.
+func agentToolsAtLevels(def *AgentDefinition, tools []tool.Tool) []tool.Tool {
+	out := make([]tool.Tool, 0, len(tools))
 	for _, t := range tools {
-		if adkbridge.PolicyFor(t.Name()).Approval == adkbridge.ApprovalNever {
-			out = append(out, t)
+		l := def.ToolLevel(t.Name())
+		if l == ToolBlock {
+			continue
 		}
+		out = append(out, adkbridge.WithApproval(t, l.approval()))
 	}
 	return out
 }
@@ -568,8 +589,14 @@ type agentChatProps struct {
 	fileInstruction           string
 	attachmentIDs             []string
 	agent                     *AgentDefinition // server-selected on the independent route
-	reasoning                 string           // low | medium | high; "" = none
-	language                  string           // a supported language, default otherwise
+	// book numbers the turn's sources: the retriever, or a bare one in a
+	// chat without a topic. The web tools cite into it.
+	book   *AgentRetriever
+	chatID string
+	// webUses counts the turn's web tool calls; restored across a pause.
+	webUses   map[string]int
+	reasoning string // low | medium | high; "" = none
+	language  string // a supported language, default otherwise
 }
 
 // agentChatPropsOf reads forwardedProps. Anything malformed or unknown

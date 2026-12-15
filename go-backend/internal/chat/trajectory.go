@@ -120,6 +120,15 @@ type TrajectoryEvent struct {
 	// text in Query. Redacted with the chunks for a reader without
 	// citations: tool arguments can name files and chunks.
 	Args string `json:"args,omitempty"`
+	// ToolCallID is an agent chat tool call's id, on its agent_tool_call
+	// event and the result event after it (answerSteps): the step list puts
+	// the call's approval on its row by this id.
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	// Text is the agent's thinking on a reasoning event of an agent chat
+	// answer (answerSteps): one event per stretch of thinking, between the
+	// tool calls it led to. Other answers keep their reasoning in
+	// messages.reasoning, and their reasoning event carries no text.
+	Text string `json:"text,omitempty"`
 }
 
 // TrajChunkRef is the per-step chunk preview surfaced to the trajectory

@@ -266,7 +266,8 @@ func TestAgentBranchCopiesSelectedHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	require.Equal(t, "qa", rows[0].Content)
-	require.Equal(t, "resumed", rows[1].Content)
+	// The resumed answer carries the paused run's text, as the chat shows it.
+	require.Equal(t, "paused\n\nresumed", rows[1].Content)
 	require.Equal(t, &rows[0].ID, rows[1].ParentMessageID)
 	var steps int
 	var reset bool

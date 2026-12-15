@@ -957,6 +957,8 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		reasoningPtr = &fullReasoning
 	}
 	steps := trajectoryRecorderFrom(ctx)
+	// How long the turn worked, stored as its step (the live header counts on the client clock).
+	steps.recordWorked()
 	savedSteps := steps.count()
 	answer := AddMessageParams{
 		ChatID:          p.chatID,

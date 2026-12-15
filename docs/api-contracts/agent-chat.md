@@ -24,7 +24,9 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
 
 - A new thread starts with no KB by default. Atlas answers directly with its
   conversation instructions and prior committed chat history. There is no
-  retrieval, KB search, memory tool or sources event on a zero-KB turn.
+  retrieval, KB search or memory tool on a zero-KB turn. The web tools
+  ([below](#agent-tools-and-approval-levels)) work without a topic; a turn
+  that cited a web page emits `justrag.sources.v1` with it.
 - To attach a topic, include `"forwardedProps":{"kbId":"<KB UUID>"}` on a
   question, including a later question in an existing zero-KB thread. The
   server requires the running user's current KB view access and binds the KB
@@ -160,15 +162,33 @@ roles). They return 404 `not_found` while global `agent_chat_enabled` is off.
   "settings": {"name": "Atlas Agent", "description": "Unser Assistent", "max_steps": 25, "availability": "admins"},
   "defaults": {"name": "Atlas Agent", "description": "Ein Assistent für Gespräche und Fragen zu einem angehängten Thema.", "max_steps": null, "availability": "all"},
   "model": "configured-global-model",
-  "tools": ["kb_search", "memory_read", "memory_write", "web_search"],
+  "tools": ["kb_search", "load_skill", "memory_read", "memory_write", "web_search", "web_fetch", "code_exec"],
+  "tool_status": [
+    {"name": "kb_search", "group": "read", "level": "allow", "default": "allow", "available": true, "condition": "needs_topic"},
+    {"name": "web_search", "group": "read", "level": "ask_chat", "default": "ask_chat", "available": false, "reason": "web_search_not_configured"},
+    {"name": "code_exec", "group": "act", "level": "block", "default": "ask_chat", "available": false, "reason": "blocked"}
+  ],
   "code_exec_available": false,
   "kb_tools_available": true
 }
 ```
 
+`settings` and `defaults` also carry `tools` (tool name → level, one entry per listed tool) and
+`web`:
+
+```json
+"tools": {"kb_search": "allow", "web_search": "ask_chat", "code_exec": "block"},
+"web": {"search_max_uses": 5, "fetch_max_uses": 5, "allowed_domains": [], "blocked_domains": [],
+        "location": {"city": "Gießen", "region": "", "country": "DE"}}
+```
+
 - `settings` holds the effective editable fields. `defaults` holds the values shipped with the definition. To restore defaults, PUT that object.
-- `model` is the globally resolved answer model, or an empty string when no provider is active. `tools` is the definition's allowlist. `code_exec_available` requires the tool on that list, the global code-execution switch and a configured sandbox executor. `kb_tools_available` means the agent supports KB search when a readable KB is attached. Tool-specific and per-KB gates still apply on each turn.
-- `PUT /api/admin/agents/{agentId}` accepts exactly the four settings fields. Trimmed `name` must be 1–100 Unicode code points and trimmed `description` 0–1,000. `max_steps` must be an integer from 1 through 1,000 or explicit JSON `null` for unlimited. Availability is `all` (all authenticated users), `admins` (both system admin roles), or `off` (no one). The request body limit is 16 KiB.
+- `model` is the globally resolved answer model, or an empty string when no provider is active. `tools` is the definition's allowlist.
+- `tool_status` has one row per listed tool in display order, grouped `read` (reads only) or `act` (writes or runs something). `level` is the effective level and `default` the shipped one. `available: false` means the model cannot get the tool on this deployment now; `reason` is `blocked`, `web_search_disabled` (`web_search_enabled` off), `web_search_not_configured` (Google key or engine id missing; `web_search` only), `web_options_invalid` (the stored web options fail validation; the web tools stay off until an admin saves valid ones), `sandbox_unavailable` or `not_available` (not wired on this server). An available tool with a `condition` reaches the model only in a chat that meets it: `needs_topic` (an attached topic), `needs_session_memory` (a topic with session memory on) or `needs_skills` (the user has activated plugin skills). Show this list instead of `tools`; it never shows a tool as usable that the model does not get.
+- `web_invalid: true` means the stored web options could not be read or validated: both web tools are off (`reason: web_options_invalid`) and `settings.web` shows the defaults; a PUT with `web` repairs it, a PUT without `web` leaves it off. Unreadable stored tool levels block every tool until the next PUT with `tools`.
+- `code_exec_available` and `kb_tools_available` are kept for older clients: the tool is not blocked (and for code, the sandbox is configured).
+- `PUT /api/admin/agents/{agentId}` replaces `name`, `description`, `max_steps` and `availability`. Trimmed `name` must be 1–100 Unicode code points and trimmed `description` 0–1,000. `max_steps` must be an integer from 1 through 1,000 or explicit JSON `null` for unlimited. Availability is `all` (all authenticated users), `admins` (both system admin roles), or `off` (no one). The request body limit is 32 KiB.
+- The PUT body may also carry `tools` and `web`. Left out, the stored ones stay. `tools` maps a listed tool to `allow`, `ask_chat`, `ask` or `block`; a tool it leaves out keeps its default. `web`: `search_max_uses` and `fetch_max_uses` 1–20 (0 or missing → 5), `allowed_domains` **or** `blocked_domains` (never both; at most 50 bare host names such as `uni-giessen.de`, each matching the host and its subdomains), `location` with optional `city` and `region` (≤100 code points) and `country` (ISO 3166-1 alpha-2). Anything else is 400 `invalid_agent_settings`.
 - A successful replacement returns 200 with the normalized settings object and records `agent_settings.update` in the admin audit log in the same transaction. Unknown agents return 404 `not_found`. Malformed or incomplete bodies and out-of-range values return 400 `invalid_agent_settings`. The last successful write wins.
 - Every discovery and admission reads current settings. `GET /api/agents` omits unavailable agents and exposes only `id`, `name`, and `description`. New sends and resumes return 404 `not_found` for unavailable agents. In-flight turns keep the definition selected at admission.
 
@@ -581,6 +601,66 @@ data: {"type":"RUN_FINISHED","threadId":"a9670fd6-…","runId":"a4664f42-…","o
 
 Sending the same resume twice: the second answers `404 {"error":"no_open_interrupt"}` (recorded).
 
+### Agent tools and approval levels
+
+Each built-in tool of an agent has one of four levels, set on the admin page:
+
+| Level | The model gets the tool | Before a call |
+|---|---|---|
+| `allow` | yes | runs at once |
+| `ask_chat` | yes | approval card with **Allow once**, **Allow in this chat** (when `metadata.allowChat`) and **Deny** |
+| `ask` | yes | approval card on every call; `metadata.allowChat` is `false` and a stored chat allowance is not used |
+| `block` | no | — |
+
+Defaults: `kb_search`, `load_skill`, `memory_read` and `memory_write` start at `allow`; `web_search`,
+`web_fetch` and `code_exec` at `ask_chat`. The next turn follows a change; a paused call whose tool
+was blocked meanwhile resolves with "Tool call did not run" when resumed, and a denied call stays
+denied even if its tool was set to `allow` in between. A resume that sends `scope:"chat"` for a tool
+that no longer offers the chat allowance (now `ask` or blocked) approves that one call and stores
+nothing; a resume is never refused for it, and the transcript records `scope:"once"`. The `kb_search` level governs the model's own
+searches; an attached topic's first, automatic retrieval runs whenever a topic is attached. A
+blocked `load_skill` also ignores a `/skill` command. Every approval card uses the
+interrupt, resume and `justrag.tool_approval.v1` shapes described for Python below; `metadata.tool`
+names the tool and `metadata.request.originalFunctionCall.args` holds the model's arguments (`query`
+for `web_search`, `url` for `web_fetch`). A denied call is a tool result the model answers from.
+
+**`web_search`** needs `web_search_enabled` plus both Google search keys. The model decides when
+and how often to search (search, read, search again), up to `web.search_max_uses` calls per turn.
+Each call fetches the top hits (up to 5) and gives the model each page's URL, title, fetch date and
+extracted text (5,000 bytes per page), framed as untrusted data. `allowed_domains` /
+`blocked_domains` drop hits before they are fetched; `location.country` narrows the search, city and
+region are told to the model. Quota, switched-off and empty results come back to the model as a tool
+result, not as a failed turn. Each page gets an equal share of the 24 KiB tool result, so every
+returned page arrives whole in its fence. The dead-end `web` action of a topic turn uses the same
+domain lists and location.
+
+**`web_fetch`** needs `web_search_enabled` (no Google keys). It reads one URL in full: HTML as
+extracted text, a PDF (up to 20 MiB) as its text, trimmed to 20,000 bytes. It reads only a URL from a
+user message of the chat, from an earlier cited web page of the chat, or from this turn's
+`web_search`/`web_fetch` results — never one the model made up (the comparison keeps path escaping,
+a trailing slash and the fragment; a search hit that redirected may be read under its own address or
+the final one). A page answering HTTP 400 or above is not read or cited. Domain lists apply to the URL, every redirect hop and every request the
+rendering browser makes; the SSRF guard of `internal/fetcher` applies to every request. Both web
+tools fetch without cookies (no state is shared between users). Up to
+`web.fetch_max_uses` calls per turn. A refused URL, a blocked domain, an unreadable page or a timeout
+is a tool result.
+
+**Citations.** Every page either tool returns is numbered into the turn's sources like a KB hit;
+the model cites it as `[n]`. Its `ChatSource` carries `url`, `fileName` = page title, `content` = the
+first 2,000 code points of the page text and `createdAt` = fetch time, and no `fileId`. A page seen
+again in the same turn keeps its number.
+
+**Plugin sub-agents.** A plugin agent may list built-in tools (`kb_search`, `web_search`,
+`web_fetch`, `code_exec`, `load_skill`); it gets those not blocked for Atlas. When one of them is at
+`ask_chat` or `ask`, the delegation asks once before the sub-agent starts:
+`metadata.tool` is the `delegate_…` tool and `metadata.request.toolConfirmation.payload` is
+`{"agent":"<name>","tools":["web_search",…],"perCall":false,"grantKey":"…"}` — show "this agent may
+use: …". Inside the approved run its tools do not ask again. `perCall: true` (one of them is at
+`ask`) means no chat allowance is offered or accepted. When all its tools are at `allow`, the
+delegation does not ask. An approval or chat allowance is bound to the plugin revision, the tool list
+and how it asks (`grantKey`): after any of them changes, the delegation asks again, and a pending
+approval of the old one resolves with "The delegation changed since it was approved".
+
 ### Python approval on independent agent chats
 
 Atlas offers the built-in `code_exec` when global `chat_code_exec_enabled=true`
@@ -663,7 +743,10 @@ decisions from earlier questions, including after context compaction.
 ]}
 ```
 
-Match a card by the original `(runId,toolCallId)`. For a manual decision,
+Match a decision by the original `(runId,toolCallId)`. The UI shows it as a
+badge on the call's row in the answer's step list (see "Tool calls as steps"
+below). A decision whose call has no row, such as one in an answer stored
+before calls were steps, keeps its own line. For a manual decision,
 `interruptId` identifies the resolved interrupt. For an automatic decision,
 match the call ID of the live `justrag.tool_approval.v1` in that run.
 A denial or cancellation has `approved:false,scope:"once"`. An allow has
@@ -672,6 +755,69 @@ turn snapshot. The transcript returns the latest 256 decisions per chat in
 chronological order within each question, omits empty arrays and skips
 identifiers exceeding 1,024 UTF-8 bytes. Older confirmation events that
 predate scope recording use the protocol default `once`.
+
+### Tool calls as steps
+
+An independent agent chat answer's `trajectory` lists the answer's tool calls
+in call order, after the skill steps they interleave with. Each call is a
+`decision` event `agent_tool_call` with the tool in `reason`, its search text
+or address in `query` (otherwise an argument preview in `args`) and its id in
+`tool_call_id`; a call that runs code (`code_exec`, `run_skill_script`) has
+neither — its code stays with its approval. Its outcome follows as
+`agent_tool_call_result` or `agent_tool_call_failed` with the same
+`tool_call_id`; a denied call fails. A dead end the user answered
+(`no_evidence` / `no_files`) is a `decision` event `agent_input` with the route
+in `reason` and the chosen action in `query` (`web`, `library`, `upload`,
+`confluence`; absent when the user cancelled).
+`load_skill` is the skill step `agent_skill_load` instead, and the framework's
+confirmation calls are no steps. Each stretch of thinking between calls is a
+`reasoning` event with its text in `text` (at most 32,000 characters over the
+answer, redacted like the answer for a reader without citations); the answer's
+`reasoning` field still holds the final run's thinking. The server builds the
+list from the agent's events since the question when it stores the answer, so
+an answer resumed after an approval lists the paused run's steps too. An
+answer that has not stored its steps — still running, or stopped or failed
+before it was written — gets them from the same events when the messages are
+read (`GET /chats/{id}/messages`, nothing written), an ended one with its
+`agent_worked` from the turn's start to its end. While
+the answer runs, the UI builds the same rows from the AG-UI `TOOL_CALL_*` and
+`REASONING_MESSAGE_CONTENT` events, starting a resumed answer from the paused
+answer's steps, and the stored answer replaces them. For a reader without
+`seeCitations` the stream's `TOOL_CALL_ARGS` carry `{}` (except for
+`load_skill` and the `memory_*` tools), as the stored `query` and `args` are
+removed for them.
+
+```json
+{"stage":"reasoning","text":"Das Wetter suche ich im Web."}
+{"stage":"decision","decision":"agent_tool_call","reason":"web_search","query":"Wetter Gießen","tool_call_id":"call-1"}
+{"stage":"decision","decision":"agent_tool_call_result","reason":"web_search","tool_call_id":"call-1"}
+```
+
+The UI shows these steps as the answer's work log, the same in every chat
+(topic chat, agent chat, role preview; `web/src/components/agentSteps/WorkLog.tsx`):
+a header with the time first — "Arbeitet seit 12 Sek." while the turn works,
+"12 Sek. gearbeitet" from `agent_worked` once settled, "Nach 12 Sek. gestoppt"
+for a stopped turn — and one row per step with a lifecycle status (running,
+waiting, done, failed, declined, stopped) and a title from one verb table
+whose tense follows the status ("Sucht im Web …" / "Im Web gesucht" /
+"Websuche fehlgeschlagen" / "Websuche abgelehnt"). A stretch of thinking is
+titled with its own first line (its latest while it is written), not with a
+label for thinking, and carries a neutral icon; without a readable line it
+reads "Wird analysiert …" / "Analysiert". A row's detail folds under
+it. The log is open while the turn works and its answer has not started, and
+while it waits for a decision; it folds under its header once settled.
+
+A pending decision — a tool approval, `no_evidence` / `no_files`, the chat's
+step limit — is one request card (`RequestCard`) below the work log, outside
+its fold; the call it is about is a `waiting` row. Once decided, the call is a
+row with its approval badge, and an answered dead end an `agent_input` row with
+the choice as its badge; the paused answer has no footer. A resumed answer
+keeps the paused runs' text above its own and the same transcript row. A
+settled log shows consecutive finished calls of one tool as one row ("Im Web
+gesucht (3×)") with each call a line of its detail; while the turn works every
+call is its own row. An automatic compaction during the turn follows the time
+in the header ("Arbeitet seit 12 Sek. · Fasst den Verlauf zusammen …"). The
+clock counts from the end of a queued wait, as the stored time does.
 
 ### Chat step limit
 
@@ -747,7 +893,8 @@ Once per answered turn, value = `ChatSource[]` (the turn's numbered sources; `[]
 ChatSource = {
   index: number,        // the n in the answer's [n]
   fileName: string,
-  fileId: string,       // the KB file id
+  fileId: string,       // the KB file id; empty for a web page
+  url?: string,         // a web page from web_search / web_fetch; fileName is its title
   content: string,      // chunk text
   score: number,
   pages: number[] | null,   // null when the file has no page info
@@ -758,7 +905,7 @@ ChatSource = {
 }
 ```
 
-Note: `createdAt`/`publishedAt` are part of the shape but are **not filled on this endpoint in this phase** (the agent chat runs no source-date lookup), so they are always omitted. Do not depend on them here.
+Note: for KB sources `createdAt`/`publishedAt` are **not filled on this endpoint in this phase** (the agent chat runs no source-date lookup). A web source (`url` set) carries its fetch time in `createdAt`.
 
 ### `justrag.tool_chunks.v1`
 
@@ -808,9 +955,9 @@ For an async pause, reload the turn snapshot and check `approvalPending` and `st
 ## Current limitations (phase 2)
 
 - Separate endpoint; the legacy `POST /api/kb/{id}/chat` is unchanged and remains the default chat.
-- No post-response tasks: no follow-up questions, no citation/factuality verification, no confidence or conflict events, no trajectory/agent-decision rows.
+- No post-response tasks: no follow-up questions, no citation/factuality verification, no confidence or conflict events. The trajectory carries the skill, tool-call and time-worked steps only.
 - One-click approval: choosing a suggestion executes it. There is no separate confirmation dialog server-side; put any "are you sure" in the UI.
-- No web search during an answer, only via the dead-end `web` action (no tool-approval interrupts).
+- On the KB endpoint (`POST /api/kb/{id}/agui/chat`) there is no web search during an answer, only via the dead-end `web` action. The independent agent route offers `web_search` and `web_fetch` as tools.
 - Retrieval quality has not been evaluated against the legacy chat yet (eval gate deferred), and the sources carry no file dates.
 - Retrieval: every search runs the production pipeline (`PrepareChatContext`) with the KB's configured system prompt, the current-date line (when `chat_date_awareness_enabled` is on) and the source-date lookup, and a follow-up's first search uses the standalone rewrite of the question over the chat's stored history (as the legacy chat does). **Not applied on this path yet:** knowledge-graph routing, the tabular (spreadsheet SQL) router, the recency lister ("Welche neuen Meldungen gibt es?"), query classification (so no HyDE / multi-query, no per-query-type tuning) and the session-memory / long-term-memory / tabular-guidance blocks the legacy chat adds to the system prompt. Answers on KBs that rely on those can differ from the legacy chat.
 - Deleting the chat (`DELETE /api/chats/{id}`), leaving the KB, or deleting the KB also deletes the agent's stored conversation state for those chats.

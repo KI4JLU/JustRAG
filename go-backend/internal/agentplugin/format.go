@@ -15,6 +15,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// SubagentTools are the built-in tools a plugin agent may list. A tool that
+// asks for approval makes the delegation ask once (internal/chat).
+var SubagentTools = []string{"kb_search", "load_skill", "web_search", "web_fetch", "code_exec"}
+
 const MaxFiles = 128
 const MaxFile = 64 << 10
 const MaxTotal = 512 << 10
@@ -222,7 +226,7 @@ func Parse(files map[string]string) (Snapshot, error) {
 				return s, fmt.Errorf("invalid agent %s", p)
 			}
 			for _, tool := range a.Tools {
-				if !slices.Contains([]string{"kb_search", "load_skill"}, tool) {
+				if !slices.Contains(SubagentTools, tool) {
 					return s, fmt.Errorf("unsupported subagent tool in %s", p)
 				}
 			}

@@ -206,6 +206,15 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	_, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/messages", f.userID, nil)
 	require.Contains(t, wire, "answer.csv")
 	require.NotContains(t, wire, "print(6 * 7)")
+	// The step list carries no code; the step loads it on demand.
+	resp, code := surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/tool-calls/c5/code", f.userID, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, code)
+	require.Contains(t, code, `"tool":"code_exec"`)
+	require.Contains(t, code, "print(6 * 7)")
+	resp, _ = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/tool-calls/missing/code", f.userID, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp, _ = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/tool-calls/c5/code", agentChatUser(t, f.pool), nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 	var attachedID string
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT f.id FROM user_files f JOIN message_attachments a ON a.user_file_id=f.id
         JOIN messages m ON m.id=a.message_id WHERE m.chat_id=$1 AND m.role='ai' AND f.name='answer.csv' AND f.scope='chat'`, f.chatID).Scan(&attachedID))

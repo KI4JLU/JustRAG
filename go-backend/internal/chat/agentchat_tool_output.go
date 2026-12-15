@@ -17,6 +17,10 @@ func outputCap(name string) int {
 		return 8 << 10
 	case "kb_search":
 		return 16 << 10
+	case "web_search", webFetchToolName:
+		// The web tools fit their pages into this themselves (fitWebPages,
+		// fitPage), so whole pages reach the model.
+		return webToolOutputCap
 	default:
 		return 8 << 10
 	}

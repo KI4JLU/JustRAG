@@ -385,11 +385,13 @@ func testPluginDispatchRevocation(t *testing.T, h *AgentChatHandler, user, id, f
 	live, err := h.d.Store.livePlugins(ctx, user)
 	require.NoError(t, err)
 	turn := &pluginTurn{store: h.d.Store, user: user, plugins: live}
-	props := agentChatProps{plugins: turn, agent: &AgentDefinition{ID: "atlas"}, steps: &agentSteps{}}
+	def := AgentDefinitions()[0]
+	props := agentChatProps{plugins: turn, agent: &def, steps: &agentSteps{}}
 	catalog, err := h.addPluginTools(ctx, &props, adkbridge.NewModel(&agentFakeClient{}, "model"), nil)
 	require.NoError(t, err)
 	require.Len(t, catalog, 3)
-	scoped := agent.NewStrictContextMock(adkbridge.WithScope(ctx, adkbridge.Scope{UserID: user, AgentID: "atlas"}))
+	// No pending confirmation: every tool first checks for a denial.
+	scoped := fakeApprovalContext{StrictContextMock: agent.NewStrictContextMock(adkbridge.WithScope(ctx, adkbridge.Scope{UserID: user, AgentID: "atlas"}))}
 	const sources = `UPDATE site_configs SET value=$1 WHERE key='agent_plugin_allowed_sources'`
 	for _, tc := range []struct {
 		name, query   string

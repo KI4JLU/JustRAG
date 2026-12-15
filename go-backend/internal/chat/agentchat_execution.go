@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,9 +38,9 @@ func (h *AgentChatHandler) offersChatApproval(ctx context.Context) bool {
 	return err == nil && (v == nil || strings.TrimSpace(*v) == "" || *v == "true")
 }
 
-func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, sink *chatturn.Sink) func(context.Context, string, string) (bool, error) {
+func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, def *AgentDefinition, sink *chatturn.Sink) func(context.Context, string, string) (bool, error) {
 	return func(ctx context.Context, name, callID string) (bool, error) {
-		if !chatGrantTool(name) && !strings.HasPrefix(name, skillGrantPrefix) {
+		if !chatGrantTool(def, name) && !strings.HasPrefix(name, skillGrantPrefix) {
 			return false, nil
 		}
 		var allowed bool
@@ -52,6 +53,8 @@ func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, sink *chatturn.Sink)
 		}
 		if strings.HasPrefix(name, skillGrantPrefix) {
 			name = skillScriptTool
+		} else if strings.HasPrefix(name, delegateToolPrefix) {
+			name, _, _ = strings.Cut(name, ":")
 		}
 		ev := events.NewCustomEvent(agui.ToolApprovalEvent, events.WithValue(map[string]any{
 			"tool": name, "toolCallId": callID, "approved": true, "scope": "chat", "automatic": true,
@@ -115,23 +118,54 @@ func validateCodeResume(in types.RunAgentInput, msg *genai.Content, offer bool) 
 	return grant, nil
 }
 
-func chatGrantTool(name string) bool { return name == "code_exec" || strings.HasPrefix(name, "mcp_") }
+// chatGrantTool reports whether a chat allowance may be stored for name:
+// a built-in tool at "ask per chat", a connector tool, or a delegation
+// (delegateTool ignores the allowance when one of its tools asks per call).
+func chatGrantTool(def *AgentDefinition, name string) bool {
+	if _, ok := catalogTool(name); ok {
+		return def != nil && def.ToolLevel(name) == ToolAskChat
+	}
+	return strings.HasPrefix(name, "mcp_") || strings.HasPrefix(name, delegateToolPrefix)
+}
+
+// chatAllowanceOffered reports whether the approval card for a pending call
+// of name offers "allow in this chat". request is the confirmation payload.
+func chatAllowanceOffered(def *AgentDefinition, name string, request any) bool {
+	if strings.HasPrefix(name, delegateToolPrefix) {
+		key, perCall := delegateCard(request)
+		return !perCall && strings.HasSuffix(key, ":chat")
+	}
+	if _, ok := catalogTool(name); ok {
+		return chatGrantTool(def, name)
+	}
+	return true
+}
 
 // Bind each grant to the server's committed interrupt, never a client tool name.
-func grantCodeApproval(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, parent adkbridge.Run, entries []types.ResumeEntry) error {
+func grantCodeApproval(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, def *AgentDefinition, parent adkbridge.Run, entries []types.ResumeEntry) error {
 	for _, entry := range entries {
 		payload, _ := entry.Payload.(map[string]any)
 		if payload["scope"] != "chat" {
 			continue
 		}
 		i := slices.IndexFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool {
-			return p.ID == entry.InterruptID && p.Reason == "tool_approval" && (chatGrantTool(p.Tool) || p.Tool == skillScriptTool && strings.HasPrefix(p.GrantKey, skillGrantPrefix))
+			return p.ID == entry.InterruptID && p.Reason == "tool_approval"
 		})
 		if i < 0 {
 			return &agui.InputError{Status: http.StatusBadRequest, Code: "bad_resume"}
 		}
+		if p := parent.Interrupts[i]; !(chatGrantTool(def, p.Tool) && !strings.HasPrefix(p.Tool, delegateToolPrefix) ||
+			p.Tool == skillScriptTool && strings.HasPrefix(p.GrantKey, skillGrantPrefix) ||
+			strings.HasPrefix(p.Tool, delegateToolPrefix) && strings.HasPrefix(p.GrantKey, p.Tool+":") && strings.HasSuffix(p.GrantKey, ":chat")) {
+			// Not grantable (now): the tool asks per call or was blocked
+			// since the card was shown. The decision still resolves the
+			// call, as an approval of this one call; nothing is stored, and
+			// the transcript records what took effect.
+			payload["scope"] = "once"
+			continue
+		}
 		key := parent.Interrupts[i].Tool
-		if key == skillScriptTool {
+		if key == skillScriptTool || strings.HasPrefix(key, delegateToolPrefix) {
 			key = parent.Interrupts[i].GrantKey
 		}
 		tag, err := tx.Exec(ctx, `UPDATE chats SET harness_allowed_tools=CASE WHEN $5=ANY(harness_allowed_tools)
@@ -189,6 +223,9 @@ func checkAttachmentOwners(ctx context.Context, tx pgx.Tx, userID string, ids []
 // codeResume is private to the server. Evidence keeps the same numbers across
 // approval requests, including when a resumed model asks for more code.
 type codeResume struct {
+	// WebUses carries the paused answer's web tool counts, so a resume
+	// does not reset the per-turn caps.
+	WebUses  map[string]int `json:",omitempty"`
 	Tools    []string
 	ChunkIDs []string
 	Outputs  []codeexec.OutputFile
@@ -272,7 +309,7 @@ func (disabledCodeResume) Run(ctx agent.Context, _ any) (map[string]any, error) 
 }
 
 func (h *AgentChatHandler) codeAvailable(ctx context.Context, def *AgentDefinition) bool {
-	return slices.Contains(def.Tools, "code_exec") && ChatCodeExecAvailable(ctx, h.d.SiteConfig, h.d.CodeExecutor)
+	return def.ToolLevel("code_exec") != ToolBlock && ChatCodeExecAvailable(ctx, h.d.SiteConfig, h.d.CodeExecutor)
 }
 
 func codeTurnBudget(budget time.Duration, enabled bool) time.Duration {
@@ -298,6 +335,9 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 			return ctx, nil, errors.New("missing code approval context")
 		}
 		props.resumeTools = prior.Tools
+		if props.webUses != nil {
+			maps.Copy(props.webUses, prior.WebUses)
+		}
 		if retriever != nil {
 			if len(prior.ChunkIDs) != len(prior.Sources) {
 				return ctx, nil, errors.New("invalid code approval sources")

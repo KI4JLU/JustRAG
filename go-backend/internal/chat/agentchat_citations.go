@@ -14,6 +14,13 @@ import (
 //
 //   - CUSTOM justrag.sources.v1: an empty source list
 //   - CUSTOM justrag.tool_chunks.v1: the tool call id with no chunks
+//   - TOOL_CALL_ARGS: "{}" in place of the arguments, except for load_skill
+//     and the memory_* tools — a search query or address is the model's
+//     argument and can name a source, as the stored steps redact it
+//     (redactTrajectory)
+//   - RUN_FINISHED: an approval names its tool, without the call's
+//     arguments (agui.InterruptsWithoutArguments; the turn snapshot and its
+//     replay do the same)
 //   - TOOL_CALL_RESULT: only its "error" key is kept, except for the
 //     memory_* tools (the user's own memory, never KB content) — a kb_search
 //     result is the retrieved chunks, numbered and named, and a tool this
@@ -45,10 +52,23 @@ func newAgentChatCitationFilter() agui.EventFilter {
 		return s.Flush()
 	}
 	toolNames := map[string]string{}
+	// argsSent holds the calls whose redacted arguments went out already.
+	argsSent := map[string]bool{}
 	return func(ev events.Event) []events.Event {
 		switch e := ev.(type) {
 		case *events.ToolCallStartEvent:
 			toolNames[e.ToolCallID] = e.ToolCallName
+		case *events.ToolCallArgsEvent:
+			if name := toolNames[e.ToolCallID]; name == "load_skill" || strings.HasPrefix(name, "memory_") {
+				break
+			}
+			if argsSent[e.ToolCallID] {
+				return nil
+			}
+			argsSent[e.ToolCallID] = true
+			c := *e
+			c.Delta = "{}"
+			return []events.Event{&c}
 		case *events.TextMessageContentEvent:
 			out := stream(text, e.MessageID).Feed(e.Delta)
 			if out == "" {
@@ -85,6 +105,14 @@ func newAgentChatCitationFilter() agui.EventFilter {
 					}
 				}
 				return []events.Event{events.NewCustomEvent(e.Name, events.WithValue(value))}
+			}
+		case *events.RunFinishedEvent:
+			if e.Outcome != nil && len(e.Outcome.Interrupts) > 0 {
+				c := *e
+				outcome := *e.Outcome
+				outcome.Interrupts = agui.InterruptsWithoutArguments(e.Outcome.Interrupts)
+				c.Outcome = &outcome
+				return []events.Event{&c}
 			}
 		case *events.ToolCallResultEvent:
 			if strings.HasPrefix(toolNames[e.ToolCallID], "memory_") {

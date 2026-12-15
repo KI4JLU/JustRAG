@@ -612,6 +612,11 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 		for i := range messages {
 			messages[i].ToolApprovals = approvals[messages[i].ID]
 		}
+		if err := h.agentHistory.fillUnsettledSteps(ctx, chat.ID, messages); err != nil {
+			logctx.From(ctx).Error("chat.get_messages: load unsettled agent steps", "error", err, "chat_id", chat.ID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to fetch messages")
+			return
+		}
 	}
 	// The first KB attachment commits with its question and turn. If the
 	// preflight saw an unbound agent, authorize again after loading the rows.

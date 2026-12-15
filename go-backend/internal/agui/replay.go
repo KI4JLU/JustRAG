@@ -195,3 +195,42 @@ func (s ReplayState) Snapshot(status, reason string, approvalPending bool) *even
 	}
 	return events.NewStateSnapshotEvent(state)
 }
+
+// InterruptsWithoutArguments returns the interrupts as a reader without the
+// KB's seeCitations capability sees them: a tool approval names the tool and
+// keeps its ids, but neither the call's arguments nor the confirmation's
+// payload — a search query is the model's argument and can name a source.
+// The originals are not changed.
+func InterruptsWithoutArguments(in []types.Interrupt) []types.Interrupt {
+	if in == nil {
+		return nil
+	}
+	out := make([]types.Interrupt, len(in))
+	for i, it := range in {
+		out[i] = it
+		if it.Reason != "tool_approval" || it.Metadata == nil {
+			continue
+		}
+		meta := make(types.Metadata, len(it.Metadata))
+		for k, v := range it.Metadata {
+			meta[k] = v
+		}
+		if request, ok := it.Metadata["request"].(map[string]any); ok {
+			kept := map[string]any{}
+			if call, ok := request["originalFunctionCall"].(map[string]any); ok {
+				kept["originalFunctionCall"] = map[string]any{"id": call["id"], "name": call["name"], "args": map[string]any{}}
+			}
+			meta["request"] = kept
+		} else {
+			delete(meta, "request")
+		}
+		out[i].Metadata = meta
+	}
+	return out
+}
+
+// WithoutArguments is the state with its interrupts as InterruptsWithoutArguments gives them.
+func (s ReplayState) WithoutArguments() ReplayState {
+	s.Interrupts = InterruptsWithoutArguments(s.Interrupts)
+	return s
+}

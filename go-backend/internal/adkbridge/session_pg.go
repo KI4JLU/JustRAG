@@ -68,7 +68,7 @@ func (s *PGSessionService) Create(ctx context.Context, req *session.CreateReques
 		}
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO adk_sessions (app_name, user_id, id, state, update_time) VALUES ($1,$2,$3,$4,$5)`,
-			req.AppName, req.UserID, id, body, now); err != nil {
+			req.AppName, req.UserID, id, pgxutil.JSONB(body), now); err != nil {
 			return fmt.Errorf("create session: %w", err)
 		}
 		sess.state = mergeStates(appState, userState, sessDelta)
@@ -338,12 +338,13 @@ func (s *PGSessionService) AppendEvent(ctx context.Context, cur session.Session,
 		}
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO adk_events (app_name, user_id, session_id, id, ts, body) VALUES ($1,$2,$3,$4,$5,$6)`,
-			sess.appName, sess.userID, sess.id, ev.ID, ev.Timestamp, body); err != nil {
+			// A tool result can carry a NUL (a web page, a file): jsonb refuses its escape.
+			sess.appName, sess.userID, sess.id, ev.ID, ev.Timestamp, pgxutil.JSONB(body)); err != nil {
 			return fmt.Errorf("save event: %w", err)
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE adk_sessions SET state=$4, update_time=$5 WHERE app_name=$1 AND user_id=$2 AND id=$3`,
-			sess.appName, sess.userID, sess.id, stateBody, ev.Timestamp); err != nil {
+			sess.appName, sess.userID, sess.id, pgxutil.JSONB(stateBody), ev.Timestamp); err != nil {
 			return fmt.Errorf("update session: %w", err)
 		}
 		return nil
@@ -394,7 +395,7 @@ func applyAppDelta(ctx context.Context, tx pgx.Tx, app string, delta map[string]
 	var raw []byte
 	err = tx.QueryRow(ctx, `INSERT INTO adk_app_states (app_name, state, update_time) VALUES ($1,$2,$3)
 		ON CONFLICT (app_name) DO UPDATE SET state = adk_app_states.state || EXCLUDED.state, update_time = EXCLUDED.update_time
-		RETURNING state`, app, body, at).Scan(&raw)
+		RETURNING state`, app, pgxutil.JSONB(body), at).Scan(&raw)
 	if err != nil {
 		return nil, fmt.Errorf("save app state: %w", err)
 	}
@@ -412,7 +413,7 @@ func applyUserDelta(ctx context.Context, tx pgx.Tx, app, user string, delta map[
 	var raw []byte
 	err = tx.QueryRow(ctx, `INSERT INTO adk_user_states (app_name, user_id, state, update_time) VALUES ($1,$2,$3,$4)
 		ON CONFLICT (app_name, user_id) DO UPDATE SET state = adk_user_states.state || EXCLUDED.state, update_time = EXCLUDED.update_time
-		RETURNING state`, app, user, body, at).Scan(&raw)
+		RETURNING state`, app, user, pgxutil.JSONB(body), at).Scan(&raw)
 	if err != nil {
 		return nil, fmt.Errorf("save user state: %w", err)
 	}

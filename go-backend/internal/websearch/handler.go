@@ -72,7 +72,13 @@ type Hit struct {
 // parsed hits. This is the exported entry point other packages use to
 // reuse the shared search path.
 func CallGoogle(ctx context.Context, apiKey, cx, query string, limit int, lang string) ([]Hit, error) {
-	results, err := callGoogleSearch(ctx, apiKey, cx, query, limit, lang)
+	return CallGoogleIn(ctx, apiKey, cx, query, limit, lang, "")
+}
+
+// CallGoogleIn is CallGoogle with a country (ISO 3166-1 alpha-2, "" for
+// none) that boosts results from that country (Google's gl parameter).
+func CallGoogleIn(ctx context.Context, apiKey, cx, query string, limit int, lang, country string) ([]Hit, error) {
+	results, err := callGoogleSearch(ctx, apiKey, cx, query, limit, lang, country)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +156,7 @@ func (h *Handler) WebSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. Call Google Custom Search API.
-	results, err := callGoogleSearch(ctx, creds.APIKey, creds.CX, req.Query, req.Limit, req.Language)
+	results, err := callGoogleSearch(ctx, creds.APIKey, creds.CX, req.Query, req.Limit, req.Language, "")
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadGateway, fmt.Sprintf("Google Search API error: %s", httputil.SanitizeError(err)))
 		return
@@ -170,7 +176,7 @@ var googleSearchEndpoint = "https://www.googleapis.com/customsearch/v1"
 // transport error's text (*url.Error) quotes the full request URL, and that
 // text reached the client — staging showed the key in a toast on a timeout.
 // The header also keeps the key out of proxy and access logs.
-func callGoogleSearch(ctx context.Context, apiKey, cx, query string, limit int, lang string) ([]searchResult, error) {
+func callGoogleSearch(ctx context.Context, apiKey, cx, query string, limit int, lang, country string) ([]searchResult, error) {
 	endpoint := googleSearchEndpoint
 
 	params := url.Values{}
@@ -178,6 +184,9 @@ func callGoogleSearch(ctx context.Context, apiKey, cx, query string, limit int, 
 	params.Set("q", query)
 	params.Set("num", strconv.Itoa(limit))
 	params.Set("lr", "lang_"+lang)
+	if country != "" {
+		params.Set("gl", strings.ToLower(country))
+	}
 
 	reqURL := endpoint + "?" + params.Encode()
 

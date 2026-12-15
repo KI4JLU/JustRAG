@@ -196,7 +196,9 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			if err != nil {
 				return "", err
 			}
-			if props.agent != nil && !props.codeEnabled {
+			// An unavailable sandbox refuses an approved Python call up front.
+			// A tool an admin blocked resolves through its disabled stub.
+			if props.agent != nil && !props.codeEnabled && props.agent.ToolLevel("code_exec") != ToolBlock {
 				for i, entry := range in.Resume {
 					if msg.Parts[i].FunctionResponse.Response["confirmed"] == true && slices.ContainsFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool {
 						return p.ID == entry.InterruptID && (p.Tool == "code_exec" || p.Tool == skillScriptTool)
@@ -207,7 +209,7 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			}
 			bindScriptAnswers(parent, in.Resume, msg)
 			if grant {
-				if err := grantCodeApproval(ctx, tx, sc, parent, in.Resume); err != nil {
+				if err := grantCodeApproval(ctx, tx, sc, props.agent, parent, in.Resume); err != nil {
 					return "", err
 				}
 			}
@@ -364,6 +366,13 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 			return err
 		}
 	}
+	// The turn's source book: the retriever's numbering, or a bare one
+	// without a topic, so web pages are cited either way.
+	book := retriever
+	if book == nil && props.agent != nil {
+		book = &AgentRetriever{}
+	}
+	props.book, props.chatID, props.webUses = book, turn.ChatID, map[string]int{}
 	in.ParentRunID = nil
 	if turn.AGUI.ParentRunID != "" {
 		in.ParentRunID = &turn.AGUI.ParentRunID
@@ -404,9 +413,9 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 				}
 			}
 		}
-		sc.ChatApproval = h.chatApproval(sc, sink)
+		sc.ChatApproval = h.chatApproval(sc, props.agent, sink)
 		props.steps = &agentSteps{store: h.d.Store, turn: turn, limit: props.agent.MaxSteps}
-		ctx, codeTurn, err = h.prepareCodeTurn(ctx, turn, &sc, &props, retriever)
+		ctx, codeTurn, err = h.prepareCodeTurn(ctx, turn, &sc, &props, book)
 		if err != nil {
 			return err
 		}
@@ -431,14 +440,16 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		pending = append(pending, entry)
 		interrupts[i].ExpiresAt = expires
 		if sc.AgentID != "" && in.Reason == "tool_approval" {
-			interrupts[i].Metadata["allowChat"] = h.offersChatApproval(ctx)
+			interrupts[i].Metadata["allowChat"] = h.offersChatApproval(ctx) && chatAllowanceOffered(props.agent, toolName, in.Metadata["request"])
 		}
 	}
 	var sources []ChatSource
-	if retriever != nil {
-		sources = retriever.Sources()
+	if book != nil {
+		sources = book.Sources()
 	}
-	if props.resumeAnswer && retriever != nil && len(interrupts) == 0 {
+	// The workflow's sources node emits the list on a topic turn; a resumed
+	// answer or a turn without a topic emits it here.
+	if (props.resumeAnswer || retriever == nil) && book != nil && len(interrupts) == 0 && (retriever != nil || len(sources) > 0) {
 		if err := agentEventSink(sink)(events.NewCustomEvent(agui.SourcesEvent, events.WithValue(sources))); err != nil {
 			return err
 		}
@@ -450,12 +461,12 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	}
 	if sc.AgentID != "" {
 		if len(interrupts) > 0 && interrupts[0].Reason == "tool_approval" {
-			checkpoint = &codeResume{Outputs: outputs, Sources: sources}
+			checkpoint = &codeResume{Outputs: outputs, Sources: sources, WebUses: props.webUses}
 			for _, p := range pending {
 				checkpoint.Tools = append(checkpoint.Tools, p.Tool)
 			}
-			if retriever != nil {
-				checkpoint.Prompt = retriever.SystemPrompt()
+			if book != nil {
+				checkpoint.Prompt = book.SystemPrompt()
 				for _, src := range sources {
 					checkpoint.ChunkIDs = append(checkpoint.ChunkIDs, src.ChunkID)
 				}
@@ -477,13 +488,19 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 				return err
 			}
 		}
-		steps, err := skillSteps(ctx, tx, turn.ChatID, &answerID)
+		steps, err := answerSteps(ctx, tx, turn.ChatID, &answerID)
 		if err != nil {
 			return err
 		}
+		worked := workedStep(started)
+		prior, err := pausedWorkedMs(ctx, tx, answerID)
+		if err != nil {
+			return err
+		}
+		worked.DurationMs += prior
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
 			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: codeOutputIDs(outputs),
-			Trajectory: append(steps, workedStep(started)),
+			Trajectory: append(steps, worked),
 		}, nil, nil); err != nil {
 			return err
 		}

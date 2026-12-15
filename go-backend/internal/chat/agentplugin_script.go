@@ -45,6 +45,13 @@ func (a scriptApproval) grantKey() string {
 // request comes from ADK's server-authored confirmation event, including when
 // the ADK value is still a struct and has not round-tripped through JSON.
 func bindScriptInterrupt(entry *adkbridge.OpenInterrupt, request any) {
+	if strings.HasPrefix(entry.Tool, delegateToolPrefix) {
+		// The server's grant key, never one from the client.
+		if key, _ := delegateCard(request); strings.HasPrefix(key, entry.Tool+":") {
+			entry.GrantKey = key
+		}
+		return
+	}
 	if entry.Tool != skillScriptTool {
 		return
 	}
@@ -72,6 +79,10 @@ func bindScriptInterrupt(entry *adkbridge.OpenInterrupt, request any) {
 // PrepareInput discarded any grant identity supplied by the client.
 func bindScriptAnswers(parent adkbridge.Run, entries []types.ResumeEntry, msg *genai.Content) {
 	for _, p := range parent.Interrupts {
+		if strings.HasPrefix(p.Tool, delegateToolPrefix) {
+			bindDelegateAnswer(p, entries, msg)
+			continue
+		}
 		if p.Tool != skillScriptTool {
 			continue
 		}
@@ -89,6 +100,17 @@ func bindScriptAnswers(parent adkbridge.Run, entries []types.ResumeEntry, msg *g
 		}
 	}
 }
+
+// bindDelegateAnswer gives a delegation's confirmation the grant key the
+// server stored with the interrupt.
+func bindDelegateAnswer(p adkbridge.OpenInterrupt, entries []types.ResumeEntry, msg *genai.Content) {
+	for i, e := range entries {
+		if p.ID == e.InterruptID {
+			msg.Parts[i].FunctionResponse.Response["payload"] = p.GrantKey
+		}
+	}
+}
+
 func hasSkillScript(skills map[string]installedSkill) bool {
 	for _, s := range skills {
 		for path := range s.Files {

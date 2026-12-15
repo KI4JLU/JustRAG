@@ -58,6 +58,11 @@ type Options struct {
 	// an admin configured. Scheme and non-empty-host
 	// validation still apply.
 	AllowPrivateHosts bool
+	// Stateless keeps this request out of every shared browser state: Tier 1
+	// uses a client without a cookie jar, Tier 2 a fresh browser context
+	// (cookies, storage, cache, service workers) disposed after the page. For fetches on behalf of one user
+	// (a URL from a chat), so no session leaks between users.
+	Stateless bool
 }
 
 // Config configures the Fetcher itself; passed to New.

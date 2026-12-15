@@ -1534,6 +1534,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		AI:            rc.aiResolver,
 		Search:        rc.searchService,
 		Registry:      mcpRegistry,
+		WebSearch:     webClient,
+		WebFetcher:    rc.sharedFetcher,
 		Sessions:      adkbridge.NewPGSessionService(rc.infra.db.Main),
 		Auth:          rc.authMw,
 		Runs:          adkbridge.NewRunStore(rc.infra.db.Main, 24*time.Hour),
@@ -1587,6 +1589,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("GET /api/chats", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.ListAllChats)))
 	rc.mux.Handle("GET /api/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetChat)))
 	rc.mux.Handle("GET /api/chats/{id}/messages", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetMessages)))
+	rc.mux.Handle("GET /api/chats/{id}/tool-calls/{callId}/code", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetAgentToolCode)))
 	rc.mux.Handle("DELETE /api/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.DeleteChat)))
 	rc.mux.Handle("PATCH /api/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.RenameChat)))
 	// The user's own sections of the chat history; a chat is filed in one

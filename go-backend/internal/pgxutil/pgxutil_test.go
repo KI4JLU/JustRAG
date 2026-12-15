@@ -240,3 +240,35 @@ func equalArgs(a, b []any) bool {
 	}
 	return true
 }
+
+// Oracle: Postgres jsonb refuses the escape \u0000 (SQLSTATE 22P05) and
+// nothing else here; the result must still decode to the same value with
+// U+FFFD in place of each NUL, and an escaped backslash before "u0000" is
+// literal text that stays.
+func TestJSONB(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`{"a":"plain"}`, `{"a":"plain"}`},
+		{`{"a":"x\u0000y"}`, `{"a":"x�y"}`},
+		{`{"a":"\u0000\u0000"}`, `{"a":"��"}`},
+		{`{"a":"\\u0000"}`, `{"a":"\\u0000"}`},
+		{`{"a":"\\\u0000"}`, `{"a":"\\�"}`},
+		{`{"a":"\u00001"}`, `{"a":"�1"}`},
+	} {
+		if got := string(JSONB([]byte(tc.in))); got != tc.want {
+			t.Errorf("JSONB(%s) = %s, want %s", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Oracle: what Postgres text and jsonb accept — no NUL byte, valid UTF-8.
+func TestText(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"Gießen", "Gießen"},
+		{"a\x00b\x00", "ab"},
+		{"ok\xff", "ok�"},
+	} {
+		if got := Text(tc.in); got != tc.want {
+			t.Errorf("Text(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

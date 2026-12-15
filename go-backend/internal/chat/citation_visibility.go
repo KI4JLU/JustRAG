@@ -467,6 +467,7 @@ func redactTrajectory(e TrajectoryEvent, keep map[int]bool) TrajectoryEvent {
 		e.Query = ""
 	}
 	e.RefinedText = stripCitationMarkersExcept(e.RefinedText, keep)
+	e.Text = stripCitationMarkersExcept(e.Text, keep)
 	if e.Diff != nil {
 		e.Diff = redactRefineDiff(e.Diff, keep)
 	}

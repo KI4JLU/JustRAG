@@ -120,10 +120,18 @@ type ChatSource struct {
 	// a KB source whose copy belongs to a library file it rides next to
 	// FileID, so a citation of the same file and page has one shape on every
 	// surface (Atlas#245). Omitted otherwise.
-	UserFileID string  `json:"userFileId,omitempty"`
-	Content    string  `json:"content"`
-	Score      float64 `json:"score"`
-	Pages      []int   `json:"pages"`
+	UserFileID string `json:"userFileId,omitempty"`
+	// URL is set on a web page the agent's web_search or web_fetch read:
+	// FileName holds the page title and CreatedAt the fetch time. No file
+	// id is set.
+	URL string `json:"url,omitempty"`
+	// RedirectedFrom is a web search hit's own address when it redirected
+	// to URL; web_fetch may read either (also after a pause, and in later
+	// turns of the chat).
+	RedirectedFrom string  `json:"redirectedFrom,omitempty"`
+	Content        string  `json:"content"`
+	Score          float64 `json:"score"`
+	Pages          []int   `json:"pages"`
 	// ChunkID is the original chunk row id (UUID text). Populated by
 	// every orchestrator when the source is built. Not serialised to
 	// the frontend (the user only sees Content) — used internally by

@@ -186,7 +186,7 @@ func (s *hooksStore) addAgentQuestion(ctx context.Context, _ string, p AddMessag
 	return s.AddMessage(ctx, p)
 }
 
-func (s *hooksStore) agentSkillSteps(context.Context, string) ([]TrajectoryEvent, error) {
+func (s *hooksStore) agentAnswerSteps(context.Context, string) ([]TrajectoryEvent, error) {
 	return nil, nil
 }
 
