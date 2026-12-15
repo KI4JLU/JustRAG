@@ -28,26 +28,39 @@ const (
 // ledger printed without a grid: pdftotext -layout) and returns them as
 // tables, numbered after known. known are the document's markdown tables; a
 // run with a row of theirs is left out, so no row is in two CSVs. outside is
-// the number of lines with an amount that are in no table of either kind.
+// the number of lines with an amount, or of a booking whose amount cannot be
+// read, that are in no table of either kind.
 //
 // A run is returned only when its columns are certain; wrong rows are worse
 // than no rows. The amounts are found first and have to line up. The text
 // between them is split where every row is blank for two or more characters,
 // and at a gap of one character only if the header names as many columns. Every
 // row must hold each character of its line, each amount as a cell of its own
-// (rowComplete); one line that does not fit refuses the whole run. Lines that
-// are no booking (wrapped text, page titles, totals without a date) are counted
-// in LeftOut, rows that may be totals are listed in CheckRows.
+// (rowComplete); one line that does not fit refuses the whole run, and so does
+// a line next to the run that looks like a record without an amount that can be
+// read (refuseBroken). Lines that are no booking (wrapped text, page titles,
+// totals without a date) are counted in LeftOut, rows that may be totals are
+// listed in CheckRows.
 func ExtractTextLines(text string, known []Table) (tables []Table, outside int) {
 	s := scanner{lines: strings.Split(text, "\n")}
 	s.lex()
 	s.scan()
+	s.refuseBroken()
 
 	inKnown := numberWords(known)
 	cells := 0
 	for _, r := range s.runs {
+		if r.refused {
+			continue
+		}
 		t, ok := r.table(&cells)
-		if !ok || overlaps(t, inKnown) {
+		if !ok {
+			continue
+		}
+		if overlaps(t, inKnown) {
+			for _, i := range r.rowLines {
+				s.info[i].inTable = allIn(digitWords(s.lines[i]), inKnown)
+			}
 			continue
 		}
 		t.N = len(known) + len(tables) + 1
@@ -58,9 +71,14 @@ func ExtractTextLines(text string, known []Table) (tables []Table, outside int) 
 	}
 	for i := range s.info {
 		l := &s.info[i]
-		if l.hasAmount() && !l.inTable && !allIn(l.amountWords(), inKnown) {
-			outside++
+		if !l.hasAmount() && !l.broken || l.inTable {
+			continue
 		}
+		// As in overlaps: a single number in known may be a coincidence.
+		if words := digitWords(s.lines[i]); len(words) > 1 && allIn(words, inKnown) {
+			continue
+		}
+		outside++
 	}
 	return tables, outside
 }
@@ -88,19 +106,13 @@ type textLine struct {
 	// tooLong: the line is not looked at; amount says whether it has one.
 	tooLong, amount bool
 	inTable         bool
+	wrap            bool // counted as wrapped text of the record above
+	broken          bool // see refuseBroken
 }
 
 func (l *textLine) hasAmount() bool   { return len(l.amounts) > 0 || l.unclear || l.amount }
 func (l *textLine) blank() bool       { return len(l.words) == 0 && !l.tooLong }
 func (l *textLine) cut(s span) string { return string(l.runes[s.start:s.end]) }
-
-func (l *textLine) amountWords() []string {
-	var out []string
-	for _, a := range l.amounts {
-		out = append(out, l.cut(a.digits))
-	}
-	return out
-}
 
 // segments joins words that only one blank separates.
 func (l *textLine) segments() []span {
@@ -123,7 +135,7 @@ var (
 	dateRe    = regexp.MustCompile(`^(?:\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})?|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/(?:\d{4}|\d{2}))(?:\D|$)`)
 	dayDotRe  = regexp.MustCompile(`^\d{1,2}\.\d{1,2}\.\d{2,4}$`)
 	dayMonRe  = regexp.MustCompile(`^(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])$`)
-	totalRe   = regexp.MustCompile(`(?i)bertrag|vortrag|saldo|salden|summe|gesamt|kontostand|endbetrag|total|balance|carried|brought`)
+	totalRe   = regexp.MustCompile(`(?i)bertrag|vortrag|saldo|salden|summe|gesamt|kontostand|endbetrag|total|balance|carried|brought|opening|closing|bestand\b|ergebnis\b|(?:\b|end|anfangs|zwischen|kassen|tages|alt|neu)stand\b`)
 	pageRe    = regexp.MustCompile(`(?i)\b(?:seite|page|blatt)\s*:?\s*\d+(?:\s*(?:von|of|/)\s*\d+)?`)
 )
 
@@ -175,6 +187,21 @@ func isDash(s string) bool { return s == "-" || s == "−" || s == "–" || s ==
 
 func signRune(r rune) bool { return isDash(string(r)) }
 
+// signWord reports a word of signs or dashes alone, or with a currency or
+// parentheses. It may be the sign of an amount, or stand for a missing one.
+func signWord(s string) bool {
+	sign := false
+	for _, r := range strings.ReplaceAll(s, "EUR", "€") {
+		switch {
+		case unicode.Is(unicode.Pd, r), strings.ContainsRune("+±−⁺⁻₊₋﹢＋\u00ad", r):
+			sign = true
+		case !strings.ContainsRune("€()", r):
+			return false
+		}
+	}
+	return sign
+}
+
 func lexLine(line string, comma bool) textLine {
 	found := decimals(line, comma)
 	if len(line) > maxLineRunes*4 {
@@ -219,8 +246,8 @@ func lexLine(line string, comma bool) textLine {
 }
 
 // amountAt widens the number at d by its sign and currency. It reports false
-// when text is glued to it or a neighbour may belong to it: a sign or a group
-// of digits ("19 777,97") one blank away.
+// when text is glued to it or a neighbour may belong to it: a sign at any
+// distance, or a group of digits ("19 777,97") one blank away.
 func (l *textLine) amountAt(d span) (amountSpan, bool) {
 	a := amountSpan{span: d, digits: d}
 	r := l.runes
@@ -234,18 +261,31 @@ func (l *textLine) amountAt(d span) (amountSpan, bool) {
 	if a.start > 0 && !unicode.IsSpace(r[a.start-1]) || a.end < len(r) && !unicode.IsSpace(r[a.end]) {
 		return a, false
 	}
-	for _, w := range l.words {
-		word := l.cut(w)
-		if w.start == a.end+1 && isDash(word) {
-			return a, false
-		}
-		if w.end != a.start-1 {
+	// The nearest words, whatever the distance; a currency is none.
+	before, after := -1, -1
+	for i, w := range l.words {
+		if word := l.cut(w); word == "€" || word == "EUR" {
 			continue
 		}
-		group := strings.TrimLeft(word, "+-−–")
-		if group == "" {
-			return a, false
+		if w.end <= a.start {
+			before = i
 		}
+		if w.start >= a.end && after < 0 {
+			after = i
+		}
+	}
+	if after >= 0 && signWord(l.cut(l.words[after])) {
+		return a, false
+	}
+	if before < 0 {
+		return a, true
+	}
+	w := l.words[before]
+	if signWord(l.cut(w)) {
+		return a, false
+	}
+	if w.end == a.start-1 {
+		group := strings.TrimLeft(l.cut(w), "+-−–")
 		// The number starts with a full group of three digits.
 		lead := strings.IndexAny(string(r[d.start:d.end]), ".,")
 		if n, err := strconv.Atoi(group); err == nil && n < 1000 && len(group) <= 3 && lead == 3 {
@@ -299,35 +339,97 @@ type textRun struct {
 	caption  string
 	blocks   []*block
 	leftOut  int
-	context  map[string]bool // what stood between the run before and this one
-	rowLines []int           // set by table
+	above    []string // furnitureKey of the text lines between the run before and this one
+	rowLines []int    // set by table
+
+	first, last int  // line numbers of its first and last record
+	refused     bool // see refuseBroken
+
+	// What its records look like, totals aside: some start with a date, with a
+	// digit; areas are the places of all its amounts, left to right.
+	dates, digits bool
+	areas         []span
+}
+
+// add appends a record to the run's last block.
+func (r *textRun) add(i int, l *textLine) {
+	b := r.blocks[len(r.blocks)-1]
+	b.records, b.index = append(b.records, l), append(b.index, i)
+	r.last = i
+	if !l.total() {
+		r.dates = r.dates || l.startsWithDate()
+		r.digits = r.digits || l.startsWithDigit()
+	}
+	for _, a := range l.amounts {
+		k, _ := slices.BinarySearchFunc(r.areas, a.start, func(s span, start int) int {
+			if s.end <= start {
+				return -1
+			}
+			return 1
+		})
+		to := a.span
+		n := k
+		for n < len(r.areas) && r.areas[n].start < to.end {
+			to.start, to.end = min(to.start, r.areas[n].start), max(to.end, r.areas[n].end)
+			n++
+		}
+		r.areas = slices.Replace(r.areas, k, n, to)
+	}
 }
 
 func (s *scanner) scan() {
 	var (
-		run     *textRun
-		context = map[string]bool{}
+		run   *textRun
+		above []string
 		// header and caption for the next run
 		header  *textLine
 		caption string
 		blanks  int // blank lines since the last other line
+		// text lines since the run's last record, not yet known to be page
+		// titles or the end of the run
+		pending []int
+		page    bool // a page number since the run's last record
 	)
-	closeRun := func() {
-		if run != nil {
-			s.runs = append(s.runs, run)
-			run, context = nil, map[string]bool{}
-		}
-	}
-	note := func(i int, l *textLine) {
+	note := func(i int) {
 		header, caption = nil, ""
-		if l.tooLong {
+		if s.info[i].tooLong {
 			return
 		}
 		caption = strings.TrimSpace(s.lines[i])
 		if r := []rune(caption); len(r) > maxCaptionRunes {
 			caption = string(r[:maxCaptionRunes])
 		}
-		context[furnitureKey(s.lines[i])] = true
+		above = append(above, furnitureKey(s.lines[i]))
+	}
+	closeRun := func() {
+		if run != nil {
+			s.runs = append(s.runs, run)
+			run, above = nil, nil
+		}
+		for _, i := range pending {
+			note(i)
+		}
+		pending, page = nil, false
+	}
+	// goOn decides at a record or a repeated header whether the run continues:
+	// only if nothing but page titles came in between, which are the very
+	// lines that stand directly above the run's first record. A heading that
+	// merely occurs elsewhere ends the run.
+	goOn := func(newPage bool) {
+		if run == nil {
+			return
+		}
+		n := len(pending)
+		same := n == 0 || newPage && n <= len(run.above)
+		for k := 0; same && k < n; k++ {
+			same = furnitureKey(s.lines[pending[k]]) == run.above[len(run.above)-n+k]
+		}
+		if !same {
+			closeRun()
+			return
+		}
+		run.leftOut += n
+		pending, page = nil, false
 	}
 	for i := range s.info {
 		l := &s.info[i]
@@ -340,36 +442,155 @@ func (s *scanner) scan() {
 		switch {
 		case l.hasAmount() && l.prose():
 			closeRun()
-			note(i, l)
+			note(i)
 		case l.hasAmount():
+			goOn(page)
 			if run == nil {
-				run = &textRun{caption: caption, context: context, blocks: []*block{{}}}
+				run = &textRun{caption: caption, above: above, blocks: []*block{{}}, first: i}
 				if gap <= maxHeaderGap {
 					run.blocks[0].header = header
 				}
 				header, caption = nil, ""
 			}
-			b := run.blocks[len(run.blocks)-1]
-			b.records, b.index = append(b.records, l), append(b.index, i)
+			run.add(i, l)
 		case s.isHeader(i):
 			if run != nil && run.blocks[0].header != nil && sameWords(run.blocks[0].header, l) {
+				goOn(true)
+			} else {
+				closeRun()
+			}
+			if run != nil {
 				run.blocks = append(run.blocks, &block{header: l})
 				continue
 			}
-			closeRun()
 			header = l // keeps the caption above it
-		case run != nil && run.context[furnitureKey(s.lines[i])], run != nil && furnitureKey(s.lines[i]) == "":
-			run.leftOut++
-		case run != nil && gap == 0 && l.indentedUnder(run):
+		case furnitureKey(s.lines[i]) == "":
+			if run != nil {
+				run.leftOut++
+				page = true
+			}
+		case run != nil && gap == 0 && len(pending) == 0 && !page && l.indentedUnder(run) && !run.numberInAmounts(l):
 			b := run.blocks[len(run.blocks)-1]
 			b.wraps = append(b.wraps, l)
+			l.wrap = true
 			run.leftOut++
+		case run != nil:
+			pending = append(pending, i)
 		default:
-			closeRun()
-			note(i, l)
+			note(i)
 		}
 	}
 	closeRun()
+}
+
+// refuseBroken refuses the runs next to a line that looks like one of their
+// records but has no amount that can be read ("20.000", "offen"): the booking
+// would be missing from the table. The line at which a run ends, and the one
+// right above its first record, is taken for a record if it starts like one
+// or has a number under the amounts; any other line near it if it does both.
+// The run after such a line is refused, too, unless a heading starts it.
+func (s *scanner) refuseBroken() {
+	var before *textRun // the run above, if a broken line ended it
+	from := 0
+	for k, run := range s.runs {
+		to := len(s.info)
+		if k+1 < len(s.runs) {
+			to = s.runs[k+1].first
+		}
+		header := run.blocks[0].header
+
+		for i, near := run.first-1, true; i >= from; i-- {
+			l := &s.info[i]
+			if l.blank() {
+				near = false
+				continue
+			}
+			if l == header || furnitureKey(s.lines[i]) == "" {
+				continue
+			}
+			if s.recordLike(run, i, near && header == nil) {
+				l.broken, run.refused = true, true
+			}
+			near = false
+		}
+		if before != nil && (header == nil ||
+			before.blocks[0].header != nil && sameWords(before.blocks[0].header, header) && !s.headingBetween(before, run)) {
+			run.refused = true
+		}
+
+		ended, broken := false, false
+		for i := run.last + 1; i < to; i++ {
+			l := &s.info[i]
+			if l.blank() || l.wrap || furnitureKey(s.lines[i]) == "" {
+				continue
+			}
+			if s.recordLike(run, i, !ended) {
+				l.broken, run.refused, broken = true, true, true
+			}
+			ended = true
+		}
+		before = nil
+		if broken {
+			before = run
+		}
+		from = run.last + 1
+	}
+}
+
+// recordLike reports whether line i starts like the run's records (a date or a
+// digit) or has a number under their amounts; unless either is set, both.
+func (s *scanner) recordLike(run *textRun, i int, either bool) bool {
+	l := &s.info[i]
+	if l.tooLong {
+		return either
+	}
+	starts := run.dates && l.startsWithDate() || run.digits && !run.dates && l.startsWithDigit()
+	if either {
+		return starts || run.numberInAmounts(l)
+	}
+	return starts && run.numberInAmounts(l)
+}
+
+// headingBetween reports a line of text between two runs that is no record.
+func (s *scanner) headingBetween(a, b *textRun) bool {
+	for i := a.last + 1; i < b.first; i++ {
+		l := &s.info[i]
+		if l.blank() || l.tooLong || l.broken || l == b.blocks[0].header || furnitureKey(s.lines[i]) == "" {
+			continue
+		}
+		if l.words[0].start <= s.info[a.last].words[0].start {
+			return true
+		}
+	}
+	return false
+}
+
+// numberInAmounts reports a number, page numbers aside, in a place where the
+// run has amounts.
+func (r *textRun) numberInAmounts(l *textLine) bool {
+	if l.tooLong {
+		return false
+	}
+	plain := l
+	if pageRe.MatchString(string(l.runes)) {
+		blanked := lexLine(pageRe.ReplaceAllStringFunc(string(l.runes), func(m string) string {
+			return strings.Repeat(" ", len([]rune(m)))
+		}), true)
+		plain = &blanked
+	}
+	k := 0
+	for _, w := range plain.words {
+		for k < len(r.areas) && r.areas[k].end <= w.start {
+			k++
+		}
+		if k == len(r.areas) {
+			return false
+		}
+		if r.areas[k].overlap(w) > 0 && strings.ContainsFunc(plain.cut(w), unicode.IsDigit) {
+			return true
+		}
+	}
+	return false
 }
 
 // furnitureKey is a line without its page number: what a page repeats above
@@ -534,7 +755,7 @@ func (b *block) rows(cells *int) (rows [][]string, lines []int, header []string,
 		if l.startsWithDate() {
 			dates++
 		}
-		if unicode.IsDigit(l.runes[l.words[0].start]) {
+		if l.startsWithDigit() {
 			digits++
 		}
 	}
@@ -547,7 +768,7 @@ func (b *block) rows(cells *int) (rows [][]string, lines []int, header []string,
 			whole := fits && row[0] != "" && !slices.Contains(textCells(row, cols), "")
 			if !whole || dates > 0 && !l.startsWithDate() {
 				// Left out, unless it starts like a booking that does not fit.
-				if !fits && digits == len(records) && unicode.IsDigit(l.runes[l.words[0].start]) {
+				if !fits && digits == len(records) && l.startsWithDigit() {
 					return nil, nil, nil, false
 				}
 				continue
@@ -559,6 +780,10 @@ func (b *block) rows(cells *int) (rows [][]string, lines []int, header []string,
 		rows, lines = append(rows, row), append(lines, b.index[i])
 	}
 	return rows, lines, header, true
+}
+
+func (l *textLine) startsWithDigit() bool {
+	return unicode.IsDigit(l.runes[l.words[0].start])
 }
 
 func (l *textLine) startsWithDate() bool {
@@ -1012,8 +1237,17 @@ func numberWords(tables []Table) map[string]bool {
 	return out
 }
 
+// digitWords returns the words of s that hold a digit, each from its first to
+// its last digit: "1.000,00€" and "1.000,00 €" are the same amount.
 func digitWords(s string) []string {
-	return slices.DeleteFunc(strings.Fields(s), func(w string) bool { return !strings.ContainsFunc(w, unicode.IsDigit) })
+	var out []string
+	for _, w := range strings.Fields(s) {
+		w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsDigit(r) })
+		if w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func allIn(words []string, in map[string]bool) bool {

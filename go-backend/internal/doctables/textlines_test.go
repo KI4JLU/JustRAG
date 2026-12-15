@@ -191,7 +191,7 @@ Datum       Text                Betrag
 Datum       Text                Betrag
 01.01.2025  Miete             1.000,00
 02.01.2025  Strom               -50,10
-            Zwischenstand       949,90
+            Zwischenwert        949,90
 03.01.2025  Porto                 9,99
 `, outside: 4},
 		"unknown label in the date column": {text: `
@@ -205,7 +205,7 @@ Rest        offen               949,90
 Nr     Text                Betrag
 A-1    Miete             1.000,00
 A-2    Strom               -50,10
-       Zwischenstand       949,90
+       Zwischenwert        949,90
 A-3    Porto                 9,99
 `, outside: 4},
 		"indented heading between bookings": {text: `
@@ -415,4 +415,170 @@ func FuzzTextLines(f *testing.F) {
 			}
 		}
 	})
+}
+
+// refused are layouts whose run must give no CSV at all; outside is the number
+// of lines to report.
+var refused = map[string]struct {
+	text    string
+	outside int
+}{
+	"sign two blanks before":   {"Datum       Text                Betrag\n01.01.2025  Miete    -        1.000,00 €\n02.01.2025  Strom               50,10 €\n03.01.2025  Porto                9,99 €\n", 3},
+	"sign two blanks after":    {"Datum       Text                Betrag\n01.01.2025  Miete             1.000,00  -\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n", 3},
+	"sign before the currency": {"Datum       Text                  Betrag\n01.01.2025  Miete      -   EUR  1.000,00\n02.01.2025  Strom           EUR  50,10\n03.01.2025  Porto           EUR   9,99\n", 3},
+	"non-breaking hyphen":      {"Datum       Text                Betrag\n01.01.2025  Miete           \u2011 1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n", 3},
+	"em dash far away":         {"Datum       Text                Betrag\n01.01.2025  Miete       \u2014     1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n", 3},
+
+	"whole number in the middle":       {"Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n04.01.2025  Server              20.000\n05.01.2025  Miete             1.000,00\n06.01.2025  Strom                50,10\n07.01.2025  Porto                 9,99\n", 7},
+	"whole number with dash":           {"Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n04.01.2025  Server            20.000,-\n05.01.2025  Miete             1.000,00\n06.01.2025  Strom                50,10\n07.01.2025  Porto                 9,99\n", 7},
+	"whole number with currency, last": {"Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n04.01.2025  Server            20.000 €\n", 4},
+	"whole number first":               {"Datum       Text                Betrag\n01.01.2025  Server              20.000\n02.01.2025  Miete             1.000,00\n03.01.2025  Strom                50,10\n04.01.2025  Porto                 9,99\n", 4},
+	"whole number first, no dates":     {"Text                Betrag\nServer              20.000\nMiete             1.000,00\nStrom                50,10\nPorto                 9,99\n", 4},
+	"whole number without a date":      {"Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n            Server              20.000\n05.01.2025  Miete             1.000,00\n06.01.2025  Strom                50,10\n07.01.2025  Porto                 9,99\n", 7},
+	"whole number, page break":         {"Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n04.01.2025  Server              20.000\nSeite 1 von 2\n\nDatum       Text                Betrag\n05.01.2025  Miete             1.000,00\n06.01.2025  Strom                50,10\n07.01.2025  Porto                 9,99\n", 7},
+	"no amount, page break":            {section + "04.01.2025  Server               offen\nSeite 1 von 2\n\n" + section, 7},
+	"whole number after a note":        {"Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\nNotiz\n04.01.2025  Server              20.000\n            Modell X\n05.01.2025  Miete             1.000,00\n06.01.2025  Strom                50,10\n07.01.2025  Porto                 9,99\n", 7},
+	"no amount at all":                 {"Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n04.01.2025  Server               offen\n05.01.2025  Miete             1.000,00\n06.01.2025  Strom                50,10\n07.01.2025  Porto                 9,99\n", 7},
+}
+
+func TestTextLinesRefusedLayouts(t *testing.T) {
+	for name, tc := range refused {
+		tables, outside := ExtractTextLines(tc.text, nil)
+		if len(tables) != 0 || outside != tc.outside {
+			t.Errorf("%s: outside %d want %d, tables:\n%s", name, outside, tc.outside, render(tables))
+		}
+	}
+}
+
+const section = "Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n03.01.2025  Porto                 9,99\n"
+
+// A heading that a contents list names, too, still parts two accounts.
+func TestTextLinesHeadingIsNoFurniture(t *testing.T) {
+	for name, text := range map[string]string{
+		"contents":            "Inhalt\nGirokonto\nSparkonto\n\nGirokonto\n" + section + "\nSparkonto\n" + section,
+		"contents, no header": "Inhalt\nGirokonto\nSparkonto\n\nGirokonto\n" + section + "\nSparkonto\n" + strings.SplitN(section, "\n", 2)[1],
+	} {
+		tables, outside := ExtractTextLines(text, nil)
+		if len(tables) != 2 || outside != 0 || tables[0].Caption != "Girokonto" || tables[1].Caption != "Sparkonto" {
+			t.Errorf("%s: outside %d\n%s", name, outside, render(tables))
+		}
+	}
+	// Without a page break the same title starts a new table, too.
+	again := "Girokonto\n" + section + "\nGirokonto\n" + strings.SplitN(section, "\n", 2)[1]
+	if tables, _ := ExtractTextLines(again, nil); len(tables) != 2 {
+		t.Errorf("no page break:\n%s", render(tables))
+	}
+	// A broken booking refuses its own section, not the next account's.
+	broken := "Girokonto\n" + section + "04.01.2025  Server               offen\n\nSparkonto\n" + section
+	if tables, outside := ExtractTextLines(broken, nil); len(tables) != 1 || tables[0].Caption != "Sparkonto" || outside != 4 {
+		t.Errorf("broken section: outside %d\n%s", outside, render(tables))
+	}
+	// The same title over a repeated header is the same table; so is a page
+	// break without one.
+	for name, text := range map[string]string{
+		"title":          "Bank\nGirokonto\n" + section + "\nGirokonto\n" + section,
+		"page number":    "Girokonto\n" + section + "Seite 1\n\n" + strings.SplitN(section, "\n", 2)[1],
+		"number in line": "Girokonto  Seite 1\n" + section + "\nGirokonto  Seite 2\n" + section,
+	} {
+		if tables, _ := ExtractTextLines(text, nil); len(tables) != 1 || len(tables[0].Rows) != 6 {
+			t.Errorf("%s:\n%s", name, render(tables))
+		}
+	}
+}
+
+func TestTextLinesBalancesAreChecked(t *testing.T) {
+	for word, hit := range map[string]bool{
+		"Anfangsbestand": true, "Endbestand": true, "Zwischenergebnis": true, "Kontostand": true, "Stand": true, "Saldo": true,
+		"Subtotal": true, "Opening": true, "Closing": true, "Balance": true, "Übertrag": true,
+		"Instandhaltung": false, "Vorstand": false, "Standgebühr": false,
+	} {
+		text := strings.Replace(section, "Miete            ", "Miete Lagerhalle ", 1) + fmt.Sprintf("04.01.2025  %-17s    77,77\n", word)
+		tables, _ := ExtractTextLines(text, nil)
+		if len(tables) != 1 || len(tables[0].Rows) != 4 || slices.Contains(tables[0].CheckRows, 4) != hit {
+			t.Errorf("%s: want check %v, got %+v", word, hit, tables)
+		}
+	}
+}
+
+func TestTextLinesKnownAmountsAreBare(t *testing.T) {
+	md := "| Datum | Text | Betrag |\n|---|---|---|\n| 01.01.2025 | Miete | 1.000,00€ |\n"
+	text := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(section, "1.000,00", "1.000,00 €"), "50,10", "50,10 €"), "9,99", "9,99 €")
+	tables, outside := ExtractTextLines(text, Extract(md))
+	if len(tables) != 0 || outside != 2 { // the two rows markdown does not have
+		t.Errorf("%d tables, outside %d", len(tables), outside)
+	}
+}
+
+// An amount that markdown has in another row does not make a line known.
+func TestTextLinesOutsideNeedsWholeRow(t *testing.T) {
+	md := "| Stufe | Grenze |\n|---|---|\n| A | 1.000,00 |\n| B | 50,10 |\n"
+	text := "Datum       Text                Betrag\n01.01.2025  Miete             1.000,00\n02.01.2025  Strom                50,10\n"
+	if _, outside := ExtractTextLines(text, Extract(md)); outside != 2 {
+		t.Errorf("outside %d, want 2", outside)
+	}
+	if _, outside := ExtractTextLines("Miete             1.000,00\nStrom                50,10\n", Extract(md)); outside != 2 {
+		t.Errorf("single numbers: outside %d, want 2", outside)
+	}
+}
+
+// Whatever the layout: an emitted row has the signed amount of its line, and
+// every booking is in a row or counted.
+func TestTextLinesAccountForEveryBooking(t *testing.T) {
+	forms := []struct {
+		text  string
+		cents string // signed, as digits; "" = no row may carry it
+	}{
+		{"1.000,00", "100000"}, {"-50,10", "-5010"}, {"50,10-", "-5010"}, {"9,99 €", "999"}, {"EUR 7,00", "700"},
+		{"- 50,10", ""}, {"-    50,10", ""}, {"50,10   -", ""}, {"50,10 -", ""}, {"\u2212 50,10", ""}, {"\u2212   50,10", ""},
+		{"+  50,10", ""}, {"20.000", ""}, {"20.000,-", ""}, {"20.000 €", ""}, {"12 345,67", ""}, {"(50,10)", ""}, {"offen", ""},
+	}
+	signed := func(cell string) string {
+		d := strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return r
+			}
+			return -1
+		}, cell)
+		if strings.Contains(cell, "-") {
+			return "-" + d
+		}
+		return d
+	}
+	for _, header := range []string{"", "Datum       Text                          Betrag\n"} {
+		for at := range 7 {
+			for _, f := range forms {
+				var b strings.Builder
+				b.WriteString(header)
+				want := map[string]string{}
+				for i := range 7 {
+					amount, cents := fmt.Sprintf("%d0,00", i+1), fmt.Sprintf("%d000", i+1)
+					if i == at {
+						amount, cents = f.text, f.cents
+					}
+					date := fmt.Sprintf("%02d.01.2025", i+1)
+					want[date] = cents
+					fmt.Fprintf(&b, "%s  Text %d   %*s\n", date, i, 20, amount)
+				}
+				tables, outside := ExtractTextLines(b.String(), nil)
+				rows := 0
+				for _, tb := range tables {
+					for _, r := range tb.Rows {
+						rows++
+						got := ""
+						for _, c := range r {
+							if isAmountCell(c) {
+								got += signed(c)
+							}
+						}
+						if got != want[r[0]] || got == "" {
+							t.Errorf("%q in line %d: row %q, want %s", f.text, at, r, want[r[0]])
+						}
+					}
+				}
+				if rows+outside != 7 {
+					t.Errorf("%q in line %d (header %v): %d rows + %d outside, want 7", f.text, at, header != "", rows, outside)
+				}
+			}
+		}
+	}
 }
