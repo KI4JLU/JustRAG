@@ -201,7 +201,8 @@ type ChatRequest struct {
 	// request bytes for legacy call sites.
 	Tools []ChatTool `json:"tools,omitempty"`
 	// ToolChoice controls when the model may call tools. Accepts "auto" (default
-	// when Tools is set), "none" (force a content-only completion), or a
+	// when Tools is set), "none" (force a content-only completion), "required"
+	// (some tool must be called; StreamAnswer retries without it), or a
 	// structured forced choice `{type:"function",function:{name}}`. Typed as
 	// `any` so the OpenAI variants round-trip without a sum-type stand-in.
 	ToolChoice any `json:"tool_choice,omitempty"`

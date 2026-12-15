@@ -140,6 +140,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	for _, t := range tools {
 		run.offered[t.Name()] = true
 	}
+	run.toolFirst = run.offered["code_exec"] && p.CodeTurn != nil && len(p.CodeTurn.Mounts()) > 0
 	instruction := topicAgentInstruction(p)
 	a, err := llmagent.New(llmagent.Config{
 		Name:        topicAgentName,
@@ -356,6 +357,10 @@ type topicAgentRun struct {
 	sourceBase int
 	onSources  func([]ChatSource)
 	offered    map[string]bool // names of the agent's tools
+	// toolFirst makes the first model call use a tool: with a document to
+	// check, models have announced the check and stopped, or done a sum in
+	// the head. Off without a document, where a question may need no tool.
+	toolFirst bool
 
 	// emitMu orders what the callbacks emit (ADK may run the tools of one
 	// response concurrently). It is taken before mu, never while mu is held.
@@ -458,6 +463,17 @@ func withoutTools(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig
 	return &out
 }
 
+// withToolCall is cfg for a call that has to use a tool. cfg itself is not
+// changed, so no later call inherits it.
+func withToolCall(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig {
+	var out genai.GenerateContentConfig
+	if cfg != nil {
+		out = *cfg
+	}
+	out.ToolConfig = &genai.ToolConfig{FunctionCallingConfig: &genai.FunctionCallingConfig{Mode: genai.FunctionCallingConfigModeAny}}
+	return &out
+}
+
 // finalRetry returns the last model call again, without tools, and counts it
 // as a step; nil when the run made none or the turn was cancelled (ADK may
 // end a cancelled run without an error).
@@ -476,7 +492,8 @@ func (r *topicAgentRun) finalRetry(ctx context.Context) *model.LLMRequest {
 	return &req
 }
 
-// beforeModel counts the call. Past topicAgentMaxSteps the call goes
+// beforeModel counts the call. The first one has to use a tool when toolFirst
+// is set. Past topicAgentMaxSteps the call goes
 // without tools and with prompts.TopicAgentFinalBlock; a call after that one
 // ends the run.
 func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
@@ -484,7 +501,7 @@ func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*mo
 	r.modelCalls++
 	n := r.modelCalls
 	if n <= topicAgentMaxSteps+1 {
-		last := *req // before the final block is added
+		last := *req // before the config is replaced below
 		r.lastReq = &last
 	}
 	r.mu.Unlock()
@@ -496,6 +513,8 @@ func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*mo
 		return nil, errTopicAgentStepLimit
 	case n > topicAgentMaxSteps:
 		req.Config = withoutTools(req.Config)
+	case n == 1 && r.toolFirst:
+		req.Config = withToolCall(req.Config)
 	}
 	return nil, nil
 }

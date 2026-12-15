@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -16,7 +18,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/genai"
 
+	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chatattach"
 	"github.com/justrag/go-backend/internal/codeexec"
@@ -514,5 +519,114 @@ func TestStepsHaveNoNUL(t *testing.T) {
 	step("decision", "agent_tool_call", "code_exec", map[string]any{"args": "a\x00b", "query": "\x00q", "output": "1\x002\x00"})
 	if evt.Args != "ab" || evt.Query != "q" || evt.Output != "12" {
 		t.Errorf("event = %q %q %q", evt.Args, evt.Query, evt.Output)
+	}
+}
+
+// docTurn is a sandbox turn with one mounted document.
+func docTurn() *codeexec.Turn {
+	turn := codeexec.NewTurn("u1", nil)
+	turn.AddDerived(codeexec.DerivedFile{Name: "A1_Auszug.pdf.md", Data: []byte("x")})
+	return turn
+}
+
+// With a document and code_exec the first call must use a tool; no other call
+// must, or the agent could never answer.
+func TestTopicAgentFirstCallNeedsTool(t *testing.T) {
+	for name, tc := range map[string]struct {
+		turn   *codeexec.Turn
+		skip   []string
+		forced bool
+	}{
+		"document":                      {docTurn(), nil, true},
+		"no document":                   {codeexec.NewTurn("u1", nil), nil, false},
+		"no sandbox":                    {nil, nil, false},
+		"document, code_exec not there": {docTurn(), []string{"code_exec"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The run ends empty, so the last request is the final retry.
+			fc := &agentFakeClient{turns: [][]ai.StreamChunk{topicToolTurn("call-1", "calculator", `{"query":"1"}`), emptyTurn(), agentTextTurn("Ok.")}}
+			p := topicAgentTestParams(false)
+			p.CodeTurn = tc.turn
+			var rec topicRecorder
+			if _, err := topicAgentHandler(fc, topicAgentRegistry(t, tc.skip...)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep); err != nil {
+				t.Fatal(err)
+			}
+			want := []any{nil, nil, nil}
+			if tc.forced {
+				want[0] = "required"
+			}
+			var got []any
+			for _, r := range fc.requests() {
+				got = append(got, r.ToolChoice)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("tool_choice per call = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// The final retry repeats the last request; when that is the first one, it
+// must not keep its tool choice.
+func TestTopicAgentRetryOfFirstCallNeedsNoTool(t *testing.T) {
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{emptyTurn(), agentTextTurn("Ok.")}}
+	p := topicAgentTestParams(false)
+	p.CodeTurn = docTurn()
+	var rec topicRecorder
+	if _, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fc.requests()
+	if len(reqs) != 2 || reqs[0].ToolChoice != "required" || reqs[1].ToolChoice != nil || len(reqs[1].Tools) != 0 {
+		t.Errorf("%d requests, retry tool_choice %v with %d tools", len(reqs), reqs[len(reqs)-1].ToolChoice, len(reqs[len(reqs)-1].Tools))
+	}
+}
+
+// An endpoint that does not know tool_choice "required" still answers.
+func TestTopicAgentToolChoiceRejectedStillAnswers(t *testing.T) {
+	var choices []any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		choices = append(choices, body["tool_choice"])
+		if body["tool_choice"] != nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"content":"Fertig."},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	h := topicAgentHandler(nil, topicAgentRegistry(t))
+	h.topicAgent.modelFor = func(context.Context, string, string) (*adkbridge.Model, error) {
+		cfg := &ai.ResolvedConfig{BaseURL: srv.URL, APIKey: "k"}
+		return adkbridge.NewModel(nil, "m", adkbridge.WithAnswerThinking(cfg)), nil
+	}
+	p := topicAgentTestParams(false)
+	p.CodeTurn = docTurn()
+	var rec topicRecorder
+	if _, err := h.runTopicAgent(context.Background(), p, rec.onContent, rec.onStep); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(choices, []any{"required", nil}) || strings.Join(rec.content, "") != "Fertig." {
+		t.Errorf("tool_choice per request = %v, answer %q", choices, rec.content)
+	}
+}
+
+// The forced call works on copies: ADK's config stays as it was, and the
+// final retry of that call has no tool config left.
+func TestTopicAgentToolConfigIsNotShared(t *testing.T) {
+	cfg := &genai.GenerateContentConfig{}
+	req := &model.LLMRequest{Config: cfg}
+	r := &topicAgentRun{toolFirst: true}
+	if _, err := r.beforeModel(nil, req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Config.ToolConfig == nil || cfg.ToolConfig != nil {
+		t.Errorf("request tool config %v, shared config %v", req.Config.ToolConfig, cfg.ToolConfig)
+	}
+	if got := withoutTools(req.Config).ToolConfig; got != nil {
+		t.Errorf("a call without tools keeps the tool config %v", got)
 	}
 }
