@@ -189,6 +189,20 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
 
    If none apply, write "No upgrade actions required." — do not omit the block.
 
+   **Then the user-facing notes** („Neuigkeiten", the `/changelog` page and
+   the release notification's text — not `CHANGELOG.md`):
+
+   ```bash
+   scripts/draft-release-notes.sh vYY.M.N
+   ```
+
+   Claude drafts `web/src/changelog/notes/vYY.M.N.md` in German and English
+   from the PRs merged into `development` since the last release. Edit it:
+   plain language, only what users notice, no ops or security details
+   (format and rules: `web/src/changelog/notes/README.md`). Check that it
+   parses with `cd web && npx vitest run src/changelog`. A release without a
+   notes file still ships; its notification shows the generic text.
+
 4. **Bump `package.json`** to the release version (nothing reads it at
    runtime, but Cut Release Candidate reads the version from it, Promote
    checks it, and a desktop package built from the tag carries it): `npm version YY.M.N --no-git-tag-version --workspaces-update=false`
@@ -197,7 +211,7 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
 5. **Commit on `development`, push, open the release PR.**
 
    ```bash
-   git add CHANGELOG.md package.json package-lock.json
+   git add CHANGELOG.md package.json package-lock.json web/src/changelog/notes
    git commit -m "chore(release): vYY.M.N"
    git push
    ```
