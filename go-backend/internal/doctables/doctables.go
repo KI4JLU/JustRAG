@@ -15,12 +15,17 @@ import (
 
 const maxCaptionRunes = 200
 
-// Table is one markdown table of a document.
+// Table is one table of a document, from markdown or from aligned text lines.
 type Table struct {
 	N       int // 1-based, document order after merging
 	Header  []string
 	Rows    [][]string
 	Caption string // nearest non-empty, non-table line above, trimmed, at most 200 runes
+
+	// Only for a table from ExtractTextLines:
+	Source    string // SourceTextLines
+	LeftOut   int    // lines among the records that are no row
+	CheckRows []int  // 1-based rows that may be a total, not a booking
 }
 
 var separatorRe = regexp.MustCompile(`^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$`)
@@ -210,12 +215,28 @@ func Index(name string, tables []Table) []byte { return IndexWithSkipped(name, t
 // IndexWithSkipped is Index plus the number of tables left out by the limits;
 // the "skipped" key is omitted when it is 0.
 func IndexWithSkipped(name string, tables []Table, skipped int) []byte {
+	return IndexWithNotes(name, tables, IndexNotes{Skipped: skipped})
+}
+
+// IndexNotes is what the index says about the whole document; zero values are
+// omitted.
+type IndexNotes struct {
+	Skipped            int // tables over the limits
+	AmountLinesOutside int // see ExtractTextLines
+}
+
+// IndexWithNotes is Index with notes. The entry of a table from text lines also
+// has "source", "lines_left_out" and "check_rows".
+func IndexWithNotes(name string, tables []Table, notes IndexNotes) []byte {
 	type entry struct {
-		N       int        `json:"n"`
-		File    string     `json:"file"`
-		Caption string     `json:"caption"`
-		Header  []string   `json:"header"`
-		Rows    [][]string `json:"rows"`
+		N         int        `json:"n"`
+		File      string     `json:"file"`
+		Caption   string     `json:"caption"`
+		Source    string     `json:"source,omitempty"`
+		LeftOut   *int       `json:"lines_left_out,omitempty"`
+		CheckRows []int      `json:"check_rows,omitempty"`
+		Header    []string   `json:"header"`
+		Rows      [][]string `json:"rows"`
 	}
 	entries := make([]entry, 0, len(tables))
 	for _, t := range tables {
@@ -223,12 +244,17 @@ func IndexWithSkipped(name string, tables []Table, skipped int) []byte {
 		if rows == nil {
 			rows = [][]string{}
 		}
-		entries = append(entries, entry{t.N, FileName(name, t.N), t.Caption, t.Header, rows})
+		e := entry{N: t.N, File: FileName(name, t.N), Caption: t.Caption, Header: t.Header, Rows: rows}
+		if t.Source != "" {
+			e.Source, e.LeftOut, e.CheckRows = t.Source, &t.LeftOut, t.CheckRows
+		}
+		entries = append(entries, e)
 	}
 	b, _ := json.Marshal(struct {
 		File    string  `json:"file"`
 		Tables  []entry `json:"tables"`
 		Skipped int     `json:"skipped,omitempty"`
-	}{name, entries, skipped})
+		Outside int     `json:"amount_lines_in_no_table,omitempty"`
+	}{name, entries, notes.Skipped, notes.AmountLinesOutside})
 	return b
 }
