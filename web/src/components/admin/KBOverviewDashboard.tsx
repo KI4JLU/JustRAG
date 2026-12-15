@@ -772,7 +772,7 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
             {!loading && data && (
                 // The DS table in a framed container, like the lists of the app (rounded border, hover-tinted
                 // rows); it scrolls sideways inside the frame when the columns do not fit.
-                <Table containerClassName="rounded-xl border border-outline-variant">
+                <Table variant="grid" containerClassName="rounded-xl border border-outline-variant">
                     <TableHeader>
                         <TableRow className="hover:bg-transparent">
                             {columns.map((c) => (
