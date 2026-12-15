@@ -4,6 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +19,8 @@ import (
 	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/observability"
+	"github.com/justrag/go-backend/internal/sandbox"
+	"github.com/justrag/go-backend/internal/storage"
 	"github.com/justrag/go-backend/internal/userfiles"
 )
 
@@ -129,6 +136,10 @@ func TestCutOffAmounts(t *testing.T) {
 		"no tail":               {"1.977,79 €", nil, []string{"19.777,97"}, nil},
 		"first match, once":     {"777,97 und 777,97 €", nil, []string{"19.777,97 EUR", "2.777,97"}, []string{"777,97<19.777,97 EUR"}},
 		"other format":          {"9.777,97 €", nil, []string{"19,777.97"}, []string{"9.777,97 €<19,777.97 €"}},
+		// R24: the answer shows the full amount, too: it was read correctly.
+		"full amount shown":    {"19.777,97 € liegt 9.777,97 € über 10.000 €", nil, []string{ledgerText}, nil},
+		"one of several shown": {"2.777,97 €, also 777,97 €", nil, []string{"19.777,97", "2.777,97"}, nil},
+		"another amount shown": {"16.584,14 € und 9.777,97 €", nil, []string{ledgerText}, []string{"9.777,97 €<19.777,97 €"}},
 	} {
 		var got []string
 		for _, c := range cutOffAmounts(tc.answer, tc.sources, tc.docs) {
@@ -168,6 +179,20 @@ func TestCutOffNoteCopy(t *testing.T) {
 	rules := []string{"Grenze 9.777,97 €, sonst 15.000,00 €"}
 	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", "9.777,97 € und 5.000,00 €", []string{"5000"}, rules, docs); note != "" {
 		t.Errorf("rules: note = %q", note)
+	}
+
+	// Code that prints the raw lines does not switch the check off; an answer
+	// that shows the full amount does, and then needs code for the difference.
+	raw := []string{ledgerText + "\n9777.97"}
+	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", "9.777,97 €", raw, nil, docs); !strings.Contains(note, "abgeschnitten") {
+		t.Errorf("raw lines printed: note = %q", note)
+	}
+	over := "19.777,97 € liegt 9.777,97 € darüber"
+	if note, outcome := h.topicAgentNumberNote(context.Background(), "c1", "de", over, code, nil, docs); note != "" || outcome != "pass" {
+		t.Errorf("both shown: %q, %s", note, outcome)
+	}
+	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", over, nil, nil, docs); note != "\n\n⚠ Nicht per Code berechnet: 9.777,97 €" {
+		t.Errorf("both shown, not computed: %q", note)
 	}
 
 	// Five at most; what is not named there keeps its place in the other note.
@@ -268,6 +293,148 @@ func TestTopicAgentCalculatorResultIsEvidence(t *testing.T) {
 			}
 			if tc.result == "" && outputs != nil || tc.result != "" && !slices.Equal(outputs, []string{"calculator=" + tc.result}) {
 				t.Errorf("stored outputs = %q", outputs)
+			}
+		})
+	}
+}
+
+// sandboxFiles runs the turn through the real executor and returns the files
+// the sandbox got, by name.
+func sandboxFiles(t *testing.T, turn *codeexec.Turn, files codeTurnFiles) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mr, err := r.MultipartReader()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		meta, err := mr.NextPart()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var m sandbox.RunMeta
+		if err := json.NewDecoder(meta).Decode(&m); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, f := range m.Files {
+			p, err := mr.NextPart()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			raw, _ := io.ReadAll(p)
+			got[f.Name] = string(raw)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	stor, err := storage.New(storage.Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if err := stor.StoreFile(context.Background(), f.StoragePath, []byte("x"), "application/pdf"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _ = codeexec.NewExecutor(codeexec.NewClient(srv.URL, "token"), files, stor, nil).Run(codeexec.WithTurn(context.Background(), turn), "print(1)")
+	return got
+}
+
+// layoutsByFile has a layout text per file id.
+type layoutsByFile struct {
+	fakeLibText
+	layouts map[string]string
+}
+
+func (f *layoutsByFile) LayoutText(_ context.Context, uf *userfiles.UserFile) (string, error) {
+	return f.layouts[uf.ID], nil
+}
+
+// The manifest and the index name only files the sandbox gets, and no
+// document loses its text or its index to another one's tables.
+func TestCodeTurnManifestWithinSandboxLimits(t *testing.T) {
+	var sections, tables strings.Builder
+	for i := range 120 {
+		fmt.Fprintf(&sections, "Abschnitt %c%c\n%s\n", 'A'+i/26, 'A'+i%26, ledgerLayout)
+		fmt.Fprintf(&tables, "Tabelle %d\n\n| Pos | Betrag |\n|---|---|\n| A | %d,00 |\n\n", i, i)
+	}
+	huge := strings.Repeat("Zeile ohne Zahl\n", 2_000_000) // 32 MB
+	files := codeTurnFiles{
+		"f1": {ID: "f1", OwnerUserID: "u1", Name: "alt.pdf", StoragePath: "p/alt"},
+		"f2": {ID: "f2", OwnerUserID: "u1", Name: "neu.pdf", Size: 1, StoragePath: "p/neu"},
+	}
+	for name, tc := range map[string]struct {
+		oldText, newText string
+		layouts          map[string]string
+		textTables       int // CSVs from text lines
+		outside          int // amount lines of both documents in no CSV
+		lost             []string
+		oldSize          int64
+	}{
+		"many ledgers":         {"alt", "neu", map[string]string{"f1": ledgerLayout, "f2": sections.String()}, 20, 100*3 + 3, nil, 1},
+		"many ledgers, old":    {"alt", "neu", map[string]string{"f1": sections.String(), "f2": ledgerLayout}, 20, 101 * 3, nil, 1},
+		"many markdown tables": {"alt", tables.String(), map[string]string{"f1": ledgerLayout}, 0, 3, nil, 1},
+		"over 50 MiB":          {huge, huge, map[string]string{"f1": ledgerLayout}, 1, 0, []string{"A1_alt.pdf.md"}, 1},
+		"original over 50 MiB": {"alt", "neu", map[string]string{"f1": ledgerLayout}, 1, 0, []string{"alt.pdf"}, 60 << 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := files["f1"]
+			old.Size = tc.oldSize
+			files["f1"] = old
+			h := &Handler{libraryFiles: files, libraryText: &layoutsByFile{layouts: tc.layouts}}
+			turn, manifest, _, err := h.codeTurnFor(context.Background(), "u1", &turnDocuments{all: []turnDocument{
+				{DocID: "A1", UserFileID: "f1", Name: "alt.pdf", Text: tc.oldText},
+				{DocID: "A2", UserFileID: "f2", Name: "neu.pdf", Text: tc.newText},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := sandboxFiles(t, turn, files)
+			named := map[string]bool{}
+			for _, l := range strings.Split(manifest, "\n") {
+				for _, m := range regexp.MustCompile(`/work/in/(\S*)|^(A\d_\S+):`).FindAllStringSubmatch(l, -1) {
+					n := strings.TrimRight(m[1]+m[2], ")")
+					named[n] = true
+					if _, ok := got[n]; !ok {
+						t.Errorf("the manifest names %q, which the sandbox does not get", n)
+					}
+				}
+			}
+			for n := range got {
+				if !named[n] {
+					t.Errorf("%q is in the sandbox but not in the manifest", n)
+				}
+			}
+			for _, n := range []string{"A1_alt.pdf.md", "A1_alt.pdf__tables.json", "A2_neu.pdf.md", "A2_neu.pdf__tables.json", "A1_alt.pdf.txt", "alt.pdf", "neu.pdf"} {
+				if _, ok := got[n]; ok == slices.Contains(tc.lost, n) {
+					t.Errorf("%q in the sandbox: %v", n, ok)
+				}
+			}
+			text, outside := 0, 0
+			for _, n := range []string{"A1_alt.pdf", "A2_neu.pdf"} {
+				var idx struct {
+					Tables  []struct{ File, Source string }
+					Outside int `json:"amount_lines_in_no_table"`
+				}
+				if err := json.Unmarshal([]byte(got[n+"__tables.json"]), &idx); err != nil {
+					t.Fatal(err)
+				}
+				outside += idx.Outside
+				for _, e := range idx.Tables {
+					if _, ok := got[e.File]; !ok {
+						t.Errorf("the index names %q, which the sandbox does not get", e.File)
+					}
+					if e.Source != "" {
+						text++
+					}
+				}
+			}
+			if text != tc.textTables || outside != tc.outside {
+				t.Errorf("%d text tables want %d, outside %d want %d", text, tc.textTables, outside, tc.outside)
 			}
 		})
 	}

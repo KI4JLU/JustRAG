@@ -277,15 +277,20 @@ type cutOffAmount struct {
 
 // cutOffAmounts returns the answer's amounts whose digits are the tail of a
 // longer amount in docs (9.777,97 of 19.777,97) and which neither docs nor
-// sources contain as an amount, in answer order, without duplicates. Code
-// output does not clear them: a program that parsed the document wrongly prints
-// the wrong amount. The sign is ignored.
+// sources contain as an amount, in answer order, without duplicates. An answer
+// that also shows such a longer amount read it correctly ("19.777,97 € is
+// 9.777,97 € over the limit"): then there is no warning. Code output does not
+// clear an amount: a program that parsed the document wrongly prints the wrong
+// one, and one that prints the raw lines prints both. The sign is ignored.
 func cutOffAmounts(answer string, sources, docs []string) []cutOffAmount {
 	digits := func(a Amount) string { return strconv.FormatInt(abs64(a.Cents), 10) }
+	shown := map[string]bool{} // every amount of the answer
 	asked := map[string]bool{}
 	var order []Amount
 	for _, a := range ParseAmountCents(answer) {
-		if d := digits(a); abs64(a.Cents) >= cutOffMinCents && !asked[d] {
+		d := digits(a)
+		shown[d] = true
+		if abs64(a.Cents) >= cutOffMinCents && !asked[d] {
 			asked[d] = true
 			order = append(order, a)
 		}
@@ -294,7 +299,8 @@ func cutOffAmounts(answer string, sources, docs []string) []cutOffAmount {
 		return nil
 	}
 	whole := map[string]bool{}
-	longer := map[string]string{} // digits of the answer's amount → first match
+	longer := map[string]string{}  // digits of the answer's amount → first match
+	readWhole := map[string]bool{} // the answer shows one of the matches
 	for _, s := range sources {
 		for _, a := range ParseAmountCents(s) {
 			whole[digits(a)] = true
@@ -305,16 +311,21 @@ func cutOffAmounts(answer string, sources, docs []string) []cutOffAmount {
 			d := digits(a)
 			whole[d] = true
 			for i := 1; i < len(d); i++ {
-				if tail := d[i:]; asked[tail] && longer[tail] == "" {
+				tail := d[i:]
+				if !asked[tail] {
+					continue
+				}
+				if longer[tail] == "" {
 					longer[tail] = a.Text
 				}
+				readWhole[tail] = readWhole[tail] || shown[d]
 			}
 		}
 	}
 	var out []cutOffAmount
 	for _, a := range order {
 		d := digits(a)
-		if longer[d] == "" || whole[d] {
+		if longer[d] == "" || whole[d] || readWhole[d] {
 			continue
 		}
 		in := longer[d]
