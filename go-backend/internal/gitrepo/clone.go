@@ -44,9 +44,10 @@ type CloneOptions struct {
 type RepoFile struct {
 	Path string
 	// BlobSHA is the git blob hash of Content — the file's own blob hash
-	// unless ingestion changed the content (Markdown with HTML comments
-	// stripped). Hashing what is stored means a change to that transform
-	// re-ingests the files it touches at the next sync.
+	// unless ingestion changed the content (Markdown: HTML comments
+	// stripped, front matter made readable). Hashing what is stored means a
+	// change to those transforms re-ingests the files they touch at the next
+	// sync.
 	BlobSHA  string
 	Size     int
 	MimeType string
@@ -238,8 +239,10 @@ func CloneAndCollect(ctx context.Context, opts CloneOptions) (*CloneResult, erro
 		}
 		blobSHA := f.Hash.String()
 		if mime == "text/markdown" {
-			if stripped := StripHTMLComments(cb); !bytes.Equal(stripped, cb) {
-				cb = stripped
+			// Front matter first: only a block at the top of the file as
+			// written counts, never one a removed comment moved there.
+			if shaped := StripHTMLComments(FormatFrontMatter(cb)); !bytes.Equal(shaped, cb) {
+				cb = shaped
 				blobSHA = plumbing.ComputeHash(plumbing.BlobObject, cb).String()
 			}
 		}
