@@ -577,6 +577,31 @@ func TestTopicAgentEmptyTwiceEndsWithError(t *testing.T) {
 	}
 }
 
+// A preamble followed by two empty responses is a mid-stream failure, not an
+// answer.
+func TestTopicAgentPreambleThenEmptyEndsWithError(t *testing.T) {
+	files, chunks := smallTopic()
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{
+		preambleToolTurn("call-1", "Ich suche."), emptyTurn(), emptyTurn(), agentTextTurn("dritter Versuch"),
+	}}
+	before := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("error"))
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
+		reg: kbSearchRegistry("agentchunk.pdf", "Agent chunk")})
+	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
+	if n := len(fc.requests()); n != 3 {
+		t.Fatalf("model calls = %d, want 3", n)
+	}
+	if strings.Count(out, "Ich suche.") != 1 || !strings.Contains(out, `"error":"failed to run AI stream"`) || strings.Count(out, "data: [DONE]") != 1 {
+		t.Fatalf("turn not ended with one error:\n%s", out)
+	}
+	if tw.answers.Load() != 0 || storedQuestions(tw) != 1 {
+		t.Fatalf("standard answers = %d, questions = %d", tw.answers.Load(), storedQuestions(tw))
+	}
+	if got := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("error")) - before; got != 1 {
+		t.Fatalf("error metric delta = %v, want 1", got)
+	}
+}
+
 func storedQuestions(tw *topicWiring) int {
 	users := 0
 	for _, p := range tw.h.store.(*parityStore).added {

@@ -272,7 +272,8 @@ func TestTopicAgentStepLimit(t *testing.T) {
 }
 
 // A model that keeps calling a tool after the tools are gone is stopped:
-// the call is refused and the run does not loop.
+// the call is refused, the one final retry's tool call is ignored, and the
+// run does not loop.
 func TestTopicAgentStepLimitStopsStubbornModel(t *testing.T) {
 	turns := make([][]ai.StreamChunk, 0, 20)
 	for i := range 20 {
@@ -285,11 +286,15 @@ func TestTopicAgentStepLimitStopsStubbornModel(t *testing.T) {
 	if !errors.Is(err, errTopicAgentNoAnswer) {
 		t.Fatalf("err = %v, want errTopicAgentNoAnswer", err)
 	}
-	if n := len(fc.requests()); n > topicAgentMaxSteps+1 {
-		t.Fatalf("model calls = %d, want at most %d", n, topicAgentMaxSteps+1)
+	if !errors.Is(err, errTopicAgentStepLimit) {
+		t.Fatalf("err = %v, want the step limit", err)
 	}
-	if res.ToolCalls > topicAgentMaxSteps {
-		t.Fatalf("tool calls = %d, want at most %d", res.ToolCalls, topicAgentMaxSteps)
+	// 12 with tools, one without, one retry.
+	if n := len(fc.requests()); n != topicAgentMaxSteps+2 || res.Steps != n {
+		t.Fatalf("model calls = %d, steps = %d, want %d", n, res.Steps, topicAgentMaxSteps+2)
+	}
+	if res.ToolCalls != topicAgentMaxSteps || len(rec.steps) != topicAgentMaxSteps {
+		t.Fatalf("tool calls = %d (shown %d), want %d", res.ToolCalls, len(rec.steps), topicAgentMaxSteps)
 	}
 }
 
@@ -378,14 +383,16 @@ func preambleToolTurn(id, text string) []ai.StreamChunk {
 	}
 }
 
-// Content was written, then the run failed: the error is not
-// errTopicAgentNoAnswer (the caller must not answer a second time), and each
-// preamble appears once, set off by a blank line.
+// Content was written, then the run failed for good (preambles and tool calls
+// to the limit, then an empty retry): the error is not errTopicAgentNoAnswer
+// (the caller must not answer a second time), and each preamble appears once,
+// set off by a blank line.
 func TestTopicAgentFailureAfterText(t *testing.T) {
-	turns := make([][]ai.StreamChunk, 0, 20)
-	for i := range 20 {
+	var turns [][]ai.StreamChunk
+	for i := range topicAgentMaxSteps + 1 {
 		turns = append(turns, preambleToolTurn("call-"+string(rune('a'+i)), "Ich rechne…"))
 	}
+	turns = append(turns, emptyTurn(), agentTextTurn("zweiter Versuch"))
 	fc := &agentFakeClient{turns: turns}
 	var rec topicRecorder
 	_, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(),
@@ -396,11 +403,84 @@ func TestTopicAgentFailureAfterText(t *testing.T) {
 	if !errors.Is(err, errTopicAgentStepLimit) {
 		t.Fatalf("err = %v, want the step limit", err)
 	}
-	calls := len(fc.requests())
+	if n := len(fc.requests()); n != topicAgentMaxSteps+2 {
+		t.Fatalf("model calls = %d, want %d (one retry)", n, topicAgentMaxSteps+2)
+	}
 	got := strings.Join(rec.content, "")
-	want := strings.TrimSuffix(strings.Repeat("Ich rechne…\n\n", calls), "\n\n")
+	want := strings.TrimSuffix(strings.Repeat("Ich rechne…\n\n", topicAgentMaxSteps+1), "\n\n")
 	if got != want {
-		t.Fatalf("content = %q, want %q (%d responses)", got, want, calls)
+		t.Fatalf("content = %q, want %q", got, want)
+	}
+}
+
+// R16: a preamble is not an answer. An empty last response is retried once
+// and the answer follows the preamble after one blank line.
+func TestTopicAgentPreambleOnlyIsRetried(t *testing.T) {
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{
+		preambleToolTurn("call-1", "Ich rechne…"), emptyTurn(), agentTextTurn("Antwort."),
+	}}
+	var rec topicRecorder
+	res, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(),
+		topicAgentTestParams(true), rec.onContent, rec.onStep)
+	if err != nil {
+		t.Fatalf("runTopicAgent: %v", err)
+	}
+	if !slices.Equal(rec.content, []string{"Ich rechne…", "\n\n", "Antwort."}) {
+		t.Fatalf("content = %q", rec.content)
+	}
+	if len(fc.requests()) != 3 || res.Steps != 3 || res.ToolCalls != 1 {
+		t.Fatalf("model calls = %d, result = %+v", len(fc.requests()), res)
+	}
+}
+
+// R16: a tool call in the tool-less step gets the same single retry. A tool
+// call in the retry itself is ignored, its text counts.
+func TestTopicAgentToolCallPastLimitIsRetried(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		retry []ai.StreamChunk
+	}{
+		{"text", agentTextTurn("Antwort.")},
+		{"text and a tool call", preambleToolTurn("call-z", "Antwort.")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var turns [][]ai.StreamChunk
+			for i := range topicAgentMaxSteps + 1 {
+				turns = append(turns, topicToolTurn("call-"+string(rune('a'+i)), "kb_search", `{"query":"x"}`))
+			}
+			fc := &agentFakeClient{turns: append(turns, tc.retry, agentTextTurn("zu viel"))}
+			var rec topicRecorder
+			res, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(),
+				topicAgentTestParams(true), rec.onContent, rec.onStep)
+			if err != nil {
+				t.Fatalf("runTopicAgent: %v", err)
+			}
+			if !slices.Equal(rec.content, []string{"Antwort."}) {
+				t.Fatalf("content = %q", rec.content)
+			}
+			reqs := fc.requests()
+			if len(reqs) != topicAgentMaxSteps+2 || res.Steps != len(reqs) || res.ToolCalls != topicAgentMaxSteps || len(rec.steps) != topicAgentMaxSteps {
+				t.Fatalf("model calls = %d, shown steps = %d, result = %+v", len(reqs), len(rec.steps), res)
+			}
+			last := reqs[len(reqs)-1]
+			if len(last.Tools) != 0 || strings.Count(last.Messages[0].Content, prompts.TopicAgentFinalBlock) != 1 {
+				t.Fatalf("retry: tools = %v, system = %q", toolNames(last), last.Messages[0].Content)
+			}
+		})
+	}
+}
+
+// A real model error after a preamble is no missing answer: no retry.
+func TestTopicAgentModelErrorIsNotRetried(t *testing.T) {
+	fc := failingAgentClient{&agentFakeClient{turns: [][]ai.StreamChunk{preambleToolTurn("call-1", "Ich rechne…")}}}
+	var rec topicRecorder
+	_, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(),
+		topicAgentTestParams(true), rec.onContent, rec.onStep)
+	if err == nil || errors.Is(err, errTopicAgentNoAnswer) || !strings.Contains(err.Error(), "scripted agent model failure") {
+		t.Fatalf("err = %v, want the model failure after text", err)
+	}
+	if n := len(fc.requests()); n != 2 {
+		t.Fatalf("model calls = %d, want 2 (no retry)", n)
 	}
 }
 

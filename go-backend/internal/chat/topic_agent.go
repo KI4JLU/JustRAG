@@ -85,8 +85,8 @@ type topicAgentResult struct {
 
 const (
 	// topicAgentMaxSteps caps the model calls that may use tools; one more
-	// call without tools has to answer (and, when the run ends without any
-	// text, one retry of it).
+	// call without tools has to answer (and, when the run ends without an
+	// answer, one retry of it).
 	topicAgentMaxSteps = 12
 	// topicAgentOutputCap caps a tool step's Output (and code_exec's Args)
 	// in the trajectory, in bytes.
@@ -163,9 +163,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if p.OnStart != nil {
 		p.OnStart()
 	}
-	wrote := false
+	wrote := false    // the turn wrote text (whitespace alone does not count)
+	answered := false // the last response wrote text and called no tool
+	retrying := false // the final retry runs; its tool calls are ignored
 	streamed := false // the current model response already streamed partials
-	respText := false // the current model response wrote text
+	respText := false // the current model response wrote anything
+	respReal := false // the current model response wrote more than whitespace
 	separate := false // a blank line is owed before the next text
 	write := func(text string) {
 		if separate {
@@ -173,8 +176,9 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			separate = false
 		}
 		respText = true
-		// Whitespace alone is not an answer.
-		wrote = wrote || strings.TrimSpace(text) != ""
+		if strings.TrimSpace(text) != "" {
+			wrote, respReal = true, true
+		}
 		content(text)
 	}
 	show := func(c *genai.Content, partial bool) {
@@ -194,10 +198,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		// Text written next to tool calls (a preamble) is set off from the
 		// next response's text by a blank line, emitted only before more
 		// text, so never at the start or the end of the answer.
-		if respText && hasFunctionCall(c) {
+		called := hasFunctionCall(c)
+		if respText && called {
 			separate = true
 		}
-		streamed, respText = false, false
+		answered = respReal && (retrying || !called)
+		streamed, respText, respReal = false, false, false
 	}
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
@@ -211,24 +217,31 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		show(ev.Content, ev.Partial)
 	}
-	// The run ended cleanly without any text: ask once more, without tools.
-	// The model is called directly, so this can neither run a tool nor loop.
-	if runErr == nil && !wrote {
+	// The run ended without an answer (an empty last response, or one that
+	// still called a tool past the budget): ask once more, without tools. The
+	// model is called directly, so this can neither run a tool nor loop.
+	if !answered && (runErr == nil || errors.Is(runErr, errTopicAgentStepLimit)) {
 		if req := run.finalRetry(ctx); req != nil {
-			logctx.From(ctx).Warn("chat.topic_agent.empty_answer_retry", "chat_id", p.ChatID, "kb_id", p.KbID, "steps", run.result().Steps)
+			logctx.From(ctx).Warn("chat.topic_agent.no_answer_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
+				"steps", run.result().Steps, "step_limit", runErr != nil, "preamble", wrote)
+			retrying = true
+			var retryErr error
 			for resp, err := range m.GenerateContent(runCtx, req, true) {
 				if err != nil {
-					runErr = err
+					retryErr = err
 					break
 				}
 				if resp != nil {
 					show(resp.Content, resp.Partial)
 				}
 			}
+			if retryErr != nil || answered {
+				runErr = retryErr
+			}
 		}
 	}
 	res = run.result()
-	if runErr == nil && !wrote {
+	if runErr == nil && !answered {
 		runErr = errors.New("empty answer")
 	}
 	if runErr != nil {
