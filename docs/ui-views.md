@@ -27,6 +27,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
 | `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Public page (signed in or out) |
+| `/changelog` | same as path | `pages/ChangelogPage.tsx` | Public page (signed in or out); `?page=N` (ten releases a page); `#vYY-M-N` scrolls to a release, on its page when no `page` is given |
 | `/setup-password#token=…` | — (`AppRoot` renders it before the route table, signed in or not) | `pages/SetupPassword.tsx` | Full page |
 | Anything else, or an id segment that is no id | `not-found` | See redirects | — |
 
@@ -42,8 +43,8 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | The first answer in a new chat | `/c/<id>`, keeping the query string |
 
 Signed out, the URL stays as requested and the login screen shows, and a join link is replaced with `/`.
-The legal pages are public: `AppRoot` renders them before it picks the login or the signed-in app
-(paths in `routing/legal.ts`), so they look the same either way, nothing redirects away from them
+The legal pages and the changelog are public: `AppRoot` renders them before it picks the login or the signed-in app
+(paths in `routing/legal.ts`, `PUBLIC_PATHS`), so they look the same either way, nothing redirects away from them
 and the usage-policy notice never covers them. The app logo above the title links to `/`.
 
 ## Signed out
@@ -352,6 +353,8 @@ A section the user may not see falls back to `configs`.
 |---|---|---|
 | RAG settings (`kbSettings/KbSettingsPanel`), deprecated | Admin console → `kb-overview` → row menu „RAG-Settings", for the admin's own, shared and public topics | Tabs `settings`, `evals`, `workflow`. Loading and error states; a 403 shows „Keine Berechtigung". Choosing a workflow preset opens a change preview first; selecting a workflow node opens its inspector. The breadcrumb goes back to the admin console's KB overview. |
 | Legal (`LegalPage`) | User menu → Hilfe; the login footer; the policy notice (terms and privacy, new tab) | Terms, privacy, accessibility |
+| Changelog „Neuigkeiten" (`ChangelogPage`) | User menu → Hilfe; the release notes dialog („Alle Neuigkeiten ansehen"); a release notification without notes (new tab) | What each release brought, newest first, grouped by month, ten a page (`Pagination`); month chips (`PageToolbar`) filter. One notes file per release in `web/src/changelog/notes/` (written in the release prep, `scripts/draft-release-notes.sh`); a release with notes shows its headline as the notification body. |
+| Release notes dialog (`ReleaseNotesDialog`) | A release notification with notes | That release's headline, date, version and text over the current view; „Alle Neuigkeiten ansehen" opens `/changelog#vYY-M-N` in a new tab; `DialogPager` pages to the previous / next release. Store `changelog/releaseNotesRequest.ts`, host `ReleaseNotesHost` in `AuthenticatedApp`, the dialog and the texts load on the first request. |
 
 ## Gates and overlays
 
