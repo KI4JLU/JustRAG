@@ -148,7 +148,7 @@ function SystemRolesTable({ counts, t }: { counts: Record<SystemRole, number> | 
     const rightHint = (right: SystemRight) =>
         `${t(SYSTEM_RIGHT_HINT_KEY[right])}\n${t('arRoutes')}: ${SYSTEM_RIGHT_ROUTES[right].join(', ')}`;
     return (
-        <Table aria-label={t('arSystemRolesTitle')}>
+        <Table variant="grid" aria-label={t('arSystemRolesTitle')}>
             <TableHeader>
                 <TableRow className="hover:bg-transparent">
                     <TableHead wrap="words" className="align-bottom">{t('rrColRight')}</TableHead>
@@ -220,7 +220,7 @@ function KbRolesTable({ t }: { t: T }) {
     const label = (role: KbRole) => t(KB_ROLE_LABEL_KEY[role]);
     const rightLabel = (right: KbRight) => t(KB_RIGHT_LABEL_KEY[right]);
     return (
-        <Table aria-label={t('arKbRolesTitle')}>
+        <Table variant="grid" aria-label={t('arKbRolesTitle')}>
             <TableHeader>
                 <TableRow className="hover:bg-transparent">
                     <TableHead wrap="words" className="align-bottom">{t('rrColRight')}</TableHead>
@@ -282,7 +282,7 @@ function GlossaryRolesTable({ t }: { t: T }) {
     const label = (role: GlossaryRole) => t(GLOSSARY_ROLE_LABEL_KEY[role]);
     const rightLabel = (right: GlossaryRight) => t(GLOSSARY_RIGHT_LABEL_KEY[right]);
     return (
-        <Table aria-label={t('arGlossaryRolesTitle')}>
+        <Table variant="grid" aria-label={t('arGlossaryRolesTitle')}>
             <TableHeader>
                 <TableRow className="hover:bg-transparent">
                     <TableHead wrap="words" className="align-bottom">{t('rrColRight')}</TableHead>

@@ -36,7 +36,7 @@ import { useWebSources } from '../hooks/useWebSources';
 import { useViewState } from '../hooks/useViewState';
 import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAppNavigate, useAppRoute } from '../routing/navigation';
-import { LEGAL_PATHS } from '../routing/legal';
+import { PUBLIC_PATHS } from '../routing/legal';
 import { useKbSettings } from '../hooks/useKbSettings';
 import { useKbLifecycle } from '../hooks/useKbLifecycle';
 import { openTopicSettings, useTopicSettings } from '../hooks/useTopicSettings';
@@ -72,6 +72,7 @@ import { viewportHeight } from '../utils/viewport';
 import { chatWebSearchRequestField } from '../utils/chatWebSearch';
 import { kbSourceRights } from '../utils/kbAccess';
 import { RatingRequestHost } from '../components/publication/TopicRatingDialog';
+import { ReleaseNotesHost } from '../components/changelog/ReleaseNotesHost';
 
 // Lazy Loaded Components
 
@@ -467,7 +468,7 @@ function AuthenticatedAppInner() {
     onViewProfile: () => openSettingsDialog('profile'),
     // A new tab: the legal pages are public, outside this tree, so the same tab
     // would unmount the app with its unsent drafts and running answers.
-    onViewLegal: (page) => { window.open(router.buildLocation({ to: LEGAL_PATHS[page] }).href, '_blank', 'noopener'); },
+    onViewLegal: (page) => { window.open(router.buildLocation({ to: PUBLIC_PATHS[page] }).href, '_blank', 'noopener'); },
     onOpenTopic: searchNav.openTopic,
     onOpenSource: (source) => { void searchNav.openSource(source); },
     onOpenChat: (target) => { void searchNav.openChat(target); },
@@ -745,6 +746,8 @@ function AuthenticatedAppInner() {
           </AppFrame>
           {/* The rating dialog a `rating_requested` notification opens, over any view. */}
           <RatingRequestHost />
+          {/* A release notification's notes, over any view. */}
+          <ReleaseNotesHost />
           {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}
           <ChatSwitchShortcut
             composer={chat.textareaRef}

@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { Save } from 'lucide-react';
 import { Button, PanelSection } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
-import { CheckboxFieldRow, FieldRow } from '../form/SettingsFieldRow';
+import { CheckboxFieldRow, FieldRow, TextareaFieldRow } from '../form/SettingsFieldRow';
 import { DEFAULT_NAMES, NAME_MAX } from '../../utils/systemNames';
 import { appNameFrom } from '../../utils/appName';
 import { FooterActions } from './FooterActions';
@@ -65,16 +65,27 @@ export default function AdminSiteTab({ siteConfigs, setSiteConfigs, onSubmit, fo
             </PanelSection>
 
             <PanelSection title={t('policyAcceptanceSection')}>
-                <FieldRow
-                    width="wide"
-                    label={t('policyAcceptanceVersion')}
-                    help={t('policyAcceptanceVersionHelp')}
-                    type="text"
-                    value={siteConfigs.policy_acceptance_version || ''}
-                    onChange={e => set('policy_acceptance_version', e.target.value)}
-                    placeholder="2026-07-13"
-                    maxLength={64}
-                />
+                <div className="flex flex-col gap-5">
+                    <FieldRow
+                        width="wide"
+                        label={t('policyAcceptanceVersion')}
+                        help={t('policyAcceptanceVersionHelp')}
+                        type="text"
+                        value={siteConfigs.policy_acceptance_version || ''}
+                        onChange={e => set('policy_acceptance_version', e.target.value)}
+                        placeholder="2026-07-13"
+                        maxLength={64}
+                    />
+                    <TextareaFieldRow
+                        width="wide"
+                        label={t('policyAcceptanceChangeNote')}
+                        help={t('policyAcceptanceChangeNoteHelp')}
+                        rows={3}
+                        value={siteConfigs.policy_acceptance_change_note || ''}
+                        onChange={e => set('policy_acceptance_change_note', e.target.value)}
+                        maxLength={1000}
+                    />
+                </div>
             </PanelSection>
 
             <PanelSection title={t('confluenceSettings')}>
