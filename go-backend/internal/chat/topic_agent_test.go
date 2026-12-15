@@ -31,13 +31,13 @@ func topicAgentRegistry(t *testing.T, skip ...string) *mcp.Registry {
 		if slices.Contains(skip, name) {
 			continue
 		}
-		text := name + " result"
+		res := mcp.ToolResult{Text: name + " result"}
 		if name == "code_exec" {
-			text = topicAgentStdout
+			res = mcp.ToolResult{Text: "The code ran.\n" + topicAgentStdout, Meta: map[string]any{mcp.MetaStdout: topicAgentStdout}}
 		}
 		reg.RegisterBuiltin(mcp.Tool{Name: name, Description: name, InputSchema: schema, Origin: "builtin",
 			Handler: mcp.ToolHandlerFunc(func(context.Context, json.RawMessage) (mcp.ToolResult, error) {
-				return mcp.ToolResult{Text: text}, nil
+				return res, nil
 			})})
 	}
 	return reg
@@ -96,6 +96,17 @@ func (r *topicRecorder) onStep(stage, decision, reason string, details map[strin
 	r.steps = append(r.steps, topicStep{stage, decision, reason, details})
 }
 
+// calls counts the tool calls shown, without their results.
+func (r *topicRecorder) calls() int {
+	n := 0
+	for _, s := range r.steps {
+		if s.decision == "agent_tool_call" {
+			n++
+		}
+	}
+	return n
+}
+
 func toolNames(req ai.ChatRequest) []string {
 	var out []string
 	for _, t := range req.Tools {
@@ -134,17 +145,18 @@ func TestTopicAgentRecordsCodeOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runTopicAgent: %v", err)
 	}
-	if len(rec.steps) != 1 {
-		t.Fatalf("steps = %+v, want one", rec.steps)
+	if len(rec.steps) != 2 {
+		t.Fatalf("steps = %+v, want the call and its result", rec.steps)
 	}
-	st := rec.steps[0]
-	if st.stage != "topic_agent_tool" || st.reason != "code_exec" {
-		t.Fatalf("step = %+v", st)
+	call, done := rec.steps[0], rec.steps[1]
+	if call.stage != "decision" || call.decision != "agent_tool_call" || call.reason != "code_exec" ||
+		done.stage != "decision" || done.decision != "agent_tool_call_result" || done.reason != "code_exec" {
+		t.Fatalf("steps = %+v", rec.steps)
 	}
-	if got, _ := st.details["output"].(string); got != topicAgentStdout {
+	if got, _ := done.details["output"].(string); got != topicAgentStdout {
 		t.Fatalf("step output = %q, want %q", got, topicAgentStdout)
 	}
-	if got, _ := st.details["args"].(string); got != "print(1)" {
+	if got, _ := call.details["args"].(string); got != "print(1)" {
 		t.Fatalf("step args = %q, want the code", got)
 	}
 	if !slices.Equal(res.CodeOutputs, []string{topicAgentStdout}) {
@@ -293,8 +305,8 @@ func TestTopicAgentStepLimitStopsStubbornModel(t *testing.T) {
 	if n := len(fc.requests()); n != topicAgentMaxSteps+2 || res.Steps != n {
 		t.Fatalf("model calls = %d, steps = %d, want %d", n, res.Steps, topicAgentMaxSteps+2)
 	}
-	if res.ToolCalls != topicAgentMaxSteps || len(rec.steps) != topicAgentMaxSteps {
-		t.Fatalf("tool calls = %d (shown %d), want %d", res.ToolCalls, len(rec.steps), topicAgentMaxSteps)
+	if res.ToolCalls != topicAgentMaxSteps || rec.calls() != topicAgentMaxSteps {
+		t.Fatalf("tool calls = %d (shown %d), want %d", res.ToolCalls, rec.calls(), topicAgentMaxSteps)
 	}
 }
 
@@ -459,8 +471,8 @@ func TestTopicAgentToolCallPastLimitIsRetried(t *testing.T) {
 				t.Fatalf("content = %q", rec.content)
 			}
 			reqs := fc.requests()
-			if len(reqs) != topicAgentMaxSteps+2 || res.Steps != len(reqs) || res.ToolCalls != topicAgentMaxSteps || len(rec.steps) != topicAgentMaxSteps {
-				t.Fatalf("model calls = %d, shown steps = %d, result = %+v", len(reqs), len(rec.steps), res)
+			if len(reqs) != topicAgentMaxSteps+2 || res.Steps != len(reqs) || res.ToolCalls != topicAgentMaxSteps || rec.calls() != topicAgentMaxSteps {
+				t.Fatalf("model calls = %d, shown steps = %d, result = %+v", len(reqs), rec.calls(), res)
 			}
 			last := reqs[len(reqs)-1]
 			if len(last.Tools) != 0 || strings.Count(last.Messages[0].Content, prompts.TopicAgentFinalBlock) != 1 {
@@ -508,12 +520,12 @@ func TestTopicAgentStepOutputStoredAndRedacted(t *testing.T) {
 	var got []map[string]any
 	emit := answerToolSteps(func(m map[string]any) { got = append(got, m) })
 	long := strings.Repeat("x", topicAgentOutputCap+100)
-	emit("topic_agent_tool", "agent_tool_call", "code_exec", map[string]any{"args": "print(1)", "output": long})
+	emit("decision", "agent_tool_call_result", "code_exec", map[string]any{"args": "print(1)", "output": long})
 	if len(got) != 1 {
 		t.Fatalf("events = %d", len(got))
 	}
 	evt := got[0]["agentTrajectory"].(TrajectoryEvent)
-	if evt.Stage != "topic_agent_tool" || evt.Args != "print(1)" || evt.Output != capTopicAgentOutput(long) {
+	if evt.Stage != "decision" || evt.Args != "print(1)" || evt.Output != capTopicAgentOutput(long) {
 		t.Fatalf("event = %+v", evt)
 	}
 	if r := redactTrajectory(evt, nil); r.Output != "" || r.Args != "" {
@@ -559,8 +571,8 @@ func TestTopicAgentEmptyAnswerRetriesOnce(t *testing.T) {
 			if want := tc.toolCalls + 2; len(reqs) != want || res.Steps != want {
 				t.Fatalf("model calls = %d, steps = %d, want %d", len(reqs), res.Steps, want)
 			}
-			if res.ToolCalls != tc.toolCalls || len(rec.steps) != tc.toolCalls || starts != 1 {
-				t.Fatalf("tool calls = %d, steps shown = %d, starts = %d", res.ToolCalls, len(rec.steps), starts)
+			if res.ToolCalls != tc.toolCalls || rec.calls() != tc.toolCalls || starts != 1 {
+				t.Fatalf("tool calls = %d, steps shown = %d, starts = %d", res.ToolCalls, rec.calls(), starts)
 			}
 			retry := reqs[len(reqs)-1]
 			if len(retry.Tools) != 0 || strings.Count(retry.Messages[0].Content, prompts.TopicAgentFinalBlock) != 1 {

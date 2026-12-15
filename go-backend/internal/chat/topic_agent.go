@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -91,8 +92,14 @@ const (
 	// topicAgentOutputCap caps a tool step's Output (and code_exec's Args)
 	// in the trajectory, in bytes.
 	topicAgentOutputCap = 16 << 10
-	topicAgentApp       = "topic_agent"
-	topicAgentName      = "topic_agent"
+	// topicAgentResultCap caps one tool result in the model's context, in
+	// bytes of JSON. topicAgentResultFrame of it is kept for the keys and
+	// the notes, topicAgentChunkFrame is what the keys of a chunk take.
+	topicAgentResultCap   = 16 << 10
+	topicAgentResultFrame = 512
+	topicAgentChunkFrame  = 64
+	topicAgentApp         = "topic_agent"
+	topicAgentName        = "topic_agent"
 	// topicAgentStepsSpentText is the result of a tool call past the step
 	// budget (the tool does not run).
 	topicAgentStepsSpentText = "Step budget spent: answer now with what you have."
@@ -102,7 +109,7 @@ const (
 // code turn.
 var topicAgentTools = []string{"kb_search", "chunk_read", "document_outline", "calculator", "code_exec"}
 
-// errTopicAgentNoAnswer: the agent failed before its first content token.
+// errTopicAgentNoAnswer: the agent failed without having written any text.
 var errTopicAgentNoAnswer = errors.New("chat: topic agent produced no answer")
 
 // errTopicAgentNotStarted: the agent could not be built (model, tools,
@@ -114,9 +121,9 @@ var errTopicAgentNotStarted = errors.New("chat: topic agent not started")
 var errTopicAgentStepLimit = errors.New("chat: topic agent step limit reached")
 
 // runTopicAgent answers one turn with the topic agent on ADK. Answer text
-// streams through content; each tool call becomes one trajectory step
-// (stage "topic_agent_tool"). It returns errTopicAgentNoAnswer when it
-// fails before the first content token, and also errTopicAgentNotStarted
+// streams through content; each tool call becomes two trajectory events, the
+// call and its result. It returns errTopicAgentNoAnswer when it fails
+// without having written any text, and also errTopicAgentNotStarted
 // when it fails before the run starts (OnStart not called).
 func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content func(string), step trajectoryEmit) (topicAgentResult, error) {
 	var res topicAgentResult
@@ -156,7 +163,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
 
-	runCtx := adkbridge.WithScope(ctx, p.Scope)
+	runCtx := adkbridge.WithResultHook(adkbridge.WithScope(ctx, p.Scope), run.keepStdout)
 	if p.CodeTurn != nil {
 		runCtx = codeexec.WithTurn(runCtx, p.CodeTurn)
 	}
@@ -345,6 +352,10 @@ type topicAgentRun struct {
 	sourceBase int
 	onSources  func([]ChatSource)
 
+	// emitMu orders what the callbacks emit (ADK may run the tools of one
+	// response concurrently). It is taken before mu, never while mu is held.
+	emitMu sync.Mutex
+
 	mu          sync.Mutex
 	modelCalls  int
 	lastReq     *model.LLMRequest // the last model call, for finalRetry
@@ -352,7 +363,8 @@ type topicAgentRun struct {
 	toolCounts  map[string]int
 	codeOutputs []string
 	sources     []ChatSource
-	sourceNum   map[string]int // chunk key → source number
+	sourceNum   map[string]int      // chunk key → source number
+	stdout      map[string][]string // function call id → see keepStdout
 }
 
 func (r *topicAgentRun) result() topicAgentResult {
@@ -373,9 +385,21 @@ func (r *topicAgentRun) result() topicAgentResult {
 
 // numberChunks gives every chunk a source number (the same chunk keeps its
 // number across calls) and returns the chunks as the model sees them, with
-// that number, and every source numbered so far when this call added one
-// (nil otherwise).
-func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) (shown []map[string]any, all []ChatSource) {
+// that number. When the call added a source, onSources gets all of them;
+// emitMu spans both steps, so a shorter list never follows a longer one.
+func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any {
+	r.emitMu.Lock()
+	defer r.emitMu.Unlock()
+	shown, all := r.addSources(chunks)
+	if all != nil && r.onSources != nil {
+		r.onSources(all)
+	}
+	return shown
+}
+
+// addSources is numberChunks without the emission; all is nil when no source
+// was added.
+func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string]any, all []ChatSource) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	before := len(r.sources)
@@ -471,22 +495,44 @@ func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*mo
 	return nil, nil
 }
 
-// beforeTool counts a call, or refuses it once the budget is spent.
-func (r *topicAgentRun) beforeTool(_ agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
+// beforeTool counts and shows a call, or refuses it once the budget is spent.
+func (r *topicAgentRun) beforeTool(_ agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
 	if r.spent() {
 		return map[string]any{"error": topicAgentStepsSpentText}, nil
 	}
 	r.mu.Lock()
 	r.toolCalls++
 	r.mu.Unlock()
+	name := t.Name()
+	details := map[string]any{"tool": name}
+	if code, ok := args["code"].(string); ok && name == "code_exec" {
+		details["args"] = capTopicAgentOutput(code)
+	} else {
+		// The bridge overwrites these ids; the model's are not used.
+		shown := maps.Clone(args)
+		delete(shown, "kb_id")
+		delete(shown, "chat_id")
+		if len(shown) > 0 {
+			raw, _ := json.Marshal(shown)
+			details["args"] = previewArgs(string(raw))
+			details["query"] = toolQueryArg(string(raw))
+		}
+	}
+	r.emitStep("agent_tool_call", name, details)
 	return nil, nil
 }
 
 // topicAgentCiteNote tells the model how to cite the numbered chunks.
 const topicAgentCiteNote = "Cite a chunk by its source number in square brackets, e.g. [3]."
 
-// afterTool records the call as a trajectory step and keeps code_exec's
-// stdout. Stdout and arguments are logged at debug level only.
+// topicAgentCutNote tells the model that a result was longer.
+const topicAgentCutNote = "Output cut to fit. Ask for less: a narrower query or fewer results."
+
+// afterTool records the result of a call and returns the result the model
+// reads (modelResult). Of code_exec, only what the program printed is evidence
+// for the number check and stored with the step; the report around it also
+// holds limits, file names and stderr. Output and arguments are logged at debug
+// level only.
 func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
 	if e, _ := result["error"].(string); e == topicAgentStepsSpentText {
 		return nil, nil
@@ -494,9 +540,8 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 	name := t.Name()
 	_, hasErr := result["error"]
 	failed := err != nil || hasErr
-	text, _ := result["result"].(string)
-	code, _ := args["code"].(string)
-	logctx.From(ctx).Debug("topic_agent.tool", "tool", name, "failed", failed, "args", args, "output", text)
+	stdout := r.takeStdout(ctx.FunctionCallID())
+	logctx.From(ctx).Debug("topic_agent.tool", "tool", name, "failed", failed, "args", args, "output", result["result"])
 	observability.RecordTopicAgentToolCall(name)
 	r.mu.Lock()
 	if r.toolCounts == nil {
@@ -504,48 +549,127 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 	}
 	r.toolCounts[name]++
 	if name == "code_exec" && !failed {
-		r.codeOutputs = append(r.codeOutputs, text)
+		r.codeOutputs = append(r.codeOutputs, stdout)
 	}
 	r.mu.Unlock()
-	// Retrieved chunks become numbered sources of the answer, so a citation
-	// of one resolves like a citation of the inlined rules.
-	var replaced map[string]any
-	if chunks, ok := result["chunks"].([]mcp.ResultChunk); ok && len(chunks) > 0 && !failed {
-		replaced = make(map[string]any, len(result)+1)
-		for k, v := range result {
-			replaced[k] = v
-		}
-		shown, all := r.numberChunks(chunks)
-		replaced["chunks"] = shown
-		replaced["cite"] = topicAgentCiteNote
-		if all != nil && r.onSources != nil {
-			r.onSources(all)
-		}
-	}
-	if r.step == nil {
-		return replaced, nil
-	}
+
 	details := map[string]any{"tool": name, "failed": failed}
-	if name == "code_exec" {
-		details["args"] = capTopicAgentOutput(code)
-		if !failed {
-			details["output"] = capTopicAgentOutput(text)
-		}
-	} else {
-		q, _ := args["query"].(string)
-		details["query"] = truncatePreview(strings.TrimSpace(q), 200)
-		// Without the ids the bridge injected: they are not the model's.
-		shown := make(map[string]any, len(args))
-		for k, v := range args {
-			if k != "kb_id" && k != "chat_id" {
-				shown[k] = v
-			}
-		}
-		raw, _ := json.Marshal(shown)
-		details["args"] = previewArgs(string(raw))
+	var shown map[string]any
+	if err == nil && result != nil {
+		var found int
+		shown, found = r.modelResult(result)
+		details["findings"] = found
 	}
-	r.step("topic_agent_tool", "agent_tool_call", name, details)
-	return replaced, nil
+	if name == "code_exec" && !failed {
+		details["output"] = capTopicAgentOutput(stdout)
+	}
+	r.emitStep("agent_tool_call_result", name, details)
+	return shown, nil
+}
+
+// emitStep sends one event of a tool call. The web app folds the result into
+// the row of the call; both are "decision" events, as the answer tools send.
+func (r *topicAgentRun) emitStep(decision, name string, details map[string]any) {
+	if r.step == nil {
+		return
+	}
+	r.emitMu.Lock()
+	defer r.emitMu.Unlock()
+	r.step("decision", decision, name, details)
+}
+
+// keepStdout is the run's adkbridge.ResultHook: it holds what a code_exec
+// program printed until afterTool of the same call takes it.
+func (r *topicAgentRun) keepStdout(callID string, res mcp.ToolResult) {
+	s, ok := res.Meta[mcp.MetaStdout].(string)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stdout == nil {
+		r.stdout = map[string][]string{}
+	}
+	// A list: a provider may give two calls the same id.
+	r.stdout[callID] = append(r.stdout[callID], s)
+}
+
+func (r *topicAgentRun) takeStdout(callID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept := r.stdout[callID]
+	if len(kept) == 0 {
+		return ""
+	}
+	r.stdout[callID] = kept[1:]
+	return kept[0]
+}
+
+// modelResult is result as the model reads it: at most topicAgentResultCap
+// bytes, and retrieved chunks numbered as sources of the answer, so a citation
+// of one resolves like a citation of the inlined rules. Only chunks the model
+// gets become sources. found is their number.
+func (r *topicAgentRun) modelResult(result map[string]any) (shown map[string]any, found int) {
+	left := topicAgentResultCap - topicAgentResultFrame
+	shown = make(map[string]any, len(result)+2)
+	cut := false
+	put := func(key, text string) {
+		fit := mcp.FitHead(text, left)
+		cut = cut || len(fit) < len(text)
+		left -= mcp.JSONSize(fit)
+		shown[key] = fit
+	}
+	for _, k := range []string{"error", "result"} {
+		if text, ok := result[k].(string); ok {
+			put(k, text)
+		}
+	}
+	if chunks, ok := result["chunks"].([]mcp.ResultChunk); ok && len(chunks) > 0 {
+		kept, used := fitChunks(chunks, left)
+		left -= used
+		cut = cut || len(kept) < len(chunks) || kept[len(kept)-1].Content != chunks[len(kept)-1].Content
+		found = len(kept)
+		shown["chunks"] = r.numberChunks(kept)
+		shown["cite"] = topicAgentCiteNote
+	}
+	for _, k := range slices.Sorted(maps.Keys(result)) {
+		if _, done := shown[k]; done || k == "chunks" {
+			continue
+		}
+		raw, err := json.Marshal(result[k])
+		if err != nil {
+			continue
+		}
+		if len(raw) <= left {
+			left -= len(raw)
+			shown[k] = result[k]
+			continue
+		}
+		put(k, string(raw))
+	}
+	if cut {
+		shown["cut"] = topicAgentCutNote
+	}
+	return shown, found
+}
+
+// fitChunks returns the leading chunks (best first) that fit room and the
+// bytes they take. The first is always kept, with its text cut if need be.
+func fitChunks(chunks []mcp.ResultChunk, room int) (kept []mcp.ResultChunk, used int) {
+	for _, c := range chunks {
+		label := mcp.JSONSize(c.ID) + mcp.JSONSize(c.FileName) + topicAgentChunkFrame
+		size := label + mcp.JSONSize(c.Content)
+		if used+size > room {
+			if len(kept) > 0 {
+				break
+			}
+			c.Content = mcp.FitHead(c.Content, room-label)
+			return []mcp.ResultChunk{c}, label + mcp.JSONSize(c.Content)
+		}
+		kept = append(kept, c)
+		used += size
+	}
+	return kept, used
 }
 
 func hasFunctionCall(c *genai.Content) bool {

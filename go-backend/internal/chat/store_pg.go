@@ -1012,7 +1012,7 @@ func insertMessageChunkLinks(ctx context.Context, tx pgx.Tx, messageID, chatID s
 	return nil
 }
 
-// SettleTurnAnswer fills the placeholder and links its sources inside the
+// SettleTurnAnswer fills the placeholder and links its files and sources inside the
 // runner's fenced settlement transaction.
 func (s *PGStore) SettleTurnAnswer(ctx context.Context, tx pgx.Tx, id string, p AddMessageParams, traceID *string, enhancedQuery *string) error {
 	payload, err := marshalMessagePayload(p)
@@ -1034,6 +1034,9 @@ func (s *PGStore) SettleTurnAnswer(ctx context.Context, tx pgx.Tx, id string, p 
 			p.ParentMessageID, enhancedQuery); err != nil {
 			return fmt.Errorf("write enhanced turn question: %w", err)
 		}
+	}
+	if err := insertMessageAttachments(ctx, tx, id, p.AttachmentIDs); err != nil {
+		return err
 	}
 	return insertMessageChunkLinks(ctx, tx, id, p.ChatID, p.Sources)
 }
@@ -1384,7 +1387,9 @@ func (s *PGStore) StarterContext(ctx context.Context, kbID string, limit int) (S
 
 // LoadChatCodeOutputs returns the stdout the topic agent's code_exec runs
 // stored in the trajectories of this chat's AI messages (capped copies), in
-// message order. It feeds the number check as earlier evidence. Branches
+// message order: steps of code_exec that have an output, whatever their stage
+// (answers from before the steps used stage "decision" have
+// "topic_agent_tool"). It feeds the number check as earlier evidence. Branches
 // and regenerated siblings of a message are messages of the same chat, so
 // their outputs count as evidence too.
 func (s *PGStore) LoadChatCodeOutputs(ctx context.Context, chatID string) ([]string, error) {
@@ -1392,8 +1397,8 @@ func (s *PGStore) LoadChatCodeOutputs(ctx context.Context, chatID string) ([]str
 		SELECT e->>'output'
 		FROM messages m, jsonb_array_elements(CASE WHEN jsonb_typeof(m.trajectory) = 'array' THEN m.trajectory ELSE '[]'::jsonb END) WITH ORDINALITY AS t(e, n)
 		WHERE m.chat_id = $1::uuid AND m.role = 'ai'
-		  AND m.trajectory @> '[{"stage":"topic_agent_tool"}]'
-		  AND e->>'stage' = 'topic_agent_tool' AND COALESCE(e->>'output', '') <> ''
+		  AND m.trajectory @> '[{"reason":"code_exec"}]'
+		  AND e->>'reason' = 'code_exec' AND COALESCE(e->>'output', '') <> ''
 		ORDER BY m.created_at, m.id, t.n`, chatID)
 	if err != nil {
 		return nil, fmt.Errorf("LoadChatCodeOutputs: %w", err)

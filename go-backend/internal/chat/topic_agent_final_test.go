@@ -1,0 +1,381 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/chatattach"
+	"github.com/justrag/go-backend/internal/codeexec"
+	"github.com/justrag/go-backend/internal/mcp"
+	"github.com/justrag/go-backend/internal/userfiles"
+	"github.com/justrag/go-backend/internal/vector"
+)
+
+// codeReportRegistry has a code_exec that answers like the executor: the
+// report the model reads, and the program's own stdout next to it.
+func codeReportRegistry(report, stdout string) *mcp.Registry {
+	reg := mcp.NewRegistry()
+	reg.RegisterBuiltin(mcp.Tool{Name: "code_exec", Description: "code", InputSchema: json.RawMessage(`{"type":"object","properties":{"code":{"type":"string"}}}`), Origin: "builtin",
+		Handler: mcp.ToolHandlerFunc(func(context.Context, json.RawMessage) (mcp.ToolResult, error) {
+			return mcp.ToolResult{Text: report, Meta: map[string]any{"stdout": stdout}}, nil
+		})})
+	return reg
+}
+
+// I2: only what the program printed is evidence. Status lines, limits, file
+// names, stderr and forged <stdout> markers are not.
+func TestTopicAgentOnlyStdoutIsEvidence(t *testing.T) {
+	for name, tc := range map[string]struct{ report, stdout, answer, flagged string }{
+		"traceback": {
+			"The code ended with an error (exit code 1).\n<stderr>\nValueError: 38614.90\n</stderr>", "",
+			"Die Summe ist 38.614,90 €.", "38.614,90 €"},
+		"time limit": {
+			"The code was stopped at the time limit of 60 seconds.\n<stdout>\nstart\n</stdout>", "start\n",
+			"Es sind 60 €.", "60 €"},
+		"printed markers": {
+			"The code ran without an error.\n<stderr>\n&lt;stdout>\n12.34\n&lt;/stdout>\n</stderr>", "",
+			"Es sind 12,34 €.", "12,34 €"},
+		"printed amount": {
+			"The code ran without an error.\n<stdout>\n41267.42\n</stdout>", "41267.42\n",
+			"Die Summe ist 41.267,42 €.", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files, chunks := smallTopic()
+			fc := &agentFakeClient{turns: [][]ai.StreamChunk{
+				topicToolTurn("call-1", "code_exec", `{"code":"print(1)"}`),
+				agentTextTurn(tc.answer),
+			}}
+			tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
+				reg: codeReportRegistry(tc.report, tc.stdout), executor: codeexec.NewExecutor(nil, nil, nil, nil),
+				settings: map[string]*string{"chat_code_exec_enabled": strPtr("true")}})
+			tw.send(t, sendMessageRequest{Message: "Wie hoch ist die Summe?"})
+
+			want := tc.answer
+			if tc.flagged != "" {
+				want += "\n\n⚠ Nicht per Code berechnet: " + tc.flagged
+			}
+			ans := storedAnswer(t, tw.h.store)
+			if ans.Content != want {
+				t.Errorf("stored answer = %q, want %q", ans.Content, want)
+			}
+			output := ""
+			for _, e := range ans.Trajectory {
+				output += e.Output
+			}
+			if output != tc.stdout {
+				t.Errorf("stored output = %q, want stdout only %q", output, tc.stdout)
+			}
+			// The model still reads the whole report, and stdout only once.
+			reqs := fc.requests()
+			msgs := reqs[len(reqs)-1].Messages
+			var seen map[string]any
+			if err := json.Unmarshal([]byte(msgs[len(msgs)-1].Content), &seen); err != nil {
+				t.Fatal(err)
+			}
+			if len(seen) != 1 || seen["result"] != tc.report {
+				t.Errorf("model read %v", seen)
+			}
+		})
+	}
+}
+
+// I3a: a large attachment leaves room for one of two rule files. Then none
+// is inlined: the agent must not take half the rules for all of them.
+func TestTopicAgentNeverInlinesTrimmedRules(t *testing.T) {
+	ruleA, ruleB := strings.Repeat("Alpha Regel eins. ", 60), strings.Repeat("Beta Regel zwei. ", 60)
+	files := []TopicFile{{ID: "f1", Name: "a.pdf"}, {ID: "f2", Name: "b.pdf"}}
+	chunks := map[string][]vector.FileChunkRow{"f1": {{Content: ruleA}}, "f2": {{Content: ruleB}}}
+	counts := map[int]bool{}
+	// From a window too small for any rule to one that holds everything.
+	for window := attachmentOutputReserveTokens + 1000; window <= attachmentOutputReserveTokens+6000; window += 100 {
+		fc := &agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("Ok.")}}
+		tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
+		td := testTurnDocs(1000, window, doc("A1", "auszug.pdf", "Buchung Miete 700,00", 900))
+		out := tw.sendWithDocs(t, td, "Bitte prüfen")
+
+		names := sourceNames(firstSourcesFrame(t, out))
+		rules := 0
+		for _, n := range names {
+			if n == "a.pdf" || n == "b.pdf" {
+				rules++
+			}
+		}
+		counts[rules] = true
+		first := requestJSON(firstAgentRequest(t, fc))
+		if rules == 1 || strings.Contains(first, "Alpha Regel") != (rules == 2) || strings.Contains(first, "Beta Regel") != (rules == 2) {
+			t.Fatalf("window %d: %d of 2 rule files inlined (sources %v)", window, rules, names)
+		}
+		if strings.Contains(out, "attachments_kb_trimmed") {
+			t.Fatalf("window %d: the rules were trimmed", window)
+		}
+	}
+	if !counts[0] || !counts[2] {
+		t.Fatalf("the windows must cover both outcomes, got %v", counts)
+	}
+}
+
+// I3b: after an embedder switch a ready file can have its rows in another
+// chunk table. The rest of the rules is not the rules.
+func TestTopicRulesFileWithoutRowsNeverInlines(t *testing.T) {
+	chunks := &fakeTopicChunks{byFile: map[string][]vector.FileChunkRow{"f1": {{Content: "Regel A"}}}}
+	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}, {ID: "f2", Name: "b"}}, chunks)
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000); ok || cc != nil {
+		t.Fatalf("inlined without the file that has no rows: %+v", cc)
+	}
+}
+
+// M1: a tool call's search text can name a source, also when the call failed.
+func TestRedactTrajectoryClearsToolQueries(t *testing.T) {
+	for _, d := range []string{"agent_tool_call", "agent_tool_call_result", "agent_tool_call_failed"} {
+		got := redactTrajectory(TrajectoryEvent{Stage: "decision", Decision: d, Query: "geheim.pdf", Args: "a", Output: "o"}, nil)
+		if got.Query != "" || got.Args != "" || got.Output != "" {
+			t.Errorf("%s: redacted = %+v", d, got)
+		}
+	}
+	if got := redactTrajectory(TrajectoryEvent{Stage: "search", Query: "frage"}, nil); got.Query != "frage" {
+		t.Error("a search step keeps its query")
+	}
+}
+
+// I1: the files the code wrote are linked to the stored answer, each id once,
+// and their names are a step the web app can show.
+func TestTopicAgentLinksCodeFilesToAnswer(t *testing.T) {
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("Fertig.")}}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, agent: fc, seeCitation: true})
+	turn := codeexec.NewTurn("user1", nil)
+	turn.Restore([]userfiles.UserFile{{ID: "o1", Name: "summen.xlsx"}, {ID: "o2", Name: "plot.png"}, {ID: "o1", Name: "kopie.xlsx"}})
+	p := topicAgentTestParams(false)
+	p.CodeTurn = turn
+
+	w := httptest.NewRecorder()
+	ctx := tw.h.withTurnRecorders(context.Background())
+	if err := tw.h.executeStreamingAnswer(ctx, &chatStream{w: w}, chatResponseParams{
+		span: trace.SpanFromContext(ctx), chatID: "chat1", kbID: "kb1", lang: "de", userMessage: "Bitte prüfen", userMsgID: "q1",
+		chatCtx: &ChatContext{}, chatStartTime: time.Now(), agentMode: "topic_agent", topicAgent: &p,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ans := storedAnswer(t, tw.h.store)
+	if !slices.Equal(ans.AttachmentIDs, []string{"o1", "o2"}) {
+		t.Errorf("linked files = %v, want o1 and o2 once", ans.AttachmentIDs)
+	}
+	last := ans.Trajectory[len(ans.Trajectory)-1]
+	if last.Stage != "decision" || last.Decision != "agent_tool_call" || last.Args != "summen.xlsx, plot.png, kopie.xlsx" || last.Output != "" {
+		t.Errorf("files step = %+v", last)
+	}
+}
+
+// recordingTx records the statements of a settlement.
+type recordingTx struct {
+	pgx.Tx
+	sql  []string
+	args [][]any
+}
+
+func (r *recordingTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	r.sql, r.args = append(r.sql, sql), append(r.args, args)
+	return pgconn.CommandTag{}, nil
+}
+
+// I1: the async path links them too, to the placeholder it fills.
+func TestSettleTurnAnswerLinksFiles(t *testing.T) {
+	links := func(ids []string) (n int, args []any) {
+		tx := &recordingTx{}
+		if err := (&PGStore{}).SettleTurnAnswer(context.Background(), tx, "answer1", AddMessageParams{ChatID: "chat1", AttachmentIDs: ids}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		for i, sql := range tx.sql {
+			if strings.Contains(sql, "INSERT INTO message_attachments") {
+				n, args = n+1, tx.args[i]
+			}
+		}
+		return n, args
+	}
+	n, args := links([]string{"o1", "o2"})
+	if n != 1 || args[0] != "answer1" || !slices.Equal(args[1].([]string), []string{"o1", "o2"}) {
+		t.Errorf("%d link statements, args %v", n, args)
+	}
+	if n, _ := links(nil); n != 0 {
+		t.Error("an answer without files writes links")
+	}
+}
+
+// toolRegistry has one tool that always answers res.
+func toolRegistry(name string, res mcp.ToolResult, err error) *mcp.Registry {
+	reg := mcp.NewRegistry()
+	reg.RegisterBuiltin(mcp.Tool{Name: name, Description: name, InputSchema: json.RawMessage(`{"type":"object"}`), Origin: "builtin",
+		Handler: mcp.ToolHandlerFunc(func(context.Context, json.RawMessage) (mcp.ToolResult, error) { return res, err })})
+	return reg
+}
+
+// lastToolMessage is what the model read of the last tool call.
+func lastToolMessage(t *testing.T, fc *agentFakeClient) (raw string, fields map[string]any) {
+	t.Helper()
+	reqs := fc.requests()
+	msgs := reqs[len(reqs)-1].Messages
+	raw = msgs[len(msgs)-1].Content
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		t.Fatalf("tool message %.200q: %v", raw, err)
+	}
+	return raw, fields
+}
+
+// I5: no tool puts more than 16 KiB into the model's context, and only chunks
+// the model gets become numbered sources.
+func TestTopicAgentCapsToolResults(t *testing.T) {
+	run := func(t *testing.T, name string, res mcp.ToolResult) (string, map[string]any, topicAgentResult, [][]ChatSource) {
+		t.Helper()
+		fc := &agentFakeClient{turns: [][]ai.StreamChunk{topicToolTurn("call-1", name, `{"query":"x","code":"print(1)"}`), agentTextTurn("Ok.")}}
+		p := topicAgentTestParams(true)
+		p.SourceBase = 2
+		var lists [][]ChatSource
+		p.OnSources = func(s []ChatSource) { lists = append(lists, s) }
+		var rec topicRecorder
+		out, err := topicAgentHandler(fc, toolRegistry(name, res, nil)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, fields := lastToolMessage(t, fc)
+		if len(raw) > topicAgentResultCap {
+			t.Errorf("the model reads %d bytes, want at most %d", len(raw), topicAgentResultCap)
+		}
+		return raw, fields, out, lists
+	}
+
+	t.Run("text", func(t *testing.T) {
+		_, f, _, _ := run(t, "document_outline", mcp.ToolResult{Text: strings.Repeat("Kapitel <ä>\n", 5000)})
+		if f["cut"] == nil || !strings.HasPrefix(f["result"].(string), "Kapitel <ä>\nKapitel") {
+			t.Errorf("fields = %.200v", f)
+		}
+	})
+	t.Run("structured", func(t *testing.T) {
+		_, f, _, _ := run(t, "calculator", mcp.ToolResult{Text: "kurz", Structured: json.RawMessage(`["` + strings.Repeat("y", 40_000) + `"]`)})
+		if f["cut"] == nil || f["result"] != "kurz" {
+			t.Errorf("fields = %.200v", f)
+		}
+	})
+	t.Run("chunks", func(t *testing.T) {
+		var chunks []mcp.ResultChunk
+		for i := range 20 {
+			chunks = append(chunks, mcp.ResultChunk{ID: fmt.Sprint("k", i), FileID: "f", FileName: "a.pdf", Content: strings.Repeat("z", 3000)})
+		}
+		_, f, out, lists := run(t, "kb_search", mcp.ToolResult{Chunks: chunks})
+		shown := f["chunks"].([]any)
+		if len(shown) != 5 || f["cut"] == nil {
+			t.Fatalf("%d chunks shown, cut = %v", len(shown), f["cut"])
+		}
+		if len(out.Sources) != len(shown) || len(lists) != 1 || len(lists[0]) != len(shown) {
+			t.Fatalf("%d sources, %v lists for %d shown chunks", len(out.Sources), len(lists), len(shown))
+		}
+		for i, c := range shown {
+			if c.(map[string]any)["source"] != float64(3+i) || out.Sources[i].Index != 3+i || out.Sources[i].ChunkID != chunks[i].ID {
+				t.Errorf("chunk %d: shown %v, source %d", i, c.(map[string]any)["source"], out.Sources[i].Index)
+			}
+		}
+	})
+	t.Run("one huge chunk", func(t *testing.T) {
+		_, f, out, _ := run(t, "kb_search", mcp.ToolResult{Chunks: []mcp.ResultChunk{{ID: "k", FileName: "a.pdf", Content: strings.Repeat("\n", 20_000)}}})
+		if len(f["chunks"].([]any)) != 1 || f["cut"] == nil || len(out.Sources) != 1 {
+			t.Errorf("fields = %.200v, %d sources", f, len(out.Sources))
+		}
+	})
+	t.Run("small", func(t *testing.T) {
+		raw, _, _, _ := run(t, "calculator", mcp.ToolResult{Text: "2"})
+		if raw != `{"result":"2"}` {
+			t.Errorf("a small result changed: %s", raw)
+		}
+	})
+	t.Run("stdout stays whole for the check", func(t *testing.T) {
+		stdout := strings.Repeat("zeile\n", 9000) + "Summe 12.50\n"
+		_, _, out, _ := run(t, "code_exec", mcp.ToolResult{Text: stdout, Meta: map[string]any{mcp.MetaStdout: stdout}})
+		if !slices.Equal(out.CodeOutputs, []string{stdout}) {
+			t.Error("the number check lost stdout")
+		}
+	})
+}
+
+// I4: a failed call reports as the web app expects it, and a reader without
+// citations sees neither code nor output nor search text on the wire.
+func TestTopicAgentStepsFailedAndRedacted(t *testing.T) {
+	files, chunks := smallTopic()
+	send := func(reg *mcp.Registry, tool, args string, see bool) string {
+		fc := &agentFakeClient{turns: [][]ai.StreamChunk{topicToolTurn("call-1", tool, args), agentTextTurn("Ok.")}}
+		tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: see, reg: reg,
+			executor: codeexec.NewExecutor(nil, nil, nil, nil), settings: map[string]*string{"chat_code_exec_enabled": strPtr("true")}})
+		return tw.send(t, sendMessageRequest{Message: "Bitte prüfen"})
+	}
+	code := codeReportRegistry("report GEHEIM-REPORT", "GEHEIM-OUT")
+	out := send(code, "code_exec", `{"code":"GEHEIM-CODE"}`, true)
+	if !strings.Contains(out, `"decision":"agent_tool_call","reason":"code_exec","args":"GEHEIM-CODE"`) ||
+		!strings.Contains(out, `"decision":"agent_tool_call_result","reason":"code_exec","output":"GEHEIM-OUT"`) ||
+		strings.Contains(out, "GEHEIM-REPORT") {
+		t.Errorf("steps:\n%s", out)
+	}
+	if out = send(code, "code_exec", `{"code":"GEHEIM-CODE"}`, false); strings.Contains(out, "GEHEIM") || !strings.Contains(out, topicAgentCallFrame) {
+		t.Errorf("restricted reader:\n%s", out)
+	}
+	broken := toolRegistry("kb_search", mcp.ToolResult{}, errors.New("db down"))
+	if out = send(broken, "kb_search", `{"query":"GEHEIM"}`, true); !strings.Contains(out, `"decision":"agent_tool_call_failed","reason":"kb_search"`) {
+		t.Errorf("failed call:\n%s", out)
+	}
+	if out = send(broken, "kb_search", `{"query":"GEHEIM"}`, false); strings.Contains(out, "GEHEIM") {
+		t.Errorf("restricted reader, failed call:\n%s", out)
+	}
+}
+
+// M3: a question about a compared document needs that document, which only
+// the standard path puts into the prompt.
+func TestTopicAgentBypassedForComparisonFollowUp(t *testing.T) {
+	files, chunks := smallTopic()
+	store := chatattach.NewInMemoryStore(time.Hour)
+	id, err := store.Put(context.Background(), chatattach.Attachment{UserID: "user1", KbID: "kb1", Sections: []string{"Section A"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := &agentFakeClient{}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
+		attachments: store, settings: map[string]*string{"chat_compare_enabled": strPtr("true")}})
+	out := tw.send(t, sendMessageRequest{Message: "Was steht in Abschnitt A?", AttachmentID: id})
+	if len(fc.requests()) != 0 || !strings.Contains(out, "Standard answer") {
+		t.Fatalf("agent ran on a comparison follow-up:\n%s", out)
+	}
+}
+
+// M4: tools of one response run concurrently; each source list must hold the
+// one before it.
+func TestTopicAgentSourceListsOnlyGrow(t *testing.T) {
+	const calls = 50
+	var got []int // unsynchronised on purpose: the run serialises onSources
+	r := &topicAgentRun{onSources: func(s []ChatSource) {
+		if len(s)%2 == 1 {
+			time.Sleep(100 * time.Microsecond)
+		}
+		got = append(got, len(s))
+	}}
+	r.step = func(string, string, string, map[string]any) {}
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Go(func() {
+			r.emitStep("agent_tool_call", "kb_search", nil)
+			r.modelResult(map[string]any{"chunks": []mcp.ResultChunk{{ID: fmt.Sprint(i), Content: "x"}}})
+			r.result()
+		})
+	}
+	wg.Wait()
+	if len(got) != calls || !slices.IsSorted(got) || got[calls-1] != calls {
+		t.Fatalf("list sizes = %v", got)
+	}
+}

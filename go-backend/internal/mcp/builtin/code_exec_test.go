@@ -44,9 +44,9 @@ func TestCodeExec(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var ran []string
-			run := func(_ context.Context, code string) (string, error) {
+			run := func(_ context.Context, code string) (mcp.ToolResult, error) {
 				ran = append(ran, code)
-				return "the result", nil
+				return mcp.ToolResult{Text: "the result"}, nil
 			}
 			if tc.unconfigured {
 				run = nil
@@ -76,7 +76,7 @@ func TestCodeExecPassesErrorOn(t *testing.T) {
 	t.Parallel()
 	want := &mcp.VisibleError{Msg: "busy"}
 	tool := NewCodeExec(
-		func(context.Context, string) (string, error) { return "", want },
+		func(context.Context, string) (mcp.ToolResult, error) { return mcp.ToolResult{}, want },
 		func(context.Context) bool { return true })
 	if _, err := tool.Handler.Invoke(context.Background(), json.RawMessage(`{"code":"1"}`)); err != want {
 		t.Errorf("err = %v, want the executor's", err)

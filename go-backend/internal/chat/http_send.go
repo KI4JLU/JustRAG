@@ -476,10 +476,10 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 
 	// Topic agent mode (chat_topic_agent_enabled): the agent answers every
 	// streaming turn of the topic, reformat follow-ups included — except a
-	// turn limited to a subset of the topic's files or running a document
-	// comparison, which the standard path serves (R12b).
+	// turn limited to a subset of the topic's files, running a document
+	// comparison or asking about one, which the standard path serves (R12b).
 	topicAgent := streamMode && ChatTopicAgentEnabled(ctx, h.siteConfigReader) &&
-		!willRunComparison(CompareEnabled(ctx, h.siteConfigReader), body.AttachmentID, body.ComparisonModes) &&
+		!h.comparisonTurn(ctx, body) &&
 		!h.selectionNarrowsTopic(ctx, kbID, body.SelectedFileIDs)
 
 	// Transform follow-up: "kannst du das als Tabelle erstellen?" asks to
@@ -517,9 +517,9 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	}
 
 	// The agent skips condense, classification, graph routing, the policy
-	// and deep chat. When it fails before its first token nothing was
-	// written, and the turn continues below as if the mode were off (the
-	// question row it wrote is reused through anchor.resolved).
+	// and deep chat. When it cannot be built nothing was written, and the
+	// turn continues below as if the mode were off (the question row it
+	// wrote is reused through anchor.resolved).
 	if topicAgent {
 		if handled, err := h.answerWithTopicAgent(ctx, w, stream, in, &anchor, lang, dateLine, answerHistory); handled {
 			return err

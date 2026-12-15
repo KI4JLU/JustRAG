@@ -71,10 +71,20 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 	}
 
 	cc, inlineTokens, ok := h.topicRulesContext(ctx, kbID, ChatTopicAgentInlineKBTokens(ctx, h.siteConfigReader))
+	if ok {
+		cc.SystemPrompt = topicAgentSystemPrompt(kbSystemPrompt, lang, dateLine, cc.Context)
+		// All rules or none: ensureSources would trim them for a large
+		// attachment, and the agent would take the rest for all of them.
+		if !turnDocumentsFrom(ctx).leavesRoomForContext(cc, history, body.Message) {
+			log.Info("chat.topic_rules: not inlined", "kb_id", kbID, "rules_tokens", inlineTokens, "files", len(cc.Sources),
+				"reason", "the rules do not fit next to the attached documents")
+			ok = false
+		}
+	}
 	if !ok {
 		cc, inlineTokens = &ChatContext{}, 0
+		cc.SystemPrompt = topicAgentSystemPrompt(kbSystemPrompt, lang, dateLine, "")
 	}
-	cc.SystemPrompt = topicAgentSystemPrompt(kbSystemPrompt, lang, dateLine, cc.Context)
 
 	var codeTurn *codeexec.Turn
 	manifest := ""
@@ -84,6 +94,7 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 			log.Warn("chat.topic_agent.code_turn", "error", terr)
 		} else {
 			codeTurn, manifest = turn, m
+			codeTurn.LimitText(topicAgentResultCap - topicAgentResultFrame)
 		}
 	}
 
@@ -246,7 +257,8 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 	emit := func(pl map[string]any) { stream.emit(ctx, pl) }
 	ap.OnStart = func() {
 		openTurn()
-		emitTrajectory(emit, TrajectoryEvent{Stage: "topic_agent", Decision: "start", Reason: topicAgentStartReason(p.lang)}, nil)
+		// The web app shows this event as "Fachagent" / "Specialist".
+		emitTrajectory(emit, TrajectoryEvent{Stage: "decision", Decision: "agent_dispatch", Reason: topicAgentStartReason(p.lang)}, nil)
 	}
 	// A tool result that adds chunks sends the full source list at once,
 	// before the model writes the text citing them: the web client applies
@@ -275,12 +287,19 @@ func topicAgentStartReason(lang string) string {
 	return "Agent prüft die Dokumente"
 }
 
+// topicAgentFilesReason names the step that lists the files the code wrote.
+// The web app has no title for it and shows "Werkzeug genutzt" with Args, the
+// file names.
+const topicAgentFilesReason = "code_exec_files"
+
 // finishTopicAgentAnswer runs the number check and lists the files the code
-// wrote, after the answer streamed. The note streams as the last content
+// wrote, after the answer streamed. It returns the answer to store and the
+// ids of those files, which must be linked to the stored message (the orphan
+// sweep deletes unlinked ones after a day). The note streams as the last content
 // frame and is part of the returned answer text, so the stored message and
 // the client agree (an appended content frame, as the guard's non-async
 // notice; the async snapshot appends it the same way).
-func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream, p chatResponseParams, answer string, res topicAgentResult) string {
+func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream, p chatResponseParams, answer string, res topicAgentResult) (string, []string) {
 	texts := make([]string, 0, len(p.chatCtx.Sources))
 	for _, s := range p.chatCtx.Sources {
 		texts = append(texts, s.Content)
@@ -303,25 +322,28 @@ func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream
 		check = "no_amounts"
 	}
 
-	files := 0
+	var fileIDs []string
 	if turn := p.topicAgent.CodeTurn; turn != nil {
 		if outs := turn.Outputs(); len(outs) > 0 {
 			names := make([]string, len(outs))
 			for i, o := range outs {
 				names[i] = o.Name
+				// One id can have two names: content is stored once.
+				if !slices.Contains(fileIDs, o.ID) {
+					fileIDs = append(fileIDs, o.ID)
+				}
 			}
-			files = len(outs)
 			emitTrajectory(func(pl map[string]any) { stream.emit(ctx, pl) }, TrajectoryEvent{
-				Stage:    "topic_agent_files",
-				Decision: "files_written",
-				Reason:   strings.Join(names, ", "),
-				Findings: len(outs),
+				Stage:    "decision",
+				Decision: "agent_tool_call",
+				Reason:   topicAgentFilesReason,
+				Args:     strings.Join(names, ", "),
 			}, nil)
 		}
 	}
 	if p.topicAgentOut != nil {
 		p.topicAgentOut.check = check
-		p.topicAgentOut.files = files
+		p.topicAgentOut.files = len(fileIDs)
 	}
-	return answer
+	return answer, fileIDs
 }

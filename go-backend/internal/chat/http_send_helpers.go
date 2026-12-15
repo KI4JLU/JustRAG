@@ -883,8 +883,8 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 			}
 		}
 	}
-	// The topic agent opens the turn at its first token: until then it may
-	// still fail over to the standard path, which opens the turn itself.
+	// The topic agent opens the turn once it is built: until then the turn
+	// may still go to the standard path, which opens it itself.
 	if p.topicAgent == nil {
 		openTurn()
 	}
@@ -1030,8 +1030,9 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 			"chat_id", p.chatID, "kb_id", p.kbID,
 			"limit", guard.tracker.Limit(), "run_length", guard.tracker.RunLength())
 	}
+	var answerFiles []string // written by the topic agent's code
 	if p.topicAgent != nil {
-		fullResponse = h.finishTopicAgentAnswer(ctx, stream, p, fullResponse, agentRes)
+		fullResponse, answerFiles = h.finishTopicAgentAnswer(ctx, stream, p, fullResponse, agentRes)
 	}
 
 	toolCallsThisTurn := 0
@@ -1082,6 +1083,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
 		Trajectory:      steps.stored(),
 		Diagnostics:     completionDiagnostics(answerModel, streamStart),
+		AttachmentIDs:   answerFiles,
 	}
 	if deep || stream.async != nil {
 		answer.StructuredTable = p.chatCtx.StructuredTable

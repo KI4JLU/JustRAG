@@ -35,6 +35,13 @@ import (
 // the topic's files.
 // ---------------------------------------------------------------------------
 
+// The agent's events on the wire, as web/src/components/agentSteps/buildSteps.ts
+// reads them.
+const (
+	topicAgentStartFrame = `"stage":"decision","decision":"agent_dispatch"`
+	topicAgentCallFrame  = `"decision":"agent_tool_call"`
+)
+
 const topicWiringRules = "Regel: Belege werden monatlich geprüft."
 
 type topicWiringOpts struct {
@@ -200,6 +207,21 @@ func (tw *topicWiring) send(t *testing.T, body sendMessageRequest) string {
 	tw.h.SendMessage(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	return w.Body.String()
+}
+
+// sendWithDocs runs one streaming turn that carries the documents td.
+func (tw *topicWiring) sendWithDocs(t *testing.T, td *turnDocuments, message string) string {
+	t.Helper()
+	ctx := withTurnDocuments(kbaccess.WithAccess(
+		auth.WithUser(context.Background(), &auth.Claims{ID: "user1", Role: "user"}),
+		&kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: "kb1", Sources: kbaccess.SourcePermissions{ViewerSeeCitations: true}}, Role: kbaccess.RoleView}), td)
+	w := httptest.NewRecorder()
+	if err := tw.h.executeKBChat(tw.h.withTurnRecorders(ctx), w, kbChatInput{
+		body: sendMessageRequest{Message: message, Language: "de"}, chatID: "chat1", kbID: "kb1", userID: "user1",
+	}, &chatStream{w: w}); err != nil {
+		t.Fatalf("executeKBChat: %v\n%s", err, w.Body.String())
 	}
 	return w.Body.String()
 }
@@ -483,7 +505,7 @@ func TestTopicAgentFallbackWhenAgentCannotBeBuilt(t *testing.T) {
 	if !strings.Contains(out, "Standard answer") || tw.answers.Load() != 1 {
 		t.Fatalf("standard path did not answer:\n%s", out)
 	}
-	if strings.Contains(out, `"stage":"topic_agent`) || strings.Contains(out, `"error"`) {
+	if strings.Contains(out, topicAgentStartFrame) || strings.Contains(out, topicAgentCallFrame) || strings.Contains(out, `"error"`) {
 		t.Fatalf("fallback leaked agent steps or an error:\n%s", out)
 	}
 	if n := strings.Count(out, "data: [DONE]"); n != 1 {
@@ -491,7 +513,7 @@ func TestTopicAgentFallbackWhenAgentCannotBeBuilt(t *testing.T) {
 	}
 	ans := storedAnswer(t, tw.h.store)
 	for _, s := range ans.Trajectory {
-		if strings.HasPrefix(s.Stage, "topic_agent") {
+		if s.Decision == "agent_dispatch" || s.Decision == "agent_tool_call" {
 			t.Fatalf("stored agent step after fallback: %+v", s)
 		}
 	}
@@ -517,8 +539,8 @@ func TestTopicAgentModelErrorAfterStartEndsTurn(t *testing.T) {
 		reg: kbSearchRegistry("agentchunk.pdf", "Agent chunk")})
 	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
 
-	start := strings.Index(out, `"stage":"topic_agent","decision":"start"`)
-	step := strings.Index(out, `"stage":"topic_agent_tool"`)
+	start := strings.Index(out, topicAgentStartFrame)
+	step := strings.Index(out, topicAgentCallFrame)
 	fail := strings.Index(out, `"error":"failed to run AI stream"`)
 	if start < 0 || step < 0 || fail < 0 || !(start < step && step < fail) {
 		t.Fatalf("want start step, tool step, error frame in order (%d, %d, %d):\n%s", start, step, fail, out)
@@ -549,7 +571,7 @@ func TestTopicAgentEmptyAnswerRetryIsStoredOnce(t *testing.T) {
 	if strings.Count(out, "Belege sind Pflicht.") != 1 || strings.Contains(out, `"error"`) || strings.Count(out, "data: [DONE]") != 1 {
 		t.Fatalf("answer not streamed once:\n%s", out)
 	}
-	if n := strings.Count(out, `"stage":"topic_agent","decision":"start"`); n != 1 {
+	if n := strings.Count(out, topicAgentStartFrame); n != 1 {
 		t.Fatalf("start steps = %d, want 1", n)
 	}
 	if got := storedAnswer(t, tw.h.store).Content; got != "Belege sind Pflicht." {
@@ -738,19 +760,20 @@ func TestTopicAgentStepsPrecedeAnswer(t *testing.T) {
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
 	out := tw.send(t, sendMessageRequest{Message: "Was ist 1+1?"})
 
-	start := strings.Index(out, `"stage":"topic_agent","decision":"start","reason":"Agent prüft die Dokumente"`)
-	step := strings.Index(out, `"stage":"topic_agent_tool"`)
+	start := strings.Index(out, topicAgentStartFrame+`,"reason":"Agent prüft die Dokumente"`)
+	step := strings.Index(out, topicAgentCallFrame)
 	answer := strings.Index(out, `"content":"Zwei."`)
 	sources := strings.Index(out, `"sources"`)
 	if start < 0 || step < 0 || answer < 0 || !(sources < start && start < step && step < answer) {
 		t.Fatalf("order sources=%d start=%d step=%d answer=%d:\n%s", sources, start, step, answer, out)
 	}
-	var stages []string
+	var steps []string
 	for _, s := range storedAnswer(t, tw.h.store).Trajectory {
-		stages = append(stages, s.Stage)
+		steps = append(steps, s.Stage+"/"+s.Decision)
 	}
-	if !slices.Contains(stages, "topic_agent") || !slices.Contains(stages, "topic_agent_tool") {
-		t.Fatalf("stored stages = %v", stages)
+	want := []string{"decision/agent_dispatch", "decision/agent_tool_call", "decision/agent_tool_call_result"}
+	if !slices.Equal(steps, want) {
+		t.Fatalf("stored steps = %v, want %v", steps, want)
 	}
 }
 

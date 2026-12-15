@@ -33,6 +33,8 @@ type Turn struct {
 	userID string
 	files  []userfiles.UserFile // newest first
 	slot   chan struct{}        // taken while a run is in progress
+	// textLimit caps the report of a run, see LimitText.
+	textLimit int
 
 	mu      sync.Mutex
 	outputs []OutputFile // oldest first
@@ -44,6 +46,11 @@ type Turn struct {
 func NewTurn(userID string, files []userfiles.UserFile) *Turn {
 	return &Turn{userID: userID, files: slices.Clone(files), slot: make(chan struct{}, 1)}
 }
+
+// LimitText caps the text a run hands the model at max bytes, counted as
+// JSON; 0, the default, leaves the program's whole output in it. Call it
+// before the first run.
+func (t *Turn) LimitText(max int) { t.textLimit = max }
 
 // DerivedFile is a file made from the turn's files, such as the text or the
 // tables of an attachment. It lives in memory only.

@@ -1364,7 +1364,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	// attaches a codeexec.Turn; without one the tool refuses.
 	codeExecutor := newCodeExecutor(rc.cfg, userFileStore, rc.infra.stor,
 		userfiles.NewIngester(userFileStore, rc.infra.stor, userFileQuota{reader: rc.chatStore}))
-	var runCode func(context.Context, string) (string, error)
+	var runCode func(context.Context, string) (mcp.ToolResult, error)
 	if codeExecutor != nil {
 		runCode = codeExecutor.Run
 	}

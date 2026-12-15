@@ -295,9 +295,10 @@ type AddMessageParams struct {
 	// empty inserts SQL NULL.
 	Trajectory []TrajectoryEvent
 	// AttachmentIDs are the user_files ids attached to a user message, in the
-	// order the user attached them (message_attachments, migration 0090).
-	// Written in the same transaction as the message. Every id must already
-	// have been checked to belong to the message's author.
+	// order the user attached them, or the files the code of an AI message
+	// wrote (message_attachments, migration 0090). Written in the same
+	// transaction as the message. Every id must already have been checked to
+	// belong to the chat's user.
 	AttachmentIDs []string
 	Diagnostics   *answerDiagnostics
 }

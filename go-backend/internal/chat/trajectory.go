@@ -117,9 +117,10 @@ type TrajectoryEvent struct {
 	// text in Query. Redacted with the chunks for a reader without
 	// citations: tool arguments can name files and chunks.
 	Args string `json:"args,omitempty"`
-	// Output is the result text of a topic agent's code_exec step
-	// (topic_agent_tool), capped at 16 KiB on a rune boundary. Redacted
-	// with Args for a reader without citations.
+	// Output is what the program of a topic agent's code_exec call printed
+	// to stdout (on its agent_tool_call_result event, Reason code_exec),
+	// capped at 16 KiB on a rune boundary. Redacted with Args for a reader
+	// without citations.
 	Output string `json:"output,omitempty"`
 }
 

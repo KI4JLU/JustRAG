@@ -1,6 +1,6 @@
 //go:build integration
 
-// Integration test for LoadChatCodeOutputs: only topic_agent_tool outputs,
+// Integration test for LoadChatCodeOutputs: only code_exec outputs,
 // only AI messages, only this chat. Skipped when DB_* env is unset.
 
 package chat
@@ -25,14 +25,14 @@ func TestPGStore_LoadChatCodeOutputs(t *testing.T) {
 		}
 	}
 	add(chatID, "ai", []TrajectoryEvent{
-		{Stage: "topic_agent_tool", Output: "first=1.00"},
-		{Stage: "topic_agent_tool"},                // no output
-		{Stage: "plan", Output: "not a tool step"}, // wrong stage
-		{Stage: "topic_agent_tool", Output: "second=2.00"},
+		{Stage: "decision", Decision: "agent_tool_call", Reason: "code_exec", Args: "print(1)"}, // no output
+		{Stage: "decision", Decision: "agent_tool_call_result", Reason: "code_exec", Output: "first=1.00"},
+		{Stage: "decision", Decision: "agent_tool_call_result", Reason: "kb_search", Output: "not code"},
+		{Stage: "decision", Decision: "agent_tool_call_result", Reason: "code_exec", Output: "second=2.00"},
 	})
 	add(chatID, "ai", nil)
-	add(chatID, "ai", []TrajectoryEvent{{Stage: "topic_agent_tool", Output: "third=3.00"}})
-	add(otherID, "ai", []TrajectoryEvent{{Stage: "topic_agent_tool", Output: "other chat"}})
+	add(chatID, "ai", []TrajectoryEvent{{Stage: "topic_agent_tool", Reason: "code_exec", Output: "third=3.00"}})
+	add(otherID, "ai", []TrajectoryEvent{{Stage: "decision", Reason: "code_exec", Output: "other chat"}})
 
 	got, err := store.LoadChatCodeOutputs(ctx, chatID)
 	if err != nil {

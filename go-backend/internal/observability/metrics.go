@@ -3061,8 +3061,8 @@ var topicAgentTurnsTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "rag_topic_agent_turns_total",
 		Help: "Topic chat turns answered in agent mode (chat_topic_agent_enabled) by outcome: " +
-			"answered, fallback (the agent failed before its first token; the standard path answered) " +
-			"or error (the turn failed after the agent started answering).",
+			"answered, fallback (the agent could not be built; the standard path answered) " +
+			"or error (the turn failed after the agent had started).",
 		ConstLabels: commonLabels,
 	},
 	[]string{"outcome"},

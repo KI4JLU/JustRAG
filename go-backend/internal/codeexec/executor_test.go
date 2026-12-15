@@ -128,11 +128,11 @@ func (w *world) executor(url string) *Executor {
 
 func mustRun(t *testing.T, e *Executor, turn *Turn, code string) string {
 	t.Helper()
-	text, err := e.Run(WithTurn(context.Background(), turn), code)
+	res, err := e.Run(WithTurn(context.Background(), turn), code)
 	if err != nil {
 		t.Fatalf("Run: %v (cause %v)", err, errors.Unwrap(err))
 	}
-	return text
+	return res.Text
 }
 
 func wantText(t *testing.T, text string, parts ...string) {
@@ -346,11 +346,12 @@ func TestCancelledWhileSaving(t *testing.T) {
 		return &userfiles.UserFile{ID: "1"}, nil
 	}
 	turn := NewTurn(testUser, nil)
-	text, err := w.executor(startRunner(t, nil).URL).Run(WithTurn(ctx, turn),
+	res, err := w.executor(startRunner(t, nil).URL).Run(WithTurn(ctx, turn),
 		`for n in "abc": open("out/" + n + ".txt", "w").write(n)`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	text := res.Text
 	wantText(t, text, `Not saved, the call was cancelled or ran out of time: "b.txt", "c.txt"`)
 	if strings.Contains(text, "storage error") {
 		t.Errorf("a cancel reads as a storage error:\n%s", text)
@@ -586,6 +587,51 @@ func TestStreamsCappedAgain(t *testing.T) {
 		t.Errorf("%d characters kept", n)
 	}
 	wantText(t, text, "cut off")
+}
+
+// LimitText: stdout gets the room first, the end of stderr what is left, and
+// the caller still gets all of stdout.
+func TestLimitText(t *testing.T) {
+	const limit = 16 << 10
+	e := newWorld().executor(startRunner(t, nil).URL)
+	run := func(code string) (text, stdout string) {
+		t.Helper()
+		turn := NewTurn(testUser, nil)
+		turn.LimitText(limit)
+		res, err := e.Run(WithTurn(context.Background(), turn), code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := mcp.JSONSize(res.Text); n > limit {
+			t.Errorf("text has %d bytes, want at most %d", n, limit)
+		}
+		stdout, _ = res.Meta[mcp.MetaStdout].(string)
+		return res.Text, stdout
+	}
+
+	text, stdout := run(`
+import sys
+print("Summe 12.50"); print("ä<" * 20000); print("LAST")
+print("warnung", file=sys.stderr)`)
+	wantText(t, text, "ran without an error", "print less", "<stdout>\nSumme 12.50")
+	if strings.Contains(text, "LAST") || strings.Contains(text, "warnung") || !strings.HasSuffix(text, "</stdout>") {
+		t.Error("stdout does not come first, or is not cut")
+	}
+	if !strings.HasPrefix(stdout, "Summe 12.50\n") || !strings.HasSuffix(stdout, "LAST\n") {
+		t.Errorf("stdout for the caller is cut: %d bytes", len(stdout))
+	}
+
+	text, _ = run(`
+import sys
+print("ok")
+print("x" * 40000, file=sys.stderr)
+raise ValueError("the cause")`)
+	wantText(t, text, "exit code 1", "print less", "<stdout>\nok", "ValueError: the cause")
+
+	text, stdout = run(`print("kurz")`)
+	if strings.Contains(text, "print less") || stdout != "kurz\n" {
+		t.Errorf("a short output was changed: %q, stdout %q", text, stdout)
+	}
 }
 
 func TestDerivedInputsReachTheRun(t *testing.T) {

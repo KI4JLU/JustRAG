@@ -37,9 +37,9 @@ func WithTopicFileLister(l TopicFileLister) HandlerOption {
 // files in full (one source per file, numbered 1..N in lister order, text =
 // leaf chunks in order without contextual prefixes) and whose Context renders
 // them like the standard path does. ok is false when the limit is 0, the
-// topic has no ready file with text, a file cannot be read (a partial rule
-// set would mislead the agent), or the total exceeds limit tokens; then
-// nothing is inlined. tokens is the total of the inlined text.
+// topic has no ready file with text, a file cannot be read or has no rows in
+// the chunk table (a partial rule set would mislead the agent), or the total
+// exceeds limit tokens; then nothing is inlined. tokens is the total of the inlined text.
 func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int) (cc *ChatContext, tokens int, ok bool) {
 	if limit <= 0 || h.topicFiles == nil || h.corpusChunks == nil || h.aiResolver == nil {
 		return nil, 0, false
@@ -76,6 +76,13 @@ func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int)
 		rows, err := h.corpusChunks.GetLeafChunksByFileID(ctx, kbID, f.ID, dims)
 		if err != nil {
 			log.Warn("chat.topic_rules: read chunks failed", "kb_id", kbID, "file_id", f.ID, "error", err)
+			return nil, 0, false
+		}
+		if len(rows) == 0 {
+			// Its rows may be in another chunk table (an embedder switch):
+			// the rules without this file are not the rules.
+			log.Warn("chat.topic_rules: not inlined", "kb_id", kbID, "file_id", f.ID, "dims", dims,
+				"reason", "a ready file has no rows in the chunk table")
 			return nil, 0, false
 		}
 		parts := make([]string, 0, len(rows))

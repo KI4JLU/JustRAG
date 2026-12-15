@@ -104,6 +104,11 @@ const MetaNoEvidence = "no_evidence"
 // a note. The tool itself caps their size.
 const MetaFullText = "full_text"
 
+// MetaStdout in ToolResult.Meta is everything a code_exec program printed to
+// stdout, as a string. Text is a report around it that also holds status
+// lines, file names and stderr, so only this is what the program computed.
+const MetaStdout = "stdout"
+
 // ResultChunk is the minimal kb_search-shaped chunk surfaced through
 // the tool layer. It mirrors vector.SearchChunk's user-facing fields
 // without dragging the full struct into the mcp package's import graph
