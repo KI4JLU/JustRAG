@@ -30,7 +30,7 @@ SANDBOX_URL, SANDBOX_TOKEN                     # app server env: the sandbox ser
 chat_code_exec_enabled           = true        # GLOBAL-ONLY, default false
 ```
 
-No migration. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`); the topic chats and planners cannot. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat.
+No migration. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`): a topic in agent mode (`chat_topic_agent_enabled`, set per topic) does, other topic chats and planners cannot. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat.
 
 ## Answer-time tool calling
 
@@ -400,7 +400,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE <db_user> IN SCHEMA tabular
 
 See `docs/runbooks/spreadsheet-ingest-ops.md` for sizing, the large-file gate, the orphan sweep, alerting, and the acceptance procedure.
 
-**Phase 3:** prompt-guidance only — Recharts JSON in a ` ```chart ` block rendered by the frontend ChartRenderer; `code_exec` is not available in topic chats. Specs in `docs/superpowers/specs/2026-05-28-tabular-data-qa-design.md` (Phase 1) and `docs/superpowers/specs/2026-09-04-spreadsheet-ingest-rework-design.md` (Phase 2, current mechanism).
+**Phase 3:** prompt-guidance only — Recharts JSON in a ` ```chart ` block rendered by the frontend ChartRenderer; `code_exec` is available only in topics in agent mode (`chat_topic_agent_enabled`). Specs in `docs/superpowers/specs/2026-05-28-tabular-data-qa-design.md` (Phase 1) and `docs/superpowers/specs/2026-09-04-spreadsheet-ingest-rework-design.md` (Phase 2, current mechanism).
 
 ## HyPE — hypothetical prompt embeddings (ingest + retrieval)
 

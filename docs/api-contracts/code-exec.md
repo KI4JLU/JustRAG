@@ -3,7 +3,7 @@
 How a chat offers the `code_exec` tool: the model writes Python, the sandbox runs it with the files of the conversation, and files the code writes come back as downloads.
 Backend: `go-backend/internal/codeexec` (turn, files, sandbox client), `internal/mcp/builtin/code_exec.go` (the tool), `internal/app/code_exec.go` (wiring). Setting up the sandbox: `docs/runbooks/code-exec-sandbox.md`.
 
-No chat uses the tool yet. Without a `codeexec.Turn` in the context it refuses every call; that keeps it out of the topic chats and planners.
+Topics in agent mode (`chat_topic_agent_enabled`) use the tool, see `docs/agent-orchestration.md` § Topic agent mode; the general chat does not yet. Without a `codeexec.Turn` in the context it refuses every call; that keeps it out of the other topic chats and the planners.
 
 ## Overview
 
@@ -85,7 +85,7 @@ Download: `GET /api/library/files/{id}/download`, owner only, always sent as an 
 
 ## Results and errors
 
-A finished run is a normal tool result (`result`). Its text says how the run ended, which files were saved or left out, and what the program printed (stdout and stderr, 64 KB each).
+A finished run is a normal tool result (`result`). Its text says how the run ended, which files were saved or left out, and what the program printed (stdout and stderr, 64 KB each). `turn.LimitText(n)` caps that text for the model; the full stdout stays available to the server (`mcp.MetaStdout`, `adkbridge.WithResultHook`).
 
 | What happened | Tool answer |
 |---|---|
