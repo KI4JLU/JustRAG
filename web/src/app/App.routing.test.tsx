@@ -476,9 +476,9 @@ describe('App routing — signed in', () => {
     await waitFor(() => expect(path()).toBe('/'));
   });
 
-  it.each(['/terms', '/privacy', '/accessibility'] as const)(
+  it.each(['/terms', '/privacy', '/accessibility', '/changelog'] as const)(
     'opens %s from its URL, even before the AI-use notice is accepted', async (url) => {
-    // ORACLE: routing/legal.ts — the legal pages are public: rendered before
+    // ORACLE: routing/legal.ts — the legal pages and the changelog are public: rendered before
     // the signed-in app, so neither its redirects nor the notice reach them.
     const gets = mockedGet.getMockImplementation()!;
     mockedGet.mockImplementation((u, config) => String(u).endsWith('/api/user/policy-acceptance')
@@ -486,7 +486,7 @@ describe('App routing — signed in', () => {
       : gets(u, config));
     window.history.replaceState(null, '', url);
     render(<App />);
-    const key = ({ '/terms': 'termsOfUseTitle', '/privacy': 'privacyPolicyTitle', '/accessibility': 'accessibilityTitle' } as const)[url];
+    const key = ({ '/terms': 'termsOfUseTitle', '/privacy': 'privacyPolicyTitle', '/accessibility': 'accessibilityTitle', '/changelog': 'changelogTitle' } as const)[url];
     expect(await heading(key)).toBeInTheDocument();
     expect(path()).toBe(url);
     // The notice is a NoticeDialog (role alertdialog); its lookup never ran.
