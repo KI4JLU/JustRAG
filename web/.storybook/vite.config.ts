@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
+import { changelogHeads } from '../changelogHeads';
 import { STORYBOOK_ENV_DEFINE, STORYBOOK_ENV_PREFIX } from './env';
 
 /**
@@ -21,7 +22,7 @@ import { STORYBOOK_ENV_DEFINE, STORYBOOK_ENV_PREFIX } from './env';
  * fails in the story tests".
  */
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), changelogHeads()],
   resolve: {
     alias: {
       // Not needed by today's stories (Login/LegalPage do not reach

@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { useRouter } from '@tanstack/react-router';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -10,6 +11,8 @@ import { isExternalNoticeHref } from '../../utils/systemNotice';
 import { notificationFailure } from './notificationFailure';
 import { openAdminDialog } from '../../hooks/adminDialog';
 import { requestRating } from '../../publication/ratingRequest';
+import { PUBLIC_PATHS } from '../../routing/legal';
+import { showReleaseNotes } from '../../changelog/releaseNotesRequest';
 
 /**
  * Runs a notification's action (open its topic, its file, its chat, its link)
@@ -21,6 +24,7 @@ export function useNotificationAction() {
   const { markRead } = useNotificationActions();
   const toast = useToast();
   const { t } = useTheme();
+  const router = useRouter();
 
   /** Marks `n` read; settles once the server has it (or the failure was told), never rejects. */
   const read = useCallback((n: AppNotification): Promise<void> => {
@@ -42,12 +46,24 @@ export function useNotificationAction() {
         return;
       case 'open-admin': openAdminDialog(target.section); return;
       case 'open-chat': onOpenChatById?.(target.chatId); return;
+      case 'open-changelog': {
+        // A release with notes opens them in a dialog over the app; the
+        // dialog leads on to the whole changelog.
+        if (target.version) { showReleaseNotes(target.version); return; }
+        // Without notes: the public page outside the app, in a new tab like
+        // the legal pages.
+        const href = router.buildLocation({
+          to: PUBLIC_PATHS.changelog,
+        }).href;
+        window.open(href, '_blank', 'noopener');
+        return;
+      }
       case 'link':
         if (isExternalNoticeHref(target.href)) openExternal(target.href);
         else window.location.assign(target.href);
         return;
     }
-  }, [read, onOpenTopic, onOpenTopicSettingsById, onOpenChatById]);
+  }, [read, onOpenTopic, onOpenTopicSettingsById, onOpenChatById, router]);
 
   return { run, read };
 }

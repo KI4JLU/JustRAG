@@ -1,7 +1,6 @@
 package policyaccept
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
@@ -33,9 +33,23 @@ func ValidateVersion(v string) error {
 	return fmt.Errorf("must be at most 64 characters of letters, digits, '.', '_' or '-'")
 }
 
-// SiteConfigReader reads one global site_config value.
-type SiteConfigReader interface {
-	GetSiteConfigValue(ctx context.Context, key string) (*string, error)
+// ChangeNoteKey is the global-only site_config key holding an optional
+// admin-written note on what changed in the current version. Users who
+// accepted an earlier version see it in the notice, so they know why they
+// are asked again.
+const ChangeNoteKey = "policy_acceptance_change_note"
+
+// ChangeNoteMaxRunes bounds ChangeNoteKey: a few sentences, not the policy.
+const ChangeNoteMaxRunes = 1000
+
+// ValidateChangeNote is the save-time validator for ChangeNoteKey. Empty is
+// valid: the notice then only says that the documents were updated.
+func ValidateChangeNote(v string) error {
+	// The untrimmed value is counted: it is what gets stored.
+	if n := utf8.RuneCountInString(v); n > ChangeNoteMaxRunes {
+		return fmt.Errorf("must be at most %d characters, got %d", ChangeNoteMaxRunes, n)
+	}
+	return nil
 }
 
 // Handler serves the caller's own acceptance state. The authenticate
@@ -43,21 +57,29 @@ type SiteConfigReader interface {
 // caller's rows.
 type Handler struct {
 	store Store
-	cfg   SiteConfigReader
 }
 
 // NewHandler creates a Handler.
-func NewHandler(store Store, cfg SiteConfigReader) *Handler {
-	return &Handler{store: store, cfg: cfg}
+func NewHandler(store Store) *Handler {
+	return &Handler{store: store}
 }
 
 // stateResponse is the body of both routes. Version is the version to
 // accept ("" when the notice is off); Required is true while the caller has
 // not accepted it; AcceptedAt is when they did.
+//
+// While Required, PreviousVersion and PreviousAcceptedAt name the caller's
+// newest acceptance of an earlier version (absent for someone asked for the
+// first time), and ChangeNote is the admin's note on what changed (absent
+// when none is set): together they tell a returning user why they are asked
+// again.
 type stateResponse struct {
-	Version    string     `json:"version"`
-	Required   bool       `json:"required"`
-	AcceptedAt *time.Time `json:"acceptedAt,omitempty"`
+	Version            string     `json:"version"`
+	Required           bool       `json:"required"`
+	AcceptedAt         *time.Time `json:"acceptedAt,omitempty"`
+	PreviousVersion    string     `json:"previousVersion,omitempty"`
+	PreviousAcceptedAt *time.Time `json:"previousAcceptedAt,omitempty"`
+	ChangeNote         string     `json:"changeNote,omitempty"`
 }
 
 // normalizeVersion turns a stored VersionKey value into the version to
@@ -75,13 +97,14 @@ func normalizeVersion(raw *string) string {
 	return v
 }
 
-// currentVersion reads VersionKey; "" means the notice is off.
-func (h *Handler) currentVersion(ctx context.Context) (string, error) {
-	raw, err := h.cfg.GetSiteConfigValue(ctx, VersionKey)
-	if err != nil {
-		return "", fmt.Errorf("policyaccept: read %s: %w", VersionKey, err)
+// normalizeNote turns a stored ChangeNoteKey value into the note to show. A
+// value past the limit (written around the validator) reads as no note
+// rather than as an unbounded text in the notice.
+func normalizeNote(raw *string) string {
+	if raw == nil || ValidateChangeNote(*raw) != nil {
+		return ""
 	}
-	return normalizeVersion(raw), nil
+	return strings.TrimSpace(*raw)
 }
 
 // Get handles GET /api/user/policy-acceptance.
@@ -92,21 +115,30 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	version, err := h.currentVersion(ctx)
+	snap, err := h.store.Snapshot(ctx, user.ID)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
+	version := normalizeVersion(snap.Version)
 	if version == "" {
 		httputil.WriteJSONCtx(ctx, w, http.StatusOK, stateResponse{})
 		return
 	}
-	at, err := h.store.AcceptedAt(ctx, user.ID, version)
-	if err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, err)
-		return
+	for _, a := range snap.Acceptances {
+		if a.Version == version {
+			httputil.WriteJSONCtx(ctx, w, http.StatusOK, stateResponse{Version: version, AcceptedAt: &a.AcceptedAt})
+			return
+		}
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusOK, stateResponse{Version: version, Required: at == nil, AcceptedAt: at})
+	resp := stateResponse{Version: version, Required: true, ChangeNote: normalizeNote(snap.Note)}
+	// The current version is not accepted, so the newest acceptance on
+	// record is one of an earlier version.
+	if len(snap.Acceptances) > 0 {
+		prev := snap.Acceptances[0]
+		resp.PreviousVersion, resp.PreviousAcceptedAt = prev.Version, &prev.AcceptedAt
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)
 }
 
 // Accept handles POST /api/user/policy-acceptance with body {"version": "…"}.
