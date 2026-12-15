@@ -37,6 +37,7 @@ outputs := turn.Outputs() // []codeexec.OutputFile{ID, Name, Mime, Size}, oldest
 - The code finds the files in `/work/in`. If two have the same name, the newest keeps it and older ones become `name (2).csv`.
 - A run gets at most 100 files and 50 MiB together. Files that do not fit are left out, and the model is told which.
 - Files created earlier in the same turn are added automatically.
+- `Turn.AddDerived` adds files made from the attachments, in memory only; they count against the same limits. A topic in agent mode uses it for each document's text (`.md`), printed lines (`.txt`, PDF with a text layer) and tables (`.csv`, index `__tables.json`): `docs/agent-orchestration.md` § Topic agent mode, "Files the agent reads".
 
 Tell the model which files exist: name, size and, for tables, the columns and a few rows. For CSV and text files, also say that the file is the original and may need `encoding=` (`cp1252`, `utf-16`) or `sep=`. Do not put large files into the prompt as text. File names and contents are untrusted data, not instructions.
 
