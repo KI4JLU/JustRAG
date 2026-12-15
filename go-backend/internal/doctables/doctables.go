@@ -26,6 +26,9 @@ type Table struct {
 	Source    string // SourceTextLines
 	LeftOut   int    // lines among the records that are no row
 	CheckRows []int  // 1-based rows that may be a total, not a booking
+	// Names of the columns that hold nothing but signs ("-", "S", "H"): the
+	// amounts next to them are written without theirs.
+	SignColumns []string
 }
 
 var separatorRe = regexp.MustCompile(`^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$`)
@@ -235,6 +238,7 @@ func IndexWithNotes(name string, tables []Table, notes IndexNotes) []byte {
 		Source    string     `json:"source,omitempty"`
 		LeftOut   *int       `json:"lines_left_out,omitempty"`
 		CheckRows []int      `json:"check_rows,omitempty"`
+		Signs     []string   `json:"columns_with_amount_signs,omitempty"`
 		Header    []string   `json:"header"`
 		Rows      [][]string `json:"rows"`
 	}
@@ -246,7 +250,7 @@ func IndexWithNotes(name string, tables []Table, notes IndexNotes) []byte {
 		}
 		e := entry{N: t.N, File: FileName(name, t.N), Caption: t.Caption, Header: t.Header, Rows: rows}
 		if t.Source != "" {
-			e.Source, e.LeftOut, e.CheckRows = t.Source, &t.LeftOut, t.CheckRows
+			e.Source, e.LeftOut, e.CheckRows, e.Signs = t.Source, &t.LeftOut, t.CheckRows, t.SignColumns
 		}
 		entries = append(entries, e)
 	}

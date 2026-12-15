@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // SourceTextLines is the Source of a table read from aligned text lines.
@@ -88,6 +89,15 @@ type span struct{ start, end int }
 
 func (a span) overlap(b span) int { return min(a.end, b.end) - max(a.start, b.start) }
 
+func (a span) join(b span) span { return span{min(a.start, b.start), max(a.end, b.end)} }
+
+// area is a place with amounts; left, right and full are the ranges of where
+// their digits start, their digits end and they end with sign and currency.
+type area struct {
+	span
+	left, right, full span
+}
+
 // amountSpan is an amount with its sign and currency; digits is the number
 // alone.
 type amountSpan struct {
@@ -106,8 +116,12 @@ type textLine struct {
 	// tooLong: the line is not looked at; amount says whether it has one.
 	tooLong, amount bool
 	inTable         bool
-	wrap            bool // counted as wrapped text of the record above
-	broken          bool // see refuseBroken
+
+	totalKnown, isTotal bool // see total
+
+	wrap    bool // counted as wrapped text of the record above
+	broken  bool // see refuseBroken
+	heading bool // a balance that ended a run
 }
 
 func (l *textLine) hasAmount() bool   { return len(l.amounts) > 0 || l.unclear || l.amount }
@@ -136,7 +150,7 @@ var (
 	dayDotRe  = regexp.MustCompile(`^\d{1,2}\.\d{1,2}\.\d{2,4}$`)
 	dayMonRe  = regexp.MustCompile(`^(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])$`)
 	totalRe   = regexp.MustCompile(`(?i)bertrag|vortrag|saldo|salden|summe|gesamt|kontostand|endbetrag|total|balance|carried|brought|opening|closing|bestand\b|ergebnis\b|(?:\b|end|anfangs|zwischen|kassen|tages|alt|neu)stand\b`)
-	pageRe    = regexp.MustCompile(`(?i)\b(?:seite|page|blatt)\s*:?\s*\d+(?:\s*(?:von|of|/)\s*\d+)?`)
+	pageRe    = regexp.MustCompile(`(?i)\b(?:(?:seite|page)\s*:?\s*|blatt ?:? ?)\d+(?:\s*(?:von|of|/)\s*\d+)?`)
 )
 
 // decimals returns the numbers with two decimals in s, as byte ranges. Dates
@@ -202,6 +216,41 @@ func signWord(s string) bool {
 	return sign
 }
 
+var (
+	// Balances that start or end an account.
+	opensRe = regexp.MustCompile(`(?i)anfangs|eröffnung|opening`)
+	endsRe  = regexp.MustCompile(`(?i)end(?:bestand|saldo|stand)|schluss|closing`)
+	carryRe = regexp.MustCompile(`(?i)^\s*übertrag\b`)
+	partRe  = regexp.MustCompile(`^(?:\d{1,2}|(?:19|20)\d\d|\d{1,2}\.(?:19|20)\d\d)$`)
+)
+
+// headsAccount reports a total with more text than the word for it and a
+// period: "Sparkonto Anfangsbestand", "Saldo Konto 4711", not "Summe 01/2025"
+// or "Saldo am 31.01.". The text may name another account.
+func (l *textLine) headsAccount() bool {
+	if l.tooLong || !l.total() {
+		return false
+	}
+	plain := lexLine(pageRe.ReplaceAllString(string(l.runes), " "), true)
+	for _, w := range plain.words {
+		word := plain.cut(w)
+		if dateRe.MatchString(word) || len(decimals(word, true)) > 0 {
+			continue
+		}
+		for _, part := range strings.FieldsFunc(word, func(r rune) bool { return strings.ContainsRune("-–/:,;()=", r) }) {
+			r, _ := utf8.DecodeRuneInString(part)
+			switch {
+			case totalRe.MatchString(part), part == "€", strings.EqualFold(part, "EUR"), strings.EqualFold(part, "Euro"),
+				partRe.MatchString(strings.TrimRight(part, ".")), signWord(part):
+			case unicode.IsLower(r) && utf8.RuneCountInString(part) <= 3: // "am", "per"
+			default:
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func lexLine(line string, comma bool) textLine {
 	found := decimals(line, comma)
 	if len(line) > maxLineRunes*4 {
@@ -261,29 +310,25 @@ func (l *textLine) amountAt(d span) (amountSpan, bool) {
 	if a.start > 0 && !unicode.IsSpace(r[a.start-1]) || a.end < len(r) && !unicode.IsSpace(r[a.end]) {
 		return a, false
 	}
-	// The nearest words, whatever the distance; a currency is none.
-	before, after := -1, -1
+	before, after := len(l.words), len(l.words) // the words next to it
 	for i, w := range l.words {
-		if word := l.cut(w); word == "€" || word == "EUR" {
-			continue
-		}
 		if w.end <= a.start {
 			before = i
-		}
-		if w.start >= a.end && after < 0 {
+		} else if w.start >= a.end {
 			after = i
+			break
 		}
 	}
-	if after >= 0 && signWord(l.cut(l.words[after])) {
+	if before == len(l.words) {
+		before = -1
+	}
+	if l.signBeside(a.span, before, -1) || l.signBeside(a.span, after, 1) {
 		return a, false
 	}
 	if before < 0 {
 		return a, true
 	}
 	w := l.words[before]
-	if signWord(l.cut(w)) {
-		return a, false
-	}
 	if w.end == a.start-1 {
 		group := strings.TrimLeft(l.cut(w), "+-−–")
 		// The number starts with a full group of three digits.
@@ -293,6 +338,91 @@ func (l *textLine) amountAt(d span) (amountSpan, bool) {
 		}
 	}
 	return a, true
+}
+
+// signBeside looks for the sign of amount a in the words from word i on, left
+// (step -1) or right of it: a word of signs alone, or a parenthesis set apart.
+// Short words without a digit may be a currency and are skipped. Only a dash
+// between two words of a text with a gap to the amount ("Miete - Büro") is no
+// sign.
+func (l *textLine) signBeside(a span, i, step int) bool {
+	gap, text := 0, true // text: no skipped word must be a currency
+	last := a
+	for first := true; i >= 0 && i < len(l.words); i, first = i+step, false {
+		w := l.words[i]
+		word := l.cut(w)
+		if first {
+			gap = max(a.start-w.end, w.start-a.end)
+		}
+		if signWord(word) {
+			if first || gap < 2 || !text {
+				return true
+			}
+			j := i + step
+			if j < 0 || j >= len(l.words) || max(last.start-w.end, w.start-last.end) != 1 {
+				return true
+			}
+			next := l.words[j]
+			return max(w.start-next.end, next.start-w.end) != 1 || !strings.ContainsFunc(l.cut(next), unicode.IsLetter)
+		}
+		if step < 0 && strings.ContainsAny(word, "([<") && !strings.ContainsAny(word, ")]>") ||
+			step > 0 && strings.ContainsAny(word, ")]>") && !strings.ContainsAny(word, "([<") {
+			return first || !text || len([]rune(word)) == 1
+		}
+		bare := strings.TrimFunc(word, func(r rune) bool { return signWord(string(r)) })
+		if !shortWord(bare) {
+			return false
+		}
+		if bare != word {
+			return true // "-USD"
+		}
+		text = text && !surelyCurrency(word)
+		last = w
+	}
+	return false
+}
+
+// shortWord reports a word that can be a currency: up to four letters or
+// currency symbols.
+func shortWord(s string) bool {
+	n := 0
+	for _, r := range s {
+		if r != '.' && !unicode.IsLetter(r) && !unicode.Is(unicode.Sc, r) {
+			return false
+		}
+		n++
+	}
+	return n > 0 && n <= 4
+}
+
+// surelyCurrency: a symbol, a code in capitals, or the euro in letters. Any
+// other short word can be one, too; see currencyColumn.
+func surelyCurrency(s string) bool {
+	if strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Sc, r) }) || strings.EqualFold(s, "euro") {
+		return true
+	}
+	return len(s) == 3 && !strings.ContainsFunc(s, func(r rune) bool { return r < 'A' || r > 'Z' })
+}
+
+// currencyColumn reports records that all have a short word next to their
+// amount, one of them behind a dash ("Miete - kr   50,00"): it is a currency
+// rather than a text, and the dash the sign.
+func currencyColumn(records []*textLine) bool {
+	dash := false
+	for _, l := range records {
+		if len(l.amounts) == 0 {
+			return false
+		}
+		i := len(l.words) - 1
+		for i >= 0 && l.words[i].end > l.amounts[0].start {
+			i--
+		}
+		if i < 0 || !shortWord(l.cut(l.words[i])) {
+			return false
+		}
+		dash = dash || i > 0 && signWord(l.cut(l.words[i-1]))
+	}
+	return dash
 }
 
 var (
@@ -347,8 +477,12 @@ type textRun struct {
 
 	// What its records look like, totals aside: some start with a date, with a
 	// digit; areas are the places of all its amounts, left to right.
-	dates, digits bool
-	areas         []span
+	bookings, dates, digits bool
+	// plainDates: no record has text glued to its date; firstEnd is where the
+	// first words end.
+	plainDates bool
+	firstEnd   int
+	areas      []area
 }
 
 // add appends a record to the run's last block.
@@ -357,24 +491,53 @@ func (r *textRun) add(i int, l *textLine) {
 	b.records, b.index = append(b.records, l), append(b.index, i)
 	r.last = i
 	if !l.total() {
+		r.plainDates = (r.plainDates || !r.bookings) && l.plainDate()
+		r.bookings = true
+		r.firstEnd = max(r.firstEnd, l.words[0].end)
 		r.dates = r.dates || l.startsWithDate()
 		r.digits = r.digits || l.startsWithDigit()
 	}
 	for _, a := range l.amounts {
-		k, _ := slices.BinarySearchFunc(r.areas, a.start, func(s span, start int) int {
+		k, _ := slices.BinarySearchFunc(r.areas, a.start, func(s area, start int) int {
 			if s.end <= start {
 				return -1
 			}
 			return 1
 		})
-		to := a.span
+		to := area{a.span, span{a.digits.start, a.digits.start}, span{a.digits.end, a.digits.end}, span{a.end, a.end}}
 		n := k
 		for n < len(r.areas) && r.areas[n].start < to.end {
-			to.start, to.end = min(to.start, r.areas[n].start), max(to.end, r.areas[n].end)
+			o := r.areas[n]
+			to = area{to.join(o.span), to.left.join(o.left), to.right.join(o.right), to.full.join(o.full)}
 			n++
 		}
 		r.areas = slices.Replace(r.areas, k, n, to)
 	}
+}
+
+// popHeader takes a repeated header without records off the run, for the run
+// that follows.
+func (r *textRun) popHeader() *textLine {
+	n := len(r.blocks) - 1
+	if n == 0 || len(r.blocks[n].records) > 0 {
+		return nil
+	}
+	h := r.blocks[n].header
+	r.blocks = r.blocks[:n]
+	return h
+}
+
+// lastTotal reports whether the run has bookings and its last record is a
+// total, not laid out like them, that matches re.
+func (r *textRun) lastTotal(s *scanner, re *regexp.Regexp) bool {
+	l := &s.info[r.last]
+	return r.bookings && l.total() && !r.startsLike(l) && re.MatchString(string(l.runes))
+}
+
+// startsLike reports a line that starts like the run's records: with a date,
+// or a digit if they have none.
+func (r *textRun) startsLike(l *textLine) bool {
+	return r.dates && l.startsWithDate() || r.digits && !r.dates && l.startsWithDigit()
 }
 
 func (s *scanner) scan() {
@@ -444,6 +607,24 @@ func (s *scanner) scan() {
 			closeRun()
 			note(i)
 		case l.hasAmount():
+			if run != nil && run.bookings && !run.startsLike(l) {
+				if l.headsAccount() || l.total() && opensRe.MatchString(string(l.runes)) {
+					h := run.popHeader()
+					closeRun()
+					l.heading = true
+					note(i)
+					if !opensRe.MatchString(string(l.runes)) {
+						caption = "" // the end of the account above
+					}
+					header = h
+					continue
+				}
+			}
+			if run != nil && !l.total() && run.lastTotal(s, endsRe) {
+				h := run.popHeader()
+				closeRun()
+				header = h
+			}
 			goOn(page)
 			if run == nil {
 				run = &textRun{caption: caption, above: above, blocks: []*block{{}}, first: i}
@@ -455,7 +636,13 @@ func (s *scanner) scan() {
 			run.add(i, l)
 		case s.isHeader(i):
 			if run != nil && run.blocks[0].header != nil && sameWords(run.blocks[0].header, l) {
-				goOn(true)
+				// A balance right above the header belongs to it, but for what a
+				// page carries over.
+				if len(pending) == 0 && !page && run.lastTotal(s, totalRe) && !run.lastTotal(s, carryRe) {
+					closeRun()
+				} else {
+					goOn(true)
+				}
 			} else {
 				closeRun()
 			}
@@ -469,7 +656,7 @@ func (s *scanner) scan() {
 				run.leftOut++
 				page = true
 			}
-		case run != nil && gap == 0 && len(pending) == 0 && !page && l.indentedUnder(run) && !run.numberInAmounts(l):
+		case run != nil && gap == 0 && len(pending) == 0 && !page && !pageNumberRe.MatchString(s.lines[i]) && l.indentedUnder(run) && !run.numberInAmounts(l):
 			b := run.blocks[len(run.blocks)-1]
 			b.wraps = append(b.wraps, l)
 			l.wrap = true
@@ -508,6 +695,10 @@ func (s *scanner) refuseBroken() {
 			if l == header || furnitureKey(s.lines[i]) == "" {
 				continue
 			}
+			if l.heading {
+				near = false
+				continue
+			}
 			if s.recordLike(run, i, near && header == nil) {
 				l.broken, run.refused = true, true
 			}
@@ -524,10 +715,17 @@ func (s *scanner) refuseBroken() {
 			if l.blank() || l.wrap || furnitureKey(s.lines[i]) == "" {
 				continue
 			}
+			if l.heading {
+				ended = true
+				continue
+			}
 			if s.recordLike(run, i, !ended) {
 				l.broken, run.refused, broken = true, true, true
 			}
-			ended = true
+			// A footer with numbers of its own does not hide a booking below.
+			if !run.numberInAmounts(l) && !run.startsLike(l) && !pageNumberRe.MatchString(s.lines[i]) {
+				ended = true
+			}
 		}
 		before = nil
 		if broken {
@@ -537,18 +735,128 @@ func (s *scanner) refuseBroken() {
 	}
 }
 
-// recordLike reports whether line i starts like the run's records (a date or a
-// digit) or has a number under their amounts; unless either is set, both.
+// recordLike reports whether line i may be a booking without an amount that can
+// be read: it starts like the run's records (a date or a digit) and has a number
+// under their amounts. With either, one of the two is enough, but a date in a
+// text ("31.01.2025, Musterstadt") and a number that cannot be an amount do not
+// count.
 func (s *scanner) recordLike(run *textRun, i int, either bool) bool {
 	l := &s.info[i]
 	if l.tooLong {
 		return either
 	}
-	starts := run.dates && l.startsWithDate() || run.digits && !run.dates && l.startsWithDigit()
-	if either {
-		return starts || run.numberInAmounts(l)
+	if pageNumberRe.MatchString(s.lines[i]) {
+		return false
 	}
-	return starts && run.numberInAmounts(l)
+	if run.startsLike(l) {
+		return run.numberInAmounts(l) || either && !(run.plainDates && l.dateInText())
+	}
+	return either && run.amountLike(l)
+}
+
+func (l *textLine) plainDate() bool {
+	return l.startsWithDate() && !strings.HasSuffix(l.cut(l.words[0]), ",")
+}
+
+// dateInText reports a line of text that starts with a date and a comma, has no
+// gap and no other number.
+func (l *textLine) dateInText() bool {
+	if !l.startsWithDate() || l.plainDate() || len(l.segments()) != 1 {
+		return false
+	}
+	return !slices.ContainsFunc(l.words[1:], func(w span) bool { return strings.ContainsFunc(l.cut(w), unicode.IsDigit) })
+}
+
+var (
+	pageNumberRe = regexp.MustCompile(`(?i)^\s*(?:[-–] ?)?(?:(?:s\.|seite|page) *)?\d{1,3}(?: ?(?:/|von|of) ?\d{1,3})?(?: ?[-–])?\s*$`)
+	// Not amounts, in a line of text. A page number has no separator or
+	// currency after it.
+	noAmountRe = regexp.MustCompile(`\b(?:[Ss]eite|SEITE|[Pp]age|PAGE|S\.) *:? *\d{1,3}(?: ?(?:/|von|of) ?\d{1,3})?(?:\s|$)` +
+		`|\b[A-Z]{2}\d{2}(?: ?[\dA-Z]{4}){2,7}(?: [\dA-Z]{1,3})?(?:[\s,;]|$)` + // IBAN
+		`|\b\d{5} \pL[\pL.-]{4,}`) // postcode and town
+	numberWordRe = regexp.MustCompile(`^\d[\d.,'’]*$`)
+	periodRe     = regexp.MustCompile(`^(?:0?[1-9]|1[0-2])\.(?:19|20)\d\d$`)
+)
+
+// amountLike reports a number in a line that does not start like a record, at
+// an edge of the run's amounts, that may be an amount. A bare number below 1000
+// is one only in a line that can be a record: without text under the dates.
+func (r *textRun) amountLike(l *textLine) bool {
+	text := noAmountRe.ReplaceAllStringFunc(string(l.runes), func(m string) string {
+		return strings.Repeat(" ", utf8.RuneCountInString(m))
+	})
+	plain := lexLine(text, true)
+	for i, w := range plain.words {
+		word := plain.cut(w)
+		if dateRe.MatchString(word) || periodRe.MatchString(word) {
+			continue
+		}
+		core := strings.TrimFunc(word, func(c rune) bool { return signWord(string(c)) || unicode.Is(unicode.Sc, c) || c == '(' || c == ')' })
+		core = strings.TrimSuffix(strings.TrimPrefix(core, "EUR"), "EUR")
+		if !numberWordRe.MatchString(core) {
+			continue
+		}
+		digits := span{w.start + utf8.RuneCountInString(word[:strings.Index(word, core)]), 0}
+		digits.end = digits.start + utf8.RuneCountInString(strings.TrimRight(core, ".,'’"))
+		full := w
+		group, money := false, word != core || len(core) > 3
+		if i > 0 {
+			switch prev := plain.cut(plain.words[i-1]); {
+			case w.start-plain.words[i-1].end != 1:
+			case len(core) == 3 && len(prev) <= 3 && numberWordRe.MatchString(prev):
+				group = true // "20 000"
+			case shortWord(prev) && surelyCurrency(prev):
+				money = true
+			}
+		}
+		if i+1 < len(plain.words) && plain.words[i+1].start-w.end == 1 {
+			if next := plain.cut(plain.words[i+1]); strings.HasPrefix(next, "%") {
+				continue
+			} else if surelyCurrency(next) {
+				full.end, money = plain.words[i+1].end, true
+			}
+		}
+		if !group && len(core) > 1 && core[0] == '0' && core[1] != ',' && core[1] != '.' {
+			continue // an area code
+		}
+		if !group && !money && r.dates && l.words[0].start < r.firstEnd {
+			continue // "Anzahl Buchungen   3"
+		}
+		if r.atEdge(digits, full) {
+			return true
+		}
+	}
+	return false
+}
+
+// atEdge reports whether a number ends, or starts, where amounts do. One whose
+// decimals are missing may end at the separator.
+func (r *textRun) atEdge(digits, full span) bool {
+	const decimals = 3
+	for _, a := range r.areas {
+		tight := false
+		for _, edge := range []span{a.right, a.full} {
+			if edge.end-edge.start > edgeTolerance {
+				continue
+			}
+			tight = true
+			for _, at := range []int{digits.end, full.end} {
+				if at >= edge.start-decimals && at <= edge.end+edgeTolerance {
+					return true
+				}
+			}
+		}
+		if a.left.end-a.left.start <= edgeTolerance {
+			tight = true
+			if digits.start >= a.left.start-edgeTolerance && digits.start <= a.left.end+edgeTolerance {
+				return true
+			}
+		}
+		if !tight && a.overlap(full) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // headingBetween reports a line of text between two runs that is no record.
@@ -613,11 +921,17 @@ func (l *textLine) indentedUnder(run *textRun) bool {
 	return l.words[0].start > b.records[len(b.records)-1].words[0].start
 }
 
+var yearLabelRe = regexp.MustCompile(`(\pL) (?:19|20)\d\d\b`)
+
 // isHeader reports whether line i names the columns of the record below it: at
 // least two labels without digits, one of them over each amount.
 func (s *scanner) isHeader(i int) bool {
 	l := &s.info[i]
-	if l.tooLong || strings.ContainsFunc(string(l.runes), unicode.IsDigit) {
+	if l.tooLong {
+		return false
+	}
+	names := yearLabelRe.ReplaceAllString(string(l.runes), "$1")
+	if strings.ContainsFunc(names, unicode.IsDigit) {
 		return false
 	}
 	j := i + 1
@@ -625,6 +939,11 @@ func (s *scanner) isHeader(i int) bool {
 		j++
 	}
 	if j == len(s.info) || len(s.info[j].amounts) == 0 || s.info[j].prose() {
+		return false
+	}
+	// "Betrag 2025" is a label only where records start with a date; else the
+	// line may be a booking.
+	if names != string(l.runes) && !s.info[j].startsWithDate() {
 		return false
 	}
 	labels := l.segments()
@@ -687,7 +1006,32 @@ func (r *textRun) table(cells *int) (Table, bool) {
 		return t, false
 	}
 	t.CheckRows = checkRows(t)
+	t.SignColumns = signColumns(t)
 	return t, true
+}
+
+var signCellRe = regexp.MustCompile(`(?i)^(?:[shcd]|[cd]r\.?|soll|haben)$`)
+
+// signColumns names the columns with nothing but signs, or marks for debit and
+// credit, in them.
+func signColumns(t Table) []string {
+	var out []string
+	for i, h := range t.Header {
+		signs, other := 0, false
+		for _, r := range t.Rows {
+			switch {
+			case r[i] == "":
+			case signWord(r[i]) || signCellRe.MatchString(r[i]):
+				signs++
+			default:
+				other = true
+			}
+		}
+		if signs > 0 && !other {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // checkRows lists the rows (1-based) that may be no booking: a word like
@@ -714,7 +1058,14 @@ func checkRows(t Table) []int {
 	return out
 }
 
-func (l *textLine) total() bool { return totalRe.MatchString(string(l.runes)) }
+// total reports a line with a word for a total. It is asked often and the
+// match is slow, so the answer is kept.
+func (l *textLine) total() bool {
+	if !l.totalKnown {
+		l.totalKnown, l.isTotal = true, totalRe.MatchString(string(l.runes))
+	}
+	return l.isTotal
+}
 
 // rows returns the block's rows, their line numbers and the column names.
 // Totals that do not look like the other records are left out; everything
@@ -733,6 +1084,9 @@ func (b *block) rows(cells *int) (rows [][]string, lines []int, header []string,
 		if l.unclear {
 			return nil, nil, nil, false
 		}
+	}
+	if currencyColumn(records) {
+		return nil, nil, nil, false
 	}
 	amounts, ok := amountColumns(records)
 	if !ok || len(records)*len(amounts) > MaxCells-*cells {
@@ -783,11 +1137,11 @@ func (b *block) rows(cells *int) (rows [][]string, lines []int, header []string,
 }
 
 func (l *textLine) startsWithDigit() bool {
-	return unicode.IsDigit(l.runes[l.words[0].start])
+	return len(l.words) > 0 && unicode.IsDigit(l.runes[l.words[0].start])
 }
 
 func (l *textLine) startsWithDate() bool {
-	return dateRe.MatchString(string(l.runes[l.words[0].start:]))
+	return len(l.words) > 0 && dateRe.MatchString(string(l.runes[l.words[0].start:]))
 }
 
 func textCells(row []string, cols []column) []string {

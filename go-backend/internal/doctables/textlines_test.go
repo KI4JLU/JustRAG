@@ -529,7 +529,8 @@ func TestTextLinesAccountForEveryBooking(t *testing.T) {
 		cents string // signed, as digits; "" = no row may carry it
 	}{
 		{"1.000,00", "100000"}, {"-50,10", "-5010"}, {"50,10-", "-5010"}, {"9,99 €", "999"}, {"EUR 7,00", "700"},
-		{"- 50,10", ""}, {"-    50,10", ""}, {"50,10   -", ""}, {"50,10 -", ""}, {"\u2212 50,10", ""}, {"\u2212   50,10", ""},
+		{"- 50,10", ""}, {"-    50,10", ""}, {"50,10   -", ""}, {"50,10 -", ""},
+		{"- USD 50,10", ""}, {"- CHF 50,10", ""}, {"50,10 Euro -", ""}, {"50,10 CHF  -", ""}, {"( 50,10 )", ""}, {"500", ""}, {"500 €", ""}, {"20 000", ""}, {"\u2212 50,10", ""}, {"\u2212   50,10", ""},
 		{"+  50,10", ""}, {"20.000", ""}, {"20.000,-", ""}, {"20.000 €", ""}, {"12 345,67", ""}, {"(50,10)", ""}, {"offen", ""},
 	}
 	signed := func(cell string) string {
@@ -580,5 +581,255 @@ func TestTextLinesAccountForEveryBooking(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// lay writes a line with the date at column 0, the text at 12 and the amount
+// right-aligned at column 40.
+func lay(date, text, amount string) string {
+	return strings.TrimRight(fmt.Sprintf("%-12s%-13s%15s", date, text, amount), " ") + "\n"
+}
+
+var (
+	labels  = lay("Datum", "Text", "Betrag")
+	january = lay("01.01.2025", "Miete", "1.000,00") + lay("02.01.2025", "Strom", "50,10") + lay("03.01.2025", "Porto", "9,99")
+	march   = lay("01.03.2025", "Miete", "2.000,00") + lay("02.03.2025", "Strom", "60,10") + lay("03.03.2025", "Porto", "8,88")
+)
+
+// A sign that a currency, whatever its name, parts from the amount.
+func TestTextLinesSignBehindCurrency(t *testing.T) {
+	with := func(first, cur string) string {
+		amount := "%s " + cur
+		if strings.HasPrefix(first, "<") {
+			amount, first = cur+" %s", first[1:]
+		}
+		b := labels + lay("01.01.2025", "Miete", first)
+		for _, a := range []string{"50,10", "9,99", "7,00"} {
+			b += lay("02.01.2025", "Wasser", fmt.Sprintf(amount, a))
+		}
+		return b
+	}
+	for _, text := range []string{
+		with("<- USD 1.000,00", "USD"), with("<- CHF 1.000,00", "CHF"), with("<-  CHF 1.000,00", "CHF"), with("<- kr 1.000,00", "kr"),
+		with("<- US $ 1.000,00", "$"), with("<- £ 1.000,00", "£"), with("<-USD 1.000,00", "USD"), with("<\u2212 Fr. 1.000,00", "Fr."),
+		with("<- Euro 1.000,00", "Euro"), with("<-  Euro  1.000,00", "Euro "),
+		with("1.000,00 Euro -", "Euro"), with("1.000,00 CHF  -", "CHF"), with("1.000,00 $ -", "$"), with("1.000,00 CHF-", "CHF"),
+		with("( 1.000,00 )", ""), with("( 1.000,00 CHF )", "CHF"), with("(CHF 1.000,00 )", "CHF"), with("1.000,00 )", ""), with("( 1.000,00", ""),
+		// The dash may belong to the description or to the currency column.
+		strings.ReplaceAll(with("<Euro  1.000,00", "Euro "), "Miete  ", "Miete -"),
+	} {
+		if tables, outside := ExtractTextLines(text, nil); len(tables) != 0 || outside != 4 {
+			t.Errorf("outside %d\n%s%s", outside, text, render(tables))
+		}
+	}
+	for _, text := range []string{
+		// One row only, and a currency in every row.
+		labels + lay("01.01.2025", "Miete - USD", "1.000,00") + january,
+		labels + "01.01.2025  Miete Garage - kr 1.000,00\n" + january,
+		labels + lay("01.01.2025", "Miete - kr", "1.000,00") + lay("02.01.2025", "Strom   kr", "50,10") + lay("03.01.2025", "Porto   kr", "9,99") + lay("03.01.2025", "Gas     kr", "9,98"),
+	} {
+		if tables, outside := ExtractTextLines(text, nil); len(tables) != 0 || outside != 4 {
+			t.Errorf("outside %d\n%s%s", outside, text, render(tables))
+		}
+	}
+	for _, desc := range []string{"Haus (alt Bau", "Miete - Büro", "Gas - an Haus", "Telekom - Mai", "Miete (Büro)", "Miete (ab Mai)"} {
+		text := labels + lay("01.01.2025", desc, "1.000,00") + january
+		if tables, _ := ExtractTextLines(text, nil); len(tables) != 1 || len(tables[0].Rows) != 4 || tables[0].Rows[0][1] != desc {
+			t.Errorf("%s:\n%s", desc, render(tables))
+		}
+	}
+}
+
+func TestTextLinesSignColumn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text string
+		want []string
+	}{
+		"signs before the text": {"Datum       VZ  Text                Betrag\n01.01.2025  -   Miete             1.000,00\n02.01.2025  +   Strom                50,10\n03.01.2025  -   Porto                 9,99\n", []string{"VZ"}},
+		"only some rows":        {"Datum       VZ  Text                Betrag\n01.01.2025  -   Miete             1.000,00\n02.01.2025      Strom                50,10\n03.01.2025  -   Porto                 9,99\n", []string{"VZ"}},
+		"debit and credit":      {"Datum       Text                Betrag  SH\n01.01.2025  Miete             1.000,00  S\n02.01.2025  Strom                50,10  H\n03.01.2025  Porto                 9,99  S\n", []string{"SH"}},
+		"no header":             {"01.01.2025  Miete             1.000,00  S\n02.01.2025  Strom                50,10  H\n03.01.2025  Porto                 9,99  S\n", []string{"column_4"}},
+		"another column":        {"Datum       Typ  Text                Betrag\n01.01.2025  -    Miete             1.000,00\n02.01.2025  A1   Strom                50,10\n03.01.2025  -    Porto                 9,99\n", nil},
+		"none":                  {labels + january, nil},
+	} {
+		tables, _ := ExtractTextLines(tc.text, nil)
+		if len(tables) != 1 || len(tables[0].Rows) != 3 || !slices.Equal(tables[0].SignColumns, tc.want) {
+			t.Errorf("%s: %+v", name, tables)
+			continue
+		}
+		raw := string(IndexWithNotes("d", tables, IndexNotes{}))
+		if strings.Contains(raw, "columns_with_amount_signs") != (tc.want != nil) {
+			t.Errorf("%s: %s", name, raw)
+		}
+	}
+}
+
+// A balance that starts another account ends the table.
+func TestTextLinesBalanceHeadings(t *testing.T) {
+	for _, heading := range []string{
+		lay("Sparkonto", "Anfangsbestand", "500,00"), "Sparkonto   Anfangsbestand   500,00\n",
+		lay("Endbestand", "Girokonto", "1.234,56"), "Endbestand Girokonto             1.234,56\n",
+		lay("Saldo", "Konto 4711", "500,00"), "Saldo Konto 4711  500,00\n", lay("Saldo", "4711", "500,00"),
+		lay("", "Saldo Sparkonto", "500,00"), lay("Sparkonto-Saldo", "", "500,00"),
+		lay("", "Anfangsbestand", "500,00"), lay("", "Endbestand", "500,00"),
+		lay("", "Endbestand", "500,00") + lay("", "Anfangsbestand", "500,00"),
+	} {
+		for _, around := range []string{"%s", "\n%s", "%s\n", "\n%s\n"} {
+			h := fmt.Sprintf(around, heading)
+			for name, text := range map[string]string{
+				"plain":         january + h + march,
+				"header":        labels + january + h + march,
+				"repeated":      labels + january + h + labels + march,
+				"header first":  labels + january + labels + h + march,
+				"page":          labels + january + "Seite 1 von 2\n\n" + labels + h + march,
+				"page and head": labels + january + h + "Seite 1 von 2\n\n" + labels + march,
+			} {
+				tables, outside := ExtractTextLines(text, nil)
+				rows := 0
+				for _, tb := range tables {
+					rows += len(tb.Rows)
+					if len(tb.Rows) != 3 {
+						t.Errorf("%s %q:\n%s", name, h, render(tables))
+					}
+				}
+				if want := 6 + strings.Count(heading, ",") - rows; outside != want {
+					t.Errorf("%s %q: outside %d, want %d\n%s", name, h, outside, want, render(tables))
+				}
+				if strings.Contains(heading, "Endbestand") && len(tables) == 2 && strings.Contains(tables[1].Caption, "Endbestand") {
+					t.Errorf("%s %q: caption %q", name, h, tables[1].Caption)
+				}
+			}
+		}
+	}
+	// Only a balance and a repeated header.
+	if tables, _ := ExtractTextLines(labels+january+lay("", "Summe", "5,00")+labels+march, nil); len(tables) != 2 {
+		t.Errorf("sum, header:\n%s", render(tables))
+	}
+	// Totals within one account.
+	for _, total := range []string{"Summe", "Übertrag", "Summe 01/2025", "Summe 2025", "Saldo am 31.01.", "Saldo EUR", "Zwischensumme", "Kontostand"} {
+		for _, text := range []string{
+			labels + january + lay("", total, "5,00") + march,
+			labels + january + lay(total, "", "5,00") + march,
+			labels + january + lay("", total, "5,00") + "Seite 1 von 2\n\n" + labels + lay("", total, "5,00") + march,
+			labels + lay("", total, "5,00") + january + march,
+		} {
+			if tables, _ := ExtractTextLines(text, nil); len(tables) != 1 || len(tables[0].Rows) != 6 {
+				t.Errorf("%q:\n%s\n%s", total, text, render(tables))
+			}
+		}
+	}
+	if tables, _ := ExtractTextLines(labels+january+lay("", "Übertrag", "5,00")+"\n"+labels+march, nil); len(tables) != 1 {
+		t.Errorf("carry-over, header:\n%s", render(tables))
+	}
+}
+
+var footers = map[string]string{
+	"address":          "Musterbank AG, Musterstr. 12, 35390 Musterstadt\n",
+	"address, columns": "Musterbank AG      Musterstr. 12    35390 Musterstadt\n",
+	"address, page":    "Musterbank AG, Musterstr. 12, 35390 Musterstadt   Seite 1 von 2\n",
+	"postcode aligned": fmt.Sprintf("%-20s%20s Musterstadt\n", "Musterbank AG", "35390"),
+	"number":           lay("", "", "1"),
+	"number of":        lay("", "", "1/3"),
+	"page S.":          lay("", "", "S. 1"),
+	"number, dashes":   lay("", "", "- 2 -"),
+	"number, indented": "                      2\n",
+	"page":             lay("", "", "Seite 1"),
+	"page word apart":  lay("Seite", "", "1"),
+	"created":          lay("Erstellt", "", "31.01.2025"),
+	"iban":             "IBAN DE12 5001 0517 0648 4898 90 BIC ABCDEFGH\n",
+	"iban, shifted":    "Konto  IBAN DE12 5001 0517 0648 4898 90\n",
+	"count":            lay("Anzahl Buchungen", "", "3"),
+	"place and date":   "31.01.2025, Musterstadt\n",
+	"sum":              lay("", "Summe", "1.060,09"),
+}
+
+func TestTextLinesPlainStatements(t *testing.T) {
+	texts := map[string]string{
+		"pages":          "Bank\nGirokonto\n" + labels + january + "Seite 1 von 2\n\nBank\nGirokonto\n" + labels + march + "Seite 2 von 2\n",
+		"pages, no head": labels + january + "Seite 1\n\n" + march + "Seite 2\n",
+		"iban title":     "Kontoauszug 1/2025\nIBAN DE12 5001 0517 0648 4898 90\n" + labels + january + "Seite 1 von 2\n\nKontoauszug 1/2025\nIBAN DE12 5001 0517 0648 4898 90\n" + labels + march,
+		"letter":         "Musterbank AG\nMusterstr. 12\n35390 Musterstadt\n\nMusterstadt, 31.01.2025\n\nSehr geehrte Damen und Herren,\n\n" + labels + january + march + "\nMit freundlichen Grüßen\nMusterbank AG\n",
+		"year in label":  strings.Replace(labels, "     Betrag", "Betrag 2025", 1) + january + march,
+	}
+	for name, f := range footers {
+		for at, around := range []string{"%s", "\n%s", "\n\n%sHotline 0641 99\n"} {
+			texts[fmt.Sprintf("%s %d", name, at)] = labels + january + march + fmt.Sprintf(around, f)
+			if name != "sum" {
+				texts[fmt.Sprintf("%s %d, no header", name, at)] = january + march + fmt.Sprintf(around, f)
+			}
+		}
+	}
+	for name, text := range texts {
+		tables, outside := ExtractTextLines(text, nil)
+		if len(tables) != 1 || len(tables[0].Rows) != 6 || outside != strings.Count(text, "Summe") {
+			t.Errorf("%s: outside %d\n%s%s", name, outside, text, render(tables))
+		}
+	}
+	if tables, _ := ExtractTextLines(texts["year in label"], nil); len(tables) != 1 || tables[0].Header[2] != "Betrag 2025" {
+		t.Errorf("year in label: %+v", tables)
+	}
+}
+
+// What the footers are let through for must not let a booking through.
+func TestTextLinesBookingBeforeFooter(t *testing.T) {
+	undated := "Miete                             1.000,00\nStrom                                50,10\nPorto                                 9,99\n"
+	for name, f := range footers {
+		if name == "sum" {
+			continue
+		}
+		for _, amount := range []string{"20.000", "20.000,-", "20.000 €", "500", "500,-", "500 €", "20 000", "2025", "20000", "offen", ""} {
+			for _, b := range []string{lay("04.01.2025", "Server", amount), lay("", "Server", amount), strings.ReplaceAll(lay("04.01.2025", "Server", amount), "2025  ", "2025 ")} {
+				if !strings.ContainsFunc(b[min(len(b), 13):], func(r rune) bool { return r >= '0' && r <= '9' }) && !strings.HasPrefix(b, "04") {
+					continue // wrapped text
+				}
+				for _, text := range []string{
+					labels + january + b + f, labels + january + b + "\n" + f, january + b + f + march, labels + january + f + b,
+				} {
+					if strings.HasSuffix(text, f+b) && (b[0] == ' ' || amount == "" || amount == "offen") {
+						continue // below a footer only a date and a number together are a booking
+					}
+					tables, outside := ExtractTextLines(text, nil)
+					if want := strings.Count(text, ",") - strings.Count(f, ",") - strings.Count(b, ",") + 1; len(tables) != 0 || outside != want {
+						t.Errorf("%s, %q: outside %d want %d\n%s%s", name, b, outside, want, text, render(tables))
+					}
+				}
+			}
+		}
+	}
+	// A page with such a booking is refused; the next one only if no text but a
+	// page number stands between them.
+	for _, f := range []string{"1/2\n", "Seite 1 von 2\n", lay("", "", "S. 1")} {
+		text := labels + january + lay("04.01.2025", "Server", "20.000") + f + "\n" + labels + march
+		if tables, outside := ExtractTextLines(text, nil); len(tables) != 0 || outside != 7 {
+			t.Errorf("%q: outside %d\n%s", f, outside, render(tables))
+		}
+	}
+	for _, b := range []string{"20.000", "20.000,-", "20.000 €", "500", "Blatt 500"} {
+		line := fmt.Sprintf("Server %35s\n", b)
+		for _, text := range []string{undated + line, line + undated, undated + line + "\nSeite 1\n", undated + line + undated} {
+			if tables, _ := ExtractTextLines(text, nil); len(tables) != 0 {
+				t.Errorf("undated %q:\n%s", b, render(tables))
+			}
+		}
+	}
+	// A bare number under the amounts is a count, one with a currency is not.
+	if tables, _ := ExtractTextLines(labels+january+lay("Gebühr", "", "EUR 500"), nil); len(tables) != 0 {
+		t.Errorf("fee:\n%s", render(tables))
+	}
+	// The number in the footer does not make the line below it a note.
+	address := labels + january + footers["address, columns"] + lay("", "Server", "20.000")
+	if tables, outside := ExtractTextLines(address, nil); len(tables) != 0 || outside != 4 {
+		t.Errorf("below an address: outside %d\n%s", outside, render(tables))
+	}
+	// "Server 2025" over an undated list may be a booking, not a label.
+	year := fmt.Sprintf("%-15s%26s\n", "Posten", "Server 2025") + undated
+	if tables, _ := ExtractTextLines(year, nil); len(tables) != 0 {
+		t.Errorf("undated year:\n%s", render(tables))
+	}
+	if tables, outside := ExtractTextLines(labels+january+strings.Repeat("x", maxLineRunes+1)+"\n", nil); len(tables) != 0 || outside != 4 {
+		t.Errorf("too long a line: %d tables, outside %d", len(tables), outside)
+	}
+	if tables, _ := ExtractTextLines(undated+"Blatt                                  500\n", nil); len(tables) != 0 {
+		t.Errorf("sheets:\n%s", render(tables))
 	}
 }
