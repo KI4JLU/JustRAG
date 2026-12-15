@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -183,6 +184,32 @@ type recordingTx struct {
 	pgx.Tx
 	sql  []string
 	args [][]any
+}
+
+func (r *recordingTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return &insertedMessage{}, nil
+}
+
+// insertedMessage is the one row AddMessageTx reads back, with the id "m1".
+type insertedMessage struct {
+	pgx.Rows
+	read bool
+}
+
+func (r *insertedMessage) Next() bool                    { first := !r.read; r.read = true; return first }
+func (r *insertedMessage) Close()                        {}
+func (r *insertedMessage) Err() error                    { return nil }
+func (r *insertedMessage) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
+func (r *insertedMessage) FieldDescriptions() (out []pgconn.FieldDescription) {
+	row := reflect.TypeFor[messageDBRow]()
+	for i := range row.NumField() {
+		out = append(out, pgconn.FieldDescription{Name: row.Field(i).Tag.Get("db")})
+	}
+	return out
+}
+func (r *insertedMessage) Scan(dest ...any) error {
+	*dest[0].(*string) = "m1"
+	return nil
 }
 
 func (r *recordingTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -370,12 +397,122 @@ func TestTopicAgentSourceListsOnlyGrow(t *testing.T) {
 	for i := range calls {
 		wg.Go(func() {
 			r.emitStep("agent_tool_call", "kb_search", nil)
-			r.modelResult(map[string]any{"chunks": []mcp.ResultChunk{{ID: fmt.Sprint(i), Content: "x"}}})
+			r.modelResult(map[string]any{"chunks": []mcp.ResultChunk{{ID: fmt.Sprint(i), Content: "x"}}}, "")
 			r.result()
 		})
 	}
 	wg.Wait()
 	if len(got) != calls || !slices.IsSorted(got) || got[calls-1] != calls {
 		t.Fatalf("list sizes = %v", got)
+	}
+}
+
+// A finished answer is saved without a file that is gone by then; a question
+// is not: its insert keeps failing on one.
+func TestMessageFileLinkStatements(t *testing.T) {
+	statement := func(save func(tx pgx.Tx, p AddMessageParams) error) string {
+		t.Helper()
+		tx := &recordingTx{}
+		if err := save(tx, AddMessageParams{ChatID: "chat1", AttachmentIDs: []string{"o1"}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, sql := range tx.sql {
+			if strings.Contains(sql, "INSERT INTO message_attachments") {
+				return sql
+			}
+		}
+		t.Fatal("no link statement")
+		return ""
+	}
+	add := func(role string) func(pgx.Tx, AddMessageParams) error {
+		return func(tx pgx.Tx, p AddMessageParams) error {
+			p.Role = role
+			_, err := (&PGStore{}).AddMessageTx(context.Background(), tx, p)
+			return err
+		}
+	}
+	settle := func(tx pgx.Tx, p AddMessageParams) error {
+		return (&PGStore{}).SettleTurnAnswer(context.Background(), tx, "m1", p, nil, nil)
+	}
+	for name, tc := range map[string]struct {
+		save     func(pgx.Tx, AddMessageParams) error
+		tolerant bool
+	}{"answer": {add("ai"), true}, "settled answer": {settle, true}, "question": {add("user"), false}} {
+		sql := statement(tc.save)
+		if got := strings.Contains(sql, "JOIN user_files uf") && strings.Contains(sql, "FOR KEY SHARE OF uf"); got != tc.tolerant {
+			t.Errorf("%s: skips missing files = %v, want %v:\n%s", name, got, tc.tolerant, sql)
+		}
+	}
+}
+
+// ADK never calls afterTool for a tool it does not know, so a step for it
+// would stay open in the web app.
+func TestTopicAgentNoStepForUnknownTool(t *testing.T) {
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{
+		topicToolTurn("call-1", "web_search", `{"query":"x"}`), topicToolTurn("call-2", "calculator", `{"expression":"1+1"}`), agentTextTurn("Ok."),
+	}}
+	var rec topicRecorder
+	reg := toolRegistry("calculator", mcp.ToolResult{Text: "2"}, nil)
+	if _, err := topicAgentHandler(fc, reg).runTopicAgent(context.Background(), topicAgentTestParams(false), rec.onContent, rec.onStep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.steps) != 2 || rec.steps[0].reason != "calculator" || rec.steps[1].reason != "calculator" {
+		t.Errorf("steps = %+v, want only the call and result of calculator", rec.steps)
+	}
+}
+
+// chunk_read returns the requested chunk between its neighbours. The cap drops
+// neighbours before it, and cuts it only when it is too large alone.
+func TestTopicAgentChunkReadKeepsRequestedChunk(t *testing.T) {
+	id := func(i int) string { return fmt.Sprintf("aaaaaaaa-0000-4000-8000-%012d", i) }
+	for name, tc := range map[string]struct {
+		runes int // of "<", six bytes each in JSON
+		want  []int
+		whole bool
+	}{
+		"neighbours dropped": {800, []int{2, 3, 4}, true},
+		"alone":              {1500, []int{3}, true},
+		"cut":                {4000, []int{3}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var chunks []mcp.ResultChunk
+			for i := range 7 {
+				chunks = append(chunks, mcp.ResultChunk{ID: id(i), FileName: "a.pdf", Content: strings.Repeat("<", tc.runes)})
+			}
+			// The tool takes the id in any spelling.
+			args := fmt.Sprintf(`{"chunk_id":%q,"depth":3}`, strings.ToUpper(id(3)))
+			fc := &agentFakeClient{turns: [][]ai.StreamChunk{topicToolTurn("call-1", "chunk_read", args), agentTextTurn("Ok.")}}
+			var rec topicRecorder
+			out, err := topicAgentHandler(fc, toolRegistry("chunk_read", mcp.ToolResult{Chunks: chunks}, nil)).
+				runTopicAgent(context.Background(), topicAgentTestParams(false), rec.onContent, rec.onStep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, f := lastToolMessage(t, fc)
+			var got []string
+			for _, s := range out.Sources {
+				got = append(got, s.ChunkID)
+				if whole := len(s.Content) == tc.runes; whole != tc.whole || s.Content == "" {
+					t.Errorf("chunk %s has %d characters", s.ChunkID, len(s.Content))
+				}
+			}
+			var want []string
+			for _, i := range tc.want {
+				want = append(want, id(i))
+			}
+			if !slices.Equal(got, want) || len(f["chunks"].([]any)) != len(want) || f["cut"] == nil || len(raw) > topicAgentResultCap {
+				t.Errorf("kept %v, want %v; %d bytes, cut %v", got, want, len(raw), f["cut"])
+			}
+		})
+	}
+}
+
+// JSONB rejects U+0000, and with it the whole answer.
+func TestStepsHaveNoNUL(t *testing.T) {
+	var evt TrajectoryEvent
+	step := answerToolSteps(func(pl map[string]any) { evt, _ = pl["agentTrajectory"].(TrajectoryEvent) })
+	step("decision", "agent_tool_call", "code_exec", map[string]any{"args": "a\x00b", "query": "\x00q", "output": "1\x002\x00"})
+	if evt.Args != "ab" || evt.Query != "q" || evt.Output != "12" {
+		t.Errorf("event = %q %q %q", evt.Args, evt.Query, evt.Output)
 	}
 }

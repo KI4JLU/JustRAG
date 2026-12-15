@@ -930,7 +930,7 @@ func (s *PGStore) AddMessageTx(ctx context.Context, tx pgx.Tx, p AddMessageParam
 	if _, err := tx.Exec(ctx, updateChatSQL, p.ChatID); err != nil {
 		return nil, fmt.Errorf("AddMessage update chat: %w", err)
 	}
-	if err := insertMessageAttachments(ctx, tx, row.ID, p.AttachmentIDs); err != nil {
+	if err := insertMessageAttachments(ctx, tx, row.ID, p.Role, p.AttachmentIDs); err != nil {
 		return nil, err
 	}
 	if err := insertMessageChunkLinks(ctx, tx, row.ID, p.ChatID, p.Sources); err != nil {
@@ -1035,7 +1035,7 @@ func (s *PGStore) SettleTurnAnswer(ctx context.Context, tx pgx.Tx, id string, p 
 			return fmt.Errorf("write enhanced turn question: %w", err)
 		}
 	}
-	if err := insertMessageAttachments(ctx, tx, id, p.AttachmentIDs); err != nil {
+	if err := insertMessageAttachments(ctx, tx, id, "ai", p.AttachmentIDs); err != nil {
 		return err
 	}
 	return insertMessageChunkLinks(ctx, tx, id, p.ChatID, p.Sources)

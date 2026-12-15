@@ -337,7 +337,7 @@ func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream
 				Stage:    "decision",
 				Decision: "agent_tool_call",
 				Reason:   topicAgentFilesReason,
-				Args:     strings.Join(names, ", "),
+				Args:     stripNUL(strings.Join(names, ", ")),
 			}, nil)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
 	"google.golang.org/adk/v2/model"
@@ -135,7 +136,10 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
-	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources}
+	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources, offered: map[string]bool{}}
+	for _, t := range tools {
+		run.offered[t.Name()] = true
+	}
 	instruction := topicAgentInstruction(p)
 	a, err := llmagent.New(llmagent.Config{
 		Name:        topicAgentName,
@@ -351,6 +355,7 @@ type topicAgentRun struct {
 	step       trajectoryEmit
 	sourceBase int
 	onSources  func([]ChatSource)
+	offered    map[string]bool // names of the agent's tools
 
 	// emitMu orders what the callbacks emit (ADK may run the tools of one
 	// response concurrently). It is taken before mu, never while mu is held.
@@ -504,6 +509,11 @@ func (r *topicAgentRun) beforeTool(_ agent.Context, t tool.Tool, args map[string
 	r.toolCalls++
 	r.mu.Unlock()
 	name := t.Name()
+	if !r.offered[name] {
+		// ADK answers a call to an unknown tool itself, without afterTool: its
+		// step would never get a result.
+		return nil, nil
+	}
 	details := map[string]any{"tool": name}
 	if code, ok := args["code"].(string); ok && name == "code_exec" {
 		details["args"] = capTopicAgentOutput(code)
@@ -557,7 +567,11 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 	var shown map[string]any
 	if err == nil && result != nil {
 		var found int
-		shown, found = r.modelResult(result)
+		target := ""
+		if name == "chunk_read" {
+			target, _ = args["chunk_id"].(string)
+		}
+		shown, found = r.modelResult(result, target)
 		details["findings"] = found
 	}
 	if name == "code_exec" && !failed {
@@ -608,8 +622,9 @@ func (r *topicAgentRun) takeStdout(callID string) string {
 // modelResult is result as the model reads it: at most topicAgentResultCap
 // bytes, and retrieved chunks numbered as sources of the answer, so a citation
 // of one resolves like a citation of the inlined rules. Only chunks the model
-// gets become sources. found is their number.
-func (r *topicAgentRun) modelResult(result map[string]any) (shown map[string]any, found int) {
+// gets become sources. found is their number. target is the id of the chunk the
+// call asked for, if it asked for one.
+func (r *topicAgentRun) modelResult(result map[string]any, target string) (shown map[string]any, found int) {
 	left := topicAgentResultCap - topicAgentResultFrame
 	shown = make(map[string]any, len(result)+2)
 	cut := false
@@ -625,9 +640,14 @@ func (r *topicAgentRun) modelResult(result map[string]any) (shown map[string]any
 		}
 	}
 	if chunks, ok := result["chunks"].([]mcp.ResultChunk); ok && len(chunks) > 0 {
-		kept, used := fitChunks(chunks, left)
+		// Best first, or around the requested chunk in document order.
+		at := 0
+		if id, err := uuid.Parse(target); err == nil {
+			at = max(0, slices.IndexFunc(chunks, func(c mcp.ResultChunk) bool { return c.ID == id.String() }))
+		}
+		kept, used, less := fitChunks(chunks, at, left)
 		left -= used
-		cut = cut || len(kept) < len(chunks) || kept[len(kept)-1].Content != chunks[len(kept)-1].Content
+		cut = cut || less
 		found = len(kept)
 		shown["chunks"] = r.numberChunks(kept)
 		shown["cite"] = topicAgentCiteNote
@@ -653,23 +673,40 @@ func (r *topicAgentRun) modelResult(result map[string]any) (shown map[string]any
 	return shown, found
 }
 
-// fitChunks returns the leading chunks (best first) that fit room and the
-// bytes they take. The first is always kept, with its text cut if need be.
-func fitChunks(chunks []mcp.ResultChunk, room int) (kept []mcp.ResultChunk, used int) {
-	for _, c := range chunks {
-		label := mcp.JSONSize(c.ID) + mcp.JSONSize(c.FileName) + topicAgentChunkFrame
-		size := label + mcp.JSONSize(c.Content)
-		if used+size > room {
-			if len(kept) > 0 {
-				break
-			}
-			c.Content = mcp.FitHead(c.Content, room-label)
-			return []mcp.ResultChunk{c}, label + mcp.JSONSize(c.Content)
-		}
-		kept = append(kept, c)
-		used += size
+// fitChunks returns chunks[at] with as many of its neighbours, the closest
+// first and without a gap, as fit room, the bytes they take and whether
+// anything is missing. chunks[at] is always kept, with its text cut if it is
+// too large alone.
+func fitChunks(chunks []mcp.ResultChunk, at, room int) (kept []mcp.ResultChunk, used int, cut bool) {
+	label := func(c mcp.ResultChunk) int {
+		return mcp.JSONSize(c.ID) + mcp.JSONSize(c.FileName) + topicAgentChunkFrame
 	}
-	return kept, used
+	fits := func(i int) bool {
+		if i < 0 || i >= len(chunks) {
+			return false
+		}
+		size := label(chunks[i]) + mcp.JSONSize(chunks[i].Content)
+		if used+size > room {
+			return false
+		}
+		used += size
+		return true
+	}
+	if !fits(at) {
+		c := chunks[at]
+		c.Content = mcp.FitHead(c.Content, room-label(c))
+		return []mcp.ResultChunk{c}, label(c) + mcp.JSONSize(c.Content), true
+	}
+	lo, hi := at, at+1 // chunks[lo:hi] is kept
+	for before, after := true, true; before || after; {
+		if before = before && fits(lo-1); before {
+			lo--
+		}
+		if after = after && fits(hi); after {
+			hi++
+		}
+	}
+	return chunks[lo:hi], used, hi-lo < len(chunks)
 }
 
 func hasFunctionCall(c *genai.Content) bool {
