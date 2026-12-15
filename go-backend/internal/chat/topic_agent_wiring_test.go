@@ -540,6 +540,43 @@ func TestTopicAgentModelErrorAfterStartEndsTurn(t *testing.T) {
 	}
 }
 
+// An empty answer is asked once more; that answer streams and is stored once.
+func TestTopicAgentEmptyAnswerRetryIsStoredOnce(t *testing.T) {
+	files, chunks := smallTopic()
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{emptyTurn(), agentTextTurn("Belege sind Pflicht.")}}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
+	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
+	if strings.Count(out, "Belege sind Pflicht.") != 1 || strings.Contains(out, `"error"`) || strings.Count(out, "data: [DONE]") != 1 {
+		t.Fatalf("answer not streamed once:\n%s", out)
+	}
+	if n := strings.Count(out, `"stage":"topic_agent","decision":"start"`); n != 1 {
+		t.Fatalf("start steps = %d, want 1", n)
+	}
+	if got := storedAnswer(t, tw.h.store).Content; got != "Belege sind Pflicht." {
+		t.Fatalf("stored answer = %q", got)
+	}
+	if n := len(tw.h.store.(*parityStore).added); n != 2 || storedQuestions(tw) != 1 {
+		t.Fatalf("stored %d messages (%d questions), want one question and one answer", n, storedQuestions(tw))
+	}
+}
+
+// Empty twice: exactly one retry, then the error frame.
+func TestTopicAgentEmptyTwiceEndsWithError(t *testing.T) {
+	files, chunks := smallTopic()
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{emptyTurn(), emptyTurn(), agentTextTurn("dritter Versuch")}}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
+	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
+	if n := len(fc.requests()); n != 2 {
+		t.Fatalf("model calls = %d, want 2", n)
+	}
+	if !strings.Contains(out, `"error":"failed to run AI stream"`) || !strings.HasSuffix(out, "data: [DONE]\n\n") || strings.Count(out, "data: [DONE]") != 1 {
+		t.Fatalf("turn not ended with an error:\n%s", out)
+	}
+	if tw.answers.Load() != 0 || storedQuestions(tw) != 1 {
+		t.Fatalf("standard answers = %d, questions = %d", tw.answers.Load(), storedQuestions(tw))
+	}
+}
+
 func storedQuestions(tw *topicWiring) int {
 	users := 0
 	for _, p := range tw.h.store.(*parityStore).added {

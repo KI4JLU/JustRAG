@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -84,7 +85,8 @@ type topicAgentResult struct {
 
 const (
 	// topicAgentMaxSteps caps the model calls that may use tools; one more
-	// call without tools has to answer.
+	// call without tools has to answer (and, when the run ends without any
+	// text, one retry of it).
 	topicAgentMaxSteps = 12
 	// topicAgentOutputCap caps a tool step's Output (and code_exec's Args)
 	// in the trajectory, in bytes.
@@ -170,8 +172,32 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			content("\n\n")
 			separate = false
 		}
-		wrote, respText = true, true
+		respText = true
+		// Whitespace alone is not an answer.
+		wrote = wrote || strings.TrimSpace(text) != ""
 		content(text)
+	}
+	show := func(c *genai.Content, partial bool) {
+		text := answerText(c)
+		if partial {
+			if text != "" {
+				streamed = true
+				write(text)
+			}
+			return
+		}
+		// The final response repeats what its partials streamed; only a
+		// response without partials is shown from it.
+		if !streamed && text != "" {
+			write(text)
+		}
+		// Text written next to tool calls (a preamble) is set off from the
+		// next response's text by a blank line, emitted only before more
+		// text, so never at the start or the end of the answer.
+		if respText && hasFunctionCall(c) {
+			separate = true
+		}
+		streamed, respText = false, false
 	}
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
@@ -183,26 +209,23 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if ev == nil || ev.Author != topicAgentName {
 			continue
 		}
-		text := answerText(ev.Content)
-		if ev.Partial {
-			if text != "" {
-				streamed = true
-				write(text)
+		show(ev.Content, ev.Partial)
+	}
+	// The run ended cleanly without any text: ask once more, without tools.
+	// The model is called directly, so this can neither run a tool nor loop.
+	if runErr == nil && !wrote {
+		if req := run.finalRetry(ctx); req != nil {
+			logctx.From(ctx).Warn("chat.topic_agent.empty_answer_retry", "chat_id", p.ChatID, "kb_id", p.KbID, "steps", run.result().Steps)
+			for resp, err := range m.GenerateContent(runCtx, req, true) {
+				if err != nil {
+					runErr = err
+					break
+				}
+				if resp != nil {
+					show(resp.Content, resp.Partial)
+				}
 			}
-			continue
 		}
-		// The final response repeats what its partials streamed; only a
-		// response without partials is shown from it.
-		if !streamed && text != "" {
-			write(text)
-		}
-		// Text written next to tool calls (a preamble) is set off from the
-		// next response's text by a blank line, emitted only before more
-		// text, so never at the start or the end of the answer.
-		if respText && hasFunctionCall(ev.Content) {
-			separate = true
-		}
-		streamed, respText = false, false
 	}
 	res = run.result()
 	if runErr == nil && !wrote {
@@ -311,6 +334,7 @@ type topicAgentRun struct {
 
 	mu          sync.Mutex
 	modelCalls  int
+	lastReq     *model.LLMRequest // the last model call, for finalRetry
 	toolCalls   int
 	toolCounts  map[string]int
 	codeOutputs []string
@@ -373,12 +397,54 @@ func (r *topicAgentRun) spent() bool {
 	return r.modelCalls > topicAgentMaxSteps
 }
 
+// withoutTools is cfg for a call that has to answer: no tools, and the system
+// instruction says so. cfg itself is not changed. The instruction exists in
+// this request only, never in the conversation.
+func withoutTools(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig {
+	var out genai.GenerateContentConfig
+	if cfg != nil {
+		out = *cfg
+	}
+	out.Tools, out.ToolConfig = nil, nil
+	sys := &genai.Content{}
+	if out.SystemInstruction != nil {
+		sys.Role = out.SystemInstruction.Role
+		sys.Parts = slices.Clone(out.SystemInstruction.Parts)
+	}
+	sys.Parts = append(sys.Parts, genai.NewPartFromText("\n"+prompts.TopicAgentFinalBlock))
+	out.SystemInstruction = sys
+	return &out
+}
+
+// finalRetry returns the last model call again, without tools, and counts it
+// as a step; nil when the run made none or the turn was cancelled (ADK may
+// end a cancelled run without an error).
+func (r *topicAgentRun) finalRetry(ctx context.Context) *model.LLMRequest {
+	if ctx.Err() != nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastReq == nil {
+		return nil
+	}
+	r.modelCalls++
+	req := *r.lastReq
+	req.Config = withoutTools(req.Config)
+	return &req
+}
+
 // beforeModel counts the call. Past topicAgentMaxSteps the call goes
-// without tools; a call after that one ends the run.
+// without tools and with prompts.TopicAgentFinalBlock; a call after that one
+// ends the run.
 func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
 	r.mu.Lock()
 	r.modelCalls++
 	n := r.modelCalls
+	if n <= topicAgentMaxSteps+1 {
+		last := *req // before the final block is added
+		r.lastReq = &last
+	}
 	r.mu.Unlock()
 	switch {
 	case n > topicAgentMaxSteps+1:
@@ -386,9 +452,8 @@ func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*mo
 		r.modelCalls-- // not made
 		r.mu.Unlock()
 		return nil, errTopicAgentStepLimit
-	case n > topicAgentMaxSteps && req.Config != nil:
-		req.Config.Tools = nil
-		req.Config.ToolConfig = nil
+	case n > topicAgentMaxSteps:
+		req.Config = withoutTools(req.Config)
 	}
 	return nil, nil
 }

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"google.golang.org/adk/v2/model"
+
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/codeexec"
@@ -234,8 +236,32 @@ func TestTopicAgentStepLimit(t *testing.T) {
 	if withTools != topicAgentMaxSteps || len(reqs) != topicAgentMaxSteps+1 {
 		t.Fatalf("model calls = %d (with tools %d), want %d with tools then one without", len(reqs), withTools, topicAgentMaxSteps)
 	}
-	if len(reqs[len(reqs)-1].Tools) != 0 {
+	last := reqs[len(reqs)-1]
+	if len(last.Tools) != 0 {
 		t.Fatal("last call still offered tools")
+	}
+	// Only the last call is told that the tools are gone, once and in the
+	// system message; the conversation gets no extra user message.
+	for i, r := range reqs {
+		want := 0
+		if i == len(reqs)-1 {
+			want = 1
+		}
+		if got := strings.Count(requestJSON(r), "no more tools are available"); got != want {
+			t.Fatalf("request %d has the final instruction %d times, want %d", i, got, want)
+		}
+	}
+	if !strings.Contains(last.Messages[0].Content, prompts.TopicAgentFinalBlock) || last.Messages[0].Role != "system" {
+		t.Fatalf("final instruction not in the system message: %+v", last.Messages[0])
+	}
+	users := 0
+	for _, m := range last.Messages {
+		if m.Role == "user" {
+			users++
+		}
+	}
+	if users != 1 {
+		t.Fatalf("user messages = %d, want only the question", users)
 	}
 	if strings.Join(rec.content, "") != "Fertig." {
 		t.Fatalf("content = %q", rec.content)
@@ -412,5 +438,105 @@ func TestTopicAgentStepOutputStoredAndRedacted(t *testing.T) {
 	}
 	if r := redactTrajectory(evt, nil); r.Output != "" || r.Args != "" {
 		t.Fatalf("redacted = %+v", r)
+	}
+}
+
+func emptyTurn() []ai.StreamChunk {
+	return []ai.StreamChunk{{FinishReason: "stop", Done: true}}
+}
+
+// A run that ends without text is asked exactly once more: same
+// conversation, no tools, the final instruction once. Early and at the limit.
+func TestTopicAgentEmptyAnswerRetriesOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		toolCalls int
+		empty     []ai.StreamChunk
+	}{
+		{"early", 1, emptyTurn()},
+		{"at the limit", topicAgentMaxSteps, emptyTurn()},
+		{"whitespace only", 1, agentTextTurn("\n\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var turns [][]ai.StreamChunk
+			for i := range tc.toolCalls {
+				turns = append(turns, topicToolTurn("call-"+string(rune('a'+i)), "code_exec", `{"code":"print(1)"}`))
+			}
+			turns = append(turns, tc.empty, agentTextTurn("Die Summe ist 1234,56."))
+			fc := &agentFakeClient{turns: turns}
+			var rec topicRecorder
+			starts := 0
+			p := topicAgentTestParams(true)
+			p.OnStart = func() { starts++ }
+			res, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+			if err != nil {
+				t.Fatalf("runTopicAgent: %v", err)
+			}
+			if got := strings.TrimSpace(strings.Join(rec.content, "")); got != "Die Summe ist 1234,56." {
+				t.Fatalf("content = %q", got)
+			}
+			reqs := fc.requests()
+			if want := tc.toolCalls + 2; len(reqs) != want || res.Steps != want {
+				t.Fatalf("model calls = %d, steps = %d, want %d", len(reqs), res.Steps, want)
+			}
+			if res.ToolCalls != tc.toolCalls || len(rec.steps) != tc.toolCalls || starts != 1 {
+				t.Fatalf("tool calls = %d, steps shown = %d, starts = %d", res.ToolCalls, len(rec.steps), starts)
+			}
+			retry := reqs[len(reqs)-1]
+			if len(retry.Tools) != 0 || strings.Count(retry.Messages[0].Content, prompts.TopicAgentFinalBlock) != 1 {
+				t.Fatalf("retry: tools = %v, system = %q", toolNames(retry), retry.Messages[0].Content)
+			}
+			// The tool results are still there, nothing was added.
+			if prev := reqs[len(reqs)-2]; len(retry.Messages) != len(prev.Messages) ||
+				!strings.Contains(retry.Messages[len(retry.Messages)-1].Content, "Summe: 1234.56") {
+				t.Fatalf("retry messages differ from the call before: %d vs %d", len(retry.Messages), len(prev.Messages))
+			}
+		})
+	}
+}
+
+// emptyThenCancelClient answers empty and cancels the turn.
+type emptyThenCancelClient struct {
+	*agentFakeClient
+	cancel context.CancelFunc
+}
+
+func (c emptyThenCancelClient) StreamChatCompletion(ctx context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+	c.cancel()
+	return c.agentFakeClient.StreamChatCompletion(ctx, req)
+}
+
+func TestTopicAgentCancelledEmptyAnswerIsNotRetried(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{emptyTurn(), agentTextTurn("zu spät")}}
+	var rec topicRecorder
+	_, err := topicAgentHandler(emptyThenCancelClient{fc, cancel}, topicAgentRegistry(t)).runTopicAgent(ctx,
+		topicAgentTestParams(true), rec.onContent, rec.onStep)
+	if !errors.Is(err, errTopicAgentNoAnswer) {
+		t.Fatalf("err = %v, want errTopicAgentNoAnswer", err)
+	}
+	if n := len(fc.requests()); n != 1 || len(rec.content) != 0 {
+		t.Fatalf("model calls = %d, content = %q; want no retry after a cancel", n, rec.content)
+	}
+}
+
+// The guard itself: ADK usually reports the cancel as an error, but a run
+// that ended cleanly just before it must not be retried either.
+func TestTopicAgentFinalRetryNeedsLiveContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &topicAgentRun{}
+	if r.finalRetry(ctx) != nil {
+		t.Fatal("retry without a model call")
+	}
+	if _, err := r.beforeModel(nil, &model.LLMRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if r.finalRetry(ctx) == nil || r.modelCalls != 2 {
+		t.Fatalf("live context: want a retry counted as a step, steps = %d", r.modelCalls)
+	}
+	cancel()
+	if r.finalRetry(ctx) != nil || r.modelCalls != 2 {
+		t.Fatalf("cancelled context: want no retry, steps = %d", r.modelCalls)
 	}
 }
