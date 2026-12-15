@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
-import { NoticeDialog, NoticeDialogLink } from '@ki4jlu/design-system';
+import { ChevronDown } from 'lucide-react';
+import { Button, Collapsible, CollapsibleContent, CollapsibleTrigger, NoticeDialog, NoticeDialogLink } from '@ki4jlu/design-system';
 import { API_BASE_URL } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -8,6 +9,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { errorInfo, userErrorMessage } from '../../utils/userErrors';
 import { PolicyClearedContext } from './policyCleared';
 import { LEGAL_PATHS } from '../../routing/legal';
+import { formatDate } from '../../utils/dates';
 
 const POLICY_URL = `${API_BASE_URL}/api/user/policy-acceptance`;
 
@@ -17,6 +19,11 @@ interface PolicyState {
     version: string;
     required: boolean;
     acceptedAt?: string;
+    /** While `required`: the user's newest acceptance of an earlier version, if any. */
+    previousVersion?: string;
+    previousAcceptedAt?: string;
+    /** While `required`: the admin's note on what changed, if set. */
+    changeNote?: string;
 }
 
 /** Re-check at most this often when the tab comes back, so a long-open tab picks up a new version. */
@@ -105,7 +112,14 @@ export function PolicyAcceptanceGate({ children }: { children: ReactNode }) {
             </div>
             {unknown && failed && <PolicyLoadFailedDialog onRetry={load} />}
             {state?.required && (
-                <PolicyAcceptanceDialog key={state.version} version={state.version} onAccept={accept} onStale={() => void load()} />
+                <PolicyAcceptanceDialog
+                    key={state.version}
+                    version={state.version}
+                    previousAcceptedAt={state.previousAcceptedAt}
+                    changeNote={state.changeNote}
+                    onAccept={accept}
+                    onStale={() => void load()}
+                />
             )}
         </PolicyClearedContext.Provider>
     );
@@ -138,20 +152,39 @@ function PolicyLoadFailedDialog({ onRetry }: { onRetry: () => Promise<void> }) {
 
 interface PolicyAcceptanceDialogProps {
     version: string;
+    /**
+     * When the user accepted an earlier version. Set, the notice opens with
+     * why they are asked again: the documents changed since then.
+     */
+    previousAcceptedAt?: string;
+    /** The admin's note on what changed; shown to returning users only. */
+    changeNote?: string;
     /** Stores the acceptance of `version`; rejects with the request's error. */
     onAccept: (version: string) => Promise<void>;
     /** The version changed while the notice was open: load the current one. */
     onStale: () => void;
 }
 
-export function PolicyAcceptanceDialog({ version, onAccept, onStale }: PolicyAcceptanceDialogProps) {
-    const { t } = useTheme();
+export function PolicyAcceptanceDialog({ version, previousAcceptedAt, changeNote, onAccept, onStale }: PolicyAcceptanceDialogProps) {
+    const { t, language } = useTheme();
     const { logout } = useAuth();
     const toast = useToast();
     const [saving, setSaving] = useState(false);
-    // "… sind in den {terms} und der {privacy} beschrieben." — the links sit in the sentence.
-    const [beforeTerms, rest = ''] = t('policyNoticeResponsibility').split('{terms}');
-    const [between, afterPrivacy = ''] = rest.split('{privacy}');
+    // "… in den {terms} und der {privacy} …" — the links sit in the sentence,
+    // in whatever order the translation puts them.
+    const withLegalLinks = (text: string) =>
+        text.split(/(\{terms\}|\{privacy\})/).map((part, i) => {
+            if (part === '{terms}') return <NoticeDialogLink key={i} href={LEGAL_PATHS.terms}>{t('termsOfUseTitle')}</NoticeDialogLink>;
+            if (part === '{privacy}') return <NoticeDialogLink key={i} href={LEGAL_PATHS.privacy}>{t('privacyPolicyTitle')}</NoticeDialogLink>;
+            return part;
+        });
+    const notice = (
+        <>
+            <p>{t('policyNoticeAiSystem')}</p>
+            <p>{t('policyNoticeCheckOutput')}</p>
+            <p>{withLegalLinks(t('policyNoticeResponsibility'))}</p>
+        </>
+    );
 
     const accept = async () => {
         setSaving(true);
@@ -176,22 +209,38 @@ export function PolicyAcceptanceDialog({ version, onAccept, onStale }: PolicyAcc
             open
             title={t('policyNoticeTitle')}
             newTabLabel={t('opensInNewTab')}
-            confirmLabel={t('policyNoticeConfirm')}
+            confirmLabel={t(previousAcceptedAt ? 'policyNoticeConfirmChanged' : 'policyNoticeConfirm')}
             acceptLabel={t('policyNoticeAccept')}
             declineLabel={t('logout')}
             onAccept={accept}
             onDecline={logout}
             pending={saving}
+            // Outside the dialog's description: a screen reader reaches the
+            // toggle as a control instead of hearing it with the text.
+            details={previousAcceptedAt ? (
+                <Collapsible>
+                    <CollapsibleTrigger asChild>
+                        <Button variant="link" size="sm" className="group h-auto gap-1 p-0">
+                            {/* The DS button does not wrap; the German label is wider than a 320 px dialog. */}
+                            <span className="whitespace-normal text-left">{t('policyNoticeReadAgain')}</span>
+                            <ChevronDown aria-hidden className="size-4 transition-transform group-data-[state=open]:rotate-180" />
+                        </Button>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent className="mt-3 flex flex-col gap-3 [&>p]:m-0">{notice}</CollapsibleContent>
+                </Collapsible>
+            ) : undefined}
         >
-            <p>{t('policyNoticeAiSystem')}</p>
-            <p>{t('policyNoticeCheckOutput')}</p>
-            <p>
-                {beforeTerms}
-                <NoticeDialogLink href={LEGAL_PATHS.terms}>{t('termsOfUseTitle')}</NoticeDialogLink>
-                {between}
-                <NoticeDialogLink href={LEGAL_PATHS.privacy}>{t('privacyPolicyTitle')}</NoticeDialogLink>
-                {afterPrivacy}
-            </p>
+            {previousAcceptedAt ? (
+                // A returning user read the notice before: they get what
+                // changed, and the notice itself only on request.
+                <>
+                    <p className="text-on-surface-variant">
+                        {t('policyNoticeChangedText').replace('{date}', formatDate(previousAcceptedAt, language))}
+                    </p>
+                    {changeNote && <p className="whitespace-pre-line">{changeNote}</p>}
+                    <p>{withLegalLinks(t('policyNoticeChangedDocs'))}</p>
+                </>
+            ) : notice}
         </NoticeDialog>
     );
 }

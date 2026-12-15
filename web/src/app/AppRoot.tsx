@@ -20,12 +20,13 @@ import { goToSsoLogin, reloadPage, startSsoReauth } from '../routing/sessionExpi
 import { discardStashedDrafts, stashLiveDrafts } from '../utils/composerDraftStash';
 import { clearStoredSession } from '../components/translator/translatorSessionStorage';
 import { SETUP_PASSWORD_PATH } from '../utils/accountManagement';
-import { isLegalPage } from '../routing/legal';
+import { isPublicPage } from '../routing/legal';
 import { routeFromPath, useAppRoute } from '../routing/navigation';
 // Lazy load
 const Login = lazy(() => import('../pages/Login'));
 const SetupPassword = lazy(() => import('../pages/SetupPassword'));
 const LegalPage = lazy(() => import('../pages/LegalPage').then((m) => ({ default: m.LegalPage })));
+const ChangelogPage = lazy(() => import('../pages/ChangelogPage').then((m) => ({ default: m.ChangelogPage })));
 const AuthenticatedApp = lazy(() => import('./AuthenticatedApp'));
 
 const LoadingFallback = () => (
@@ -70,11 +71,12 @@ export function AppRoot() {
   // in or not (an admin may open a link in their own browser to try it).
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const onSetupPasswordPage = pathname === SETUP_PASSWORD_PATH;
-  // The legal pages: public, the same page signed in or out — rendered before
-  // the login / signed-in split, so neither redirects away from them and the
-  // AI-use notice (inside the signed-in app) never covers them.
+  // The public pages (the legal pages, the changelog): the same page signed in
+  // or out — rendered before the login / signed-in split, so neither redirects
+  // away from them and the AI-use notice (inside the signed-in app) never
+  // covers them.
   const route = useAppRoute();
-  const legalPage = isLegalPage(route.view) ? route.view : null;
+  const publicPage = isPublicPage(route.view) ? route.view : null;
   const router = useRouter();
 
   // Auth state
@@ -108,10 +110,10 @@ export function AppRoot() {
   // URL) unmounts it, since the legal pages are outside it: its unsent composer
   // text is parked as at the end of a session and comes back with the app
   // (utils/composerDraftStash.ts). In render, before the unmount clears it.
-  const [shownLegal, setShownLegal] = useState(legalPage);
-  if (shownLegal !== legalPage) {
-    if (legalPage && !shownLegal && token && user) stashLiveDrafts();
-    setShownLegal(legalPage);
+  const [shownPublic, setShownPublic] = useState(publicPage);
+  if (shownPublic !== publicPage) {
+    if (publicPage && !shownPublic && token && user) stashLiveDrafts();
+    setShownPublic(publicPage);
   }
 
   const applyToken = useCallback((next: string | null) => {
@@ -268,7 +270,7 @@ export function AppRoot() {
     // leave the page.
     // Read off the address bar, not the last render: on Back the URL is
     // already the legal page's while the app is still on screen.
-    if (userRef.current?.authMethod === 'oidc' && !isLegalPage(routeFromPath(router, window.location.pathname).view)
+    if (userRef.current?.authMethod === 'oidc' && !isPublicPage(routeFromPath(router, window.location.pathname).view)
       && startSsoReauth(window.location.pathname + window.location.search)) {
       // The page is going away. Should it still be here after
       // SSO_LEAVE_TIMEOUT_MS — the navigation did not happen, or the browser
@@ -443,8 +445,10 @@ export function AppRoot() {
             * --------------------------------------------------------------- */}
           <ToastProvider muteErrors={areErrorToastsMuted}>
             <Suspense fallback={<LoadingFallback />}>
-              {legalPage ? (
-                <LegalPage page={legalPage} siteConfigs={siteConfigs} />
+              {publicPage === 'changelog' ? (
+                <ChangelogPage siteConfigs={siteConfigs} />
+              ) : publicPage ? (
+                <LegalPage page={publicPage} siteConfigs={siteConfigs} />
               ) : onSetupPasswordPage ? (
                 <SetupPassword siteConfigs={siteConfigs} signedInAs={token && user ? user.username : undefined} onSignOut={handleLogout} />
               ) : (!token || !user) ? (

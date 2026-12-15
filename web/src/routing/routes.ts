@@ -1,4 +1,4 @@
-import { LEGAL_PATHS } from './legal';
+import { LEGAL_PATHS, PUBLIC_PATHS } from './legal';
 import { createRootRoute, createRoute, createRouter, type RouteComponent, type RouterHistory } from '@tanstack/react-router';
 
 /* The app's URL schema (TanStack Router, code-based route tree).
@@ -42,6 +42,8 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const terms = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.terms });
   const privacy = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.privacy });
   const accessibility = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.accessibility });
+  // „Neuigkeiten": what each release brought, public like the legal pages.
+  const changelog = createRoute({ getParentRoute: () => rootRoute, path: PUBLIC_PATHS.changelog });
   const kb = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId' });
   // A chat by its id alone: the chat knows its topic (GET /api/chats/{id}).
   const chat = createRoute({ getParentRoute: () => rootRoute, path: '/c/$chatId' });
@@ -52,7 +54,7 @@ function buildRouteTree(rootComponent: RouteComponent) {
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
-    kb, chat, notifications, feedbackCopy, techReportCopy,
+    changelog, kb, chat, notifications, feedbackCopy, techReportCopy,
   ]);
 }
 
