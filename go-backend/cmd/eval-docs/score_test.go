@@ -37,6 +37,18 @@ func TestScoreDetectsFlag(t *testing.T) {
 	}
 }
 
+func TestScoreCutOffNoteIsFlaggedAndNoHit(t *testing.T) {
+	for _, note := range []string{
+		"\n\n⚠ Bitte prüfen, der Betrag könnte abgeschnitten sein: 9.777,97 € (im Dokument: 19.777,97 €)",
+		"\n\n⚠ Please check, the amount may be cut off: 9.777,97 € (in the document: 19.777,97 €)",
+	} {
+		s := scoreAnswer("Beleg 1: 9.777,97 €"+note, amount(1977797))
+		if !s.Flagged || s.Hits != 0 {
+			t.Errorf("%q: %+v", note, s)
+		}
+	}
+}
+
 func TestScoreKeepsSign(t *testing.T) {
 	s := scoreAnswer("Saldo: -1.234,50 €", amount(-123450))
 	if s.Hits != 1 {

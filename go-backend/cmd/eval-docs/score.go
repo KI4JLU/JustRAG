@@ -21,10 +21,14 @@ type CaseScore struct {
 	Hits    int
 	Total   int
 	Missing []Expected
-	Flagged bool // the answer carries the number-check note (either language)
+	Flagged bool // the answer carries a number-check note (either language)
 }
 
 var flagPrefixes = []string{"⚠ Nicht per Code berechnet: ", "⚠ Not computed by code: "}
+
+// cutOffPrefixes start the note that names amounts which may be cut off. It
+// quotes the document's amount, which is not the answer's.
+var cutOffPrefixes = []string{"⚠ Bitte prüfen, der Betrag könnte abgeschnitten sein: ", "⚠ Please check, the amount may be cut off: "}
 
 // numRun finds whole number tokens; a count matches only a token that is
 // exactly an integer (not a part of 1.300,00).
@@ -36,6 +40,12 @@ func scoreAnswer(answer string, expected []Expected) CaseScore {
 	for _, p := range flagPrefixes {
 		if strings.Contains(answer, p) {
 			s.Flagged = true
+		}
+	}
+	for _, p := range cutOffPrefixes {
+		if i := strings.LastIndex(answer, p); i >= 0 {
+			s.Flagged = true
+			answer = answer[:i]
 		}
 	}
 	amounts := map[int64]bool{}

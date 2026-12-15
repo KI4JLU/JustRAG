@@ -3043,7 +3043,8 @@ var topicAgentNumberCheckTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "rag_topic_agent_number_check_total",
 		Help: "Topic agent answers by number-check outcome: pass (every amount came from code " +
-			"output or a source), flagged (the note was appended), no_amounts.",
+			"output or a source), flagged (the note was appended), cut_off (an amount looks like " +
+			"the tail of a longer one in a document; a note was appended), no_amounts.",
 		ConstLabels: commonLabels,
 	},
 	[]string{"outcome"},
@@ -3086,3 +3087,6 @@ func RecordTopicAgentToolCall(tool string) { topicAgentToolCallsTotal.WithLabelV
 
 // TopicAgentTurnsTotalForTest exposes the turn counter to other test packages.
 func TopicAgentTurnsTotalForTest() *prometheus.CounterVec { return topicAgentTurnsTotal }
+
+// TopicAgentNumberCheckTotalForTest is the same for the number check.
+func TopicAgentNumberCheckTotalForTest() *prometheus.CounterVec { return topicAgentNumberCheckTotal }

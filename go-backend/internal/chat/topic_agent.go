@@ -58,6 +58,9 @@ type topicAgentParams struct {
 	Scope    adkbridge.Scope
 	// CodeTurn is the turn's sandbox; nil = no code_exec.
 	CodeTurn *codeexec.Turn
+	// Layouts are the line-true texts of the attached PDFs (codeTurnFor), for
+	// the number check.
+	Layouts []string
 	// SourceBase is the number of sources the turn already has (inlined
 	// rules, attachments); chunks kb_search or chunk_read return are
 	// numbered after them.
@@ -73,9 +76,11 @@ type topicAgentParams struct {
 
 // topicAgentResult is what the number check and the usage ledger need.
 type topicAgentResult struct {
-	// CodeOutputs is the full stdout of each successful code_exec run, in
-	// order (the stored trajectory keeps only a capped copy).
+	// CodeOutputs is what was computed, in order: the full stdout of each
+	// successful code_exec run and each result of the calculator (the stored
+	// trajectory keeps only a capped copy). CodeRuns counts the former.
 	CodeOutputs []string
+	CodeRuns    int
 	// Steps counts model calls, ToolCalls the tool calls that ran.
 	Steps, ToolCalls int
 	// ToolCounts counts the calls per tool.
@@ -372,6 +377,7 @@ type topicAgentRun struct {
 	toolCalls   int
 	toolCounts  map[string]int
 	codeOutputs []string
+	codeRuns    int
 	sources     []ChatSource
 	sourceNum   map[string]int      // chunk key → source number
 	stdout      map[string][]string // function call id → see keepStdout
@@ -386,6 +392,7 @@ func (r *topicAgentRun) result() topicAgentResult {
 	}
 	return topicAgentResult{
 		CodeOutputs: append([]string(nil), r.codeOutputs...),
+		CodeRuns:    r.codeRuns,
 		Steps:       r.modelCalls,
 		ToolCalls:   r.toolCalls,
 		ToolCounts:  counts,
@@ -559,8 +566,8 @@ const topicAgentCutNote = "Output cut to fit. Ask for less: a narrower query or 
 
 // afterTool records the result of a call and returns the result the model
 // reads (modelResult). Of code_exec, only what the program printed is evidence
-// for the number check and stored with the step; the report around it also
-// holds limits, file names and stderr. Output and arguments are logged at debug
+// for the number check and stored with the step (the report around it also
+// holds limits, file names and stderr), of the calculator its result. Output and arguments are logged at debug
 // level only.
 func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
 	if e, _ := result["error"].(string); e == topicAgentStepsSpentText {
@@ -569,7 +576,12 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 	name := t.Name()
 	_, hasErr := result["error"]
 	failed := err != nil || hasErr
-	stdout := r.takeStdout(ctx.FunctionCallID())
+	computed := r.takeStdout(ctx.FunctionCallID())
+	if name == "calculator" {
+		// Its result alone; the expression is the model's own text.
+		computed, _ = result["result"].(string)
+	}
+	computes := !failed && (name == "code_exec" || name == "calculator")
 	logctx.From(ctx).Debug("topic_agent.tool", "tool", name, "failed", failed, "args", args, "output", result["result"])
 	observability.RecordTopicAgentToolCall(name)
 	r.mu.Lock()
@@ -577,8 +589,11 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 		r.toolCounts = map[string]int{}
 	}
 	r.toolCounts[name]++
-	if name == "code_exec" && !failed {
-		r.codeOutputs = append(r.codeOutputs, stdout)
+	if computes {
+		r.codeOutputs = append(r.codeOutputs, computed)
+		if name == "code_exec" {
+			r.codeRuns++
+		}
 	}
 	r.mu.Unlock()
 
@@ -593,8 +608,8 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 		shown, found = r.modelResult(result, target)
 		details["findings"] = found
 	}
-	if name == "code_exec" && !failed {
-		details["output"] = capTopicAgentOutput(stdout)
+	if computes {
+		details["output"] = capTopicAgentOutput(computed)
 	}
 	r.emitStep("agent_tool_call_result", name, details)
 	return shown, nil

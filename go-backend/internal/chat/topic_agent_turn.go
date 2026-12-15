@@ -46,7 +46,8 @@ func isTopicAgentTurn(ctx context.Context) bool {
 // topicAgentTurn is what the turn log reads back from executeStreamingAnswer.
 type topicAgentTurn struct {
 	result topicAgentResult
-	// check is the number check's outcome: pass, flagged or no_amounts.
+	// check is the number check's outcome: pass, flagged, cut_off or
+	// no_amounts.
 	check string
 	files int
 }
@@ -88,12 +89,13 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 
 	var codeTurn *codeexec.Turn
 	manifest := ""
+	var layouts []string
 	if ChatCodeExecAvailable(ctx, h.siteConfigReader, h.codeExec) {
-		turn, m, terr := h.codeTurnFor(ctx, userID, turnDocumentsFrom(ctx))
+		turn, m, l, terr := h.codeTurnFor(ctx, userID, turnDocumentsFrom(ctx))
 		if terr != nil {
 			log.Warn("chat.topic_agent.code_turn", "error", terr)
 		} else {
-			codeTurn, manifest = turn, m
+			codeTurn, manifest, layouts = turn, m, l
 			codeTurn.LimitText(topicAgentResultCap - topicAgentResultFrame)
 		}
 	}
@@ -130,6 +132,7 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 			Manifest: manifest,
 			Scope:    h.topicAgentScope(ctx, kbID, chatID, userID),
 			CodeTurn: codeTurn,
+			Layouts:  layouts,
 		},
 		topicInline:   len(cc.Sources),
 		topicAgentOut: out,
@@ -154,7 +157,7 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 		"steps", out.result.Steps,
 		"tool_calls", out.result.ToolCalls,
 		"tool_counts", out.result.ToolCounts,
-		"code_runs", len(out.result.CodeOutputs),
+		"code_runs", out.result.CodeRuns,
 		"retrieved_sources", len(out.result.Sources),
 		"files_written", out.files,
 		"inline_tokens", inlineTokens,
@@ -300,26 +303,23 @@ const topicAgentFilesReason = "code_exec_files"
 // the client agree (an appended content frame, as the guard's non-async
 // notice; the async snapshot appends it the same way).
 func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream, p chatResponseParams, answer string, res topicAgentResult) (string, []string) {
-	texts := make([]string, 0, len(p.chatCtx.Sources))
+	sources := make([]string, 0, len(p.chatCtx.Sources))
 	for _, s := range p.chatCtx.Sources {
-		texts = append(texts, s.Content)
+		sources = append(sources, s.Content)
 	}
+	// The line-true texts first: the cut-off note quotes the first match.
+	docs := slices.Clone(p.topicAgent.Layouts)
 	if td := turnDocumentsFrom(ctx); td != nil {
 		// Every document of the conversation: the sandbox mounts those the
 		// context budget left out, too.
 		for _, d := range td.all {
-			texts = append(texts, d.Text)
+			docs = append(docs, d.Text)
 		}
 	}
-	note := h.topicAgentNumberNote(ctx, p.chatID, p.lang, answer, res.CodeOutputs, texts)
-	check := "pass"
-	switch {
-	case note != "":
-		check = "flagged"
+	note, check := h.topicAgentNumberNote(ctx, p.chatID, p.lang, answer, res.CodeOutputs, sources, docs)
+	if note != "" {
 		answer += note
 		stream.emit(ctx, map[string]string{"content": note})
-	case len(ParseAmountCents(answer)) == 0:
-		check = "no_amounts"
 	}
 
 	var fileIDs []string

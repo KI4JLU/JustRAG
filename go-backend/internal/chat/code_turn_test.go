@@ -32,7 +32,7 @@ func codeTurnHandler() *Handler {
 
 func TestCodeTurnMountsOriginalTextAndTables(t *testing.T) {
 	td := &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: "inv.pdf", Text: twoTables}}}
-	turn, manifest, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", td)
+	turn, manifest, _, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", td)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestCodeTurnMountsOriginalTextAndTables(t *testing.T) {
 
 func TestCodeTurnNoTables(t *testing.T) {
 	td := &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: "inv.pdf", Text: "just prose"}}}
-	_, manifest, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", td)
+	_, manifest, _, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", td)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestCodeTurnNoTables(t *testing.T) {
 }
 
 func TestCodeTurnNilDocuments(t *testing.T) {
-	turn, manifest, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", nil)
+	turn, manifest, _, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", nil)
 	if err != nil || turn == nil || manifest != "" {
 		t.Fatalf("turn=%v manifest=%q err=%v", turn, manifest, err)
 	}
@@ -72,7 +72,7 @@ func TestCodeTurnNilDocuments(t *testing.T) {
 
 func TestCodeTurnUnloadableOriginalStillGetsDerived(t *testing.T) {
 	td := &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "gone", Name: "x.pdf", Text: twoTables}}}
-	_, manifest, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", td)
+	_, manifest, _, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", td)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestCodeTurnSameNameDocumentsDoNotCollide(t *testing.T) {
 		{DocID: "A1", UserFileID: "f1", Name: "k.pdf", Text: twoTables},
 		{DocID: "A2", UserFileID: "f2", Name: "k.pdf", Text: twoTables},
 	}}
-	turn, manifest, err := h.codeTurnFor(context.Background(), "u1", td)
+	turn, manifest, _, err := h.codeTurnFor(context.Background(), "u1", td)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestCodeTurnUnsafeNameMatchesMounts(t *testing.T) {
 	name := "a/b\x01c.pdf"
 	h := &Handler{libraryFiles: codeTurnFiles{"f1": {ID: "f1", OwnerUserID: "u1", Name: name, Size: 3}}}
 	td := &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: name, Text: twoTables}}}
-	turn, manifest, err := h.codeTurnFor(context.Background(), "u1", td)
+	turn, manifest, _, err := h.codeTurnFor(context.Background(), "u1", td)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,12 +146,12 @@ func TestCodeTurnUnsafeNameMatchesMounts(t *testing.T) {
 func TestCodeTurnIndexFileNamesAreCSVMounts(t *testing.T) {
 	td := &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: "inv.pdf", Text: twoTables}}}
 	h := codeTurnHandler()
-	_, _, err := h.codeTurnFor(context.Background(), "u1", td)
+	_, _, _, err := h.codeTurnFor(context.Background(), "u1", td)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Rebuild the index the way codeTurnFor does and compare with the mounts.
-	turn, _, _ := h.codeTurnFor(context.Background(), "u1", td)
+	turn, _, _, _ := h.codeTurnFor(context.Background(), "u1", td)
 	mounts := map[string]bool{}
 	for _, m := range turn.Mounts() {
 		mounts[m.Name] = true

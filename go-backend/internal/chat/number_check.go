@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -13,8 +14,8 @@ import (
 	"github.com/justrag/go-backend/internal/observability"
 )
 
-// CodeOutputLoader reads the code_exec stdout an earlier turn of a chat
-// stored in its trajectory. *PGStore implements it.
+// CodeOutputLoader reads the code_exec stdout and calculator results the
+// earlier turns of a chat stored in their trajectories. *PGStore implements it.
 type CodeOutputLoader interface {
 	LoadChatCodeOutputs(ctx context.Context, chatID string) ([]string, error)
 }
@@ -259,14 +260,103 @@ func numberCheckNote(lang string, bad []Amount) string {
 	return prefix + strings.Join(names, ", ")
 }
 
-// topicAgentNumberNote runs the number check of a topic-agent answer and
-// returns the note to append ("" = nothing). codeOutputs are this turn's
-// code stdout, texts the attachment and rule/source contents; earlier code
-// outputs of the chat are added here. Earlier answer text is never evidence.
-func (h *Handler) topicAgentNumberNote(ctx context.Context, chatID, lang, answer string, codeOutputs, texts []string) string {
-	if len(ParseAmountCents(answer)) == 0 {
-		observability.RecordTopicAgentNumberCheck("no_amounts")
+const (
+	// cutOffMinCents: below 100,00 a shared ending is too likely a coincidence
+	// (10,00 and 110,00).
+	cutOffMinCents = 100_00
+	// cutOffMaxListed bounds the cut-off note.
+	cutOffMaxListed = 5
+)
+
+// cutOffAmount is an amount of the answer that looks like the end of a longer
+// one in an attached document.
+type cutOffAmount struct {
+	Amount
+	inDocument string // as written there
+}
+
+// cutOffAmounts returns the answer's amounts whose digits are the tail of a
+// longer amount in docs (9.777,97 of 19.777,97) and which neither docs nor
+// sources contain as an amount, in answer order, without duplicates. Code
+// output does not clear them: a program that parsed the document wrongly prints
+// the wrong amount. The sign is ignored.
+func cutOffAmounts(answer string, sources, docs []string) []cutOffAmount {
+	digits := func(a Amount) string { return strconv.FormatInt(abs64(a.Cents), 10) }
+	asked := map[string]bool{}
+	var order []Amount
+	for _, a := range ParseAmountCents(answer) {
+		if d := digits(a); abs64(a.Cents) >= cutOffMinCents && !asked[d] {
+			asked[d] = true
+			order = append(order, a)
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	whole := map[string]bool{}
+	longer := map[string]string{} // digits of the answer's amount → first match
+	for _, s := range sources {
+		for _, a := range ParseAmountCents(s) {
+			whole[digits(a)] = true
+		}
+	}
+	for _, s := range docs {
+		for _, a := range ParseAmountCents(s) {
+			d := digits(a)
+			whole[d] = true
+			for i := 1; i < len(d); i++ {
+				if tail := d[i:]; asked[tail] && longer[tail] == "" {
+					longer[tail] = a.Text
+				}
+			}
+		}
+	}
+	var out []cutOffAmount
+	for _, a := range order {
+		d := digits(a)
+		if longer[d] == "" || whole[d] {
+			continue
+		}
+		in := longer[d]
+		if hasCurrency(a.Text) && !hasCurrency(in) {
+			in += " €" // a ledger names the currency once, in the header
+		}
+		out = append(out, cutOffAmount{Amount: a, inDocument: in})
+	}
+	return out
+}
+
+func hasCurrency(amount string) bool {
+	return strings.ContainsFunc(amount, func(r rune) bool { return r == '€' || unicode.IsLetter(r) })
+}
+
+// cutOffNote is the line that names amounts which may be cut off; "" when cut
+// is empty.
+func cutOffNote(lang string, cut []cutOffAmount) string {
+	if len(cut) == 0 {
 		return ""
+	}
+	prefix, in := "\n\n⚠ Please check, the amount may be cut off: ", "in the document"
+	if strings.HasPrefix(strings.ToLower(lang), "de") {
+		prefix, in = "\n\n⚠ Bitte prüfen, der Betrag könnte abgeschnitten sein: ", "im Dokument"
+	}
+	parts := make([]string, len(cut))
+	for i, c := range cut {
+		parts[i] = c.Text + " (" + in + ": " + c.inDocument + ")"
+	}
+	return prefix + strings.Join(parts, "; ")
+}
+
+// topicAgentNumberNote runs the number check of a topic-agent answer. It
+// returns the note to append ("" = nothing) and the outcome it recorded: pass,
+// flagged, cut_off (wins over flagged) or no_amounts. codeOutputs are what this
+// turn computed, sources the rule and source contents, docs the attached
+// documents' texts; earlier code outputs of the chat are added here. Earlier
+// answer text is never evidence.
+func (h *Handler) topicAgentNumberNote(ctx context.Context, chatID, lang, answer string, codeOutputs, sources, docs []string) (note, outcome string) {
+	defer func() { observability.RecordTopicAgentNumberCheck(outcome) }()
+	if len(ParseAmountCents(answer)) == 0 {
+		return "", "no_amounts"
 	}
 	if h.codeOutputs != nil && chatID != "" {
 		earlier, err := h.codeOutputs.LoadChatCodeOutputs(ctx, chatID)
@@ -275,12 +365,19 @@ func (h *Handler) topicAgentNumberNote(ctx context.Context, chatID, lang, answer
 		}
 		codeOutputs = append(append([]string(nil), codeOutputs...), earlier...)
 	}
-	bad := unsupportedNumbers(answer, codeOutputs, texts)
-	if len(bad) == 0 {
-		observability.RecordTopicAgentNumberCheck("pass")
-		return ""
+	cut := cutOffAmounts(answer, sources, docs)
+	cut = cut[:min(len(cut), cutOffMaxListed)]
+	// An amount the cut-off note names is not listed twice.
+	bad := slices.DeleteFunc(unsupportedNumbers(answer, codeOutputs, slices.Concat(sources, docs)), func(a Amount) bool {
+		return slices.ContainsFunc(cut, func(c cutOffAmount) bool { return abs64(c.Cents) == abs64(a.Cents) })
+	})
+	if len(bad) == 0 && len(cut) == 0 {
+		return "", "pass"
 	}
-	observability.RecordTopicAgentNumberCheck("flagged")
-	logctx.From(ctx).Info("chat.topic_agent.unsupported_numbers", "count", len(bad))
-	return numberCheckNote(lang, bad)
+	logctx.From(ctx).Info("chat.topic_agent.unsupported_numbers", "count", len(bad), "cut_off", len(cut))
+	outcome = "flagged"
+	if len(cut) > 0 {
+		outcome = "cut_off"
+	}
+	return numberCheckNote(lang, bad) + cutOffNote(lang, cut), outcome
 }

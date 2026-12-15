@@ -86,11 +86,11 @@ func (f fakeOutputs) LoadChatCodeOutputs(context.Context, string) ([]string, err
 
 func TestEarlierCodeOutputIsEvidence(t *testing.T) {
 	h := &Handler{codeOutputs: fakeOutputs{out: []string{"sum=7777.77"}}}
-	if note := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil, nil); note != "" {
+	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil, nil, nil); note != "" {
 		t.Fatalf("note %q", note)
 	}
 	h = &Handler{}
-	if note := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil, nil); note == "" {
+	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil, nil, nil); note == "" {
 		t.Fatal("no loader: want flagged")
 	}
 }
