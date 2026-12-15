@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { translations } from '../i18n/translations';
 import type { AppNotification } from './api';
+import { CHANGELOG_ENTRIES } from '../changelog/entries';
 import {
   bellLabel, dayGroupLabel, groupByDay, notificationCopy, pageTime, popoverTime, safeLink,
 } from './notificationCopy';
@@ -159,6 +160,22 @@ describe('notificationCopy', () => {
   it('release names the app and the version', () => {
     expect(notificationCopy(n({ type: 'release', category: 'announcements', data: { version: 'v26.12.1' } }), t, 'Atlas').title)
       .toBe('Neu in Atlas: Version v26.12.1');
+  });
+
+  it('a release with notes shows its headline and opens its changelog entry', () => {
+    // ORACLE: changelog/entries.ts — the entry for the version.
+    const entry = CHANGELOG_ENTRIES[0];
+    const copy = notificationCopy(n({ type: 'release', category: 'announcements', data: { version: entry.version } }), t, 'Atlas', 'de');
+    expect(copy.body).toBe(entry.title.de);
+    expect(copy.action?.target).toEqual({ kind: 'open-changelog', version: entry.version });
+    expect(notificationCopy(n({ type: 'release', category: 'announcements', data: { version: entry.version } }), t, 'Atlas', 'en').body)
+      .toBe(entry.title.en);
+  });
+
+  it('a release without notes keeps the generic body and opens the changelog top', () => {
+    const copy = notificationCopy(n({ type: 'release', category: 'announcements', data: { version: 'v1.0.0' } }), t, 'Atlas');
+    expect(copy.body).toBe(DE.notifReleaseBody);
+    expect(copy.action?.target).toEqual({ kind: 'open-changelog', version: undefined });
   });
 
   it('an unknown type falls back to a neutral title', () => {
