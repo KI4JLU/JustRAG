@@ -1,5 +1,5 @@
 import { memo, useMemo, type ReactNode } from 'react';
-import { AudioLines, MessageSquare, Plus, RotateCw, Trash2 } from 'lucide-react';
+import { AudioLines, MailOpen, MessageSquare, MessageSquareDot, Pencil, Pin, PinOff, Plus, RotateCw, Trash2 } from 'lucide-react';
 import {
   Button,
   SidebarAction,
@@ -27,6 +27,7 @@ import {
   useTranscriptionHistory,
 } from './transcriptionHistory';
 import type { TranscriptEntry } from './transcripts';
+import type { TranscriptPatch } from './types';
 
 /** The fold key of the list; remembered with the other sidebar sections. */
 const FOLD_KEY = 'transcriptions';
@@ -56,12 +57,74 @@ function TranscriptionHistoryPanelComp({ nav, activeId = null }: TranscriptionHi
   const collapsed = useSidebarCollapsed();
   const { state, retry } = useTranscriptionHistory();
   const { onOpenTranscriptionResult, onViewTranscription } = useAppNav();
-  const { showConfirm } = useModalContext();
+  const { showConfirm, showPrompt } = useModalContext();
   const toast = useToast();
   const folds = useFoldedSections();
-  const groups = useMemo(() => groupByAge(state.transcripts), [state.transcripts]);
+  // As the chats: the pinned transcripts on top in „Angepinnt", the others by age below.
+  const pinned = useMemo(() => state.transcripts.filter((entry) => entry.pinned), [state.transcripts]);
+  const groups = useMemo(() => groupByAge(state.transcripts.filter((entry) => !entry.pinned)), [state.transcripts]);
 
-  const open = (entry: TranscriptEntry): void => onOpenTranscriptionResult?.(entry.id);
+  /** Changes a transcript on the server, then reads the list again; a refusal says so. */
+  const update = async (entry: TranscriptEntry, patch: TranscriptPatch, errorKey: string): Promise<void> => {
+    try {
+      await transcriptionHistoryApi().updateTranscript(entry.id, patch);
+    } catch {
+      toast.error(t(errorKey));
+      return;
+    }
+    void refreshTranscriptionHistory();
+  };
+
+  const open = (entry: TranscriptEntry): void => {
+    onOpenTranscriptionResult?.(entry.id);
+    // Opened is read: the dot goes.
+    if (entry.unread) void update(entry, { unread: false }, 'chatReadStateError');
+  };
+
+  const rename = async (entry: TranscriptEntry): Promise<void> => {
+    const next = await showPrompt(t('transcriptionRenamePrompt'), entry.name, t('transcriptionRename'));
+    const name = next?.trim();
+    if (!name || name === entry.name) return;
+    await update(entry, { name }, 'transcriptionRenameError');
+  };
+
+  /** A row's menu, as a chat's in the history: pin, read state, rename, then delete apart. */
+  const actionsOf = (entry: TranscriptEntry) => [
+    entry.pinned
+      ? { label: t('unpinChat'), icon: <PinOff size={16} aria-hidden="true" />, onSelect: () => { void update(entry, { pinned: false }, 'transcriptionPinError'); } }
+      : { label: t('pinChat'), icon: <Pin size={16} aria-hidden="true" />, onSelect: () => { void update(entry, { pinned: true }, 'transcriptionPinError'); } },
+    {
+      label: t(entry.unread ? 'markChatRead' : 'markChatUnread'),
+      icon: entry.unread ? <MailOpen size={16} aria-hidden="true" /> : <MessageSquareDot size={16} aria-hidden="true" />,
+      onSelect: () => { void update(entry, { unread: !entry.unread }, 'chatReadStateError'); },
+    },
+    { label: t('transcriptionRename'), icon: <Pencil size={16} aria-hidden="true" />, onSelect: () => { void rename(entry); } },
+    {
+      label: t('transcriptionDelete'),
+      icon: <Trash2 size={16} aria-hidden="true" />,
+      destructive: true,
+      separatorBefore: true,
+      onSelect: () => { void remove(entry); },
+    },
+  ];
+
+  const row = (entry: TranscriptEntry) => (
+    <SidebarCard
+      key={entry.id}
+      // Exactly a chat row of „Mein Wissen": the chat icon, the title, and at the end the icon
+      // of where it lives (there „Mein Wissen", here „Transkription"); the open one in the primary tint.
+      icon={<MessageSquare />}
+      title={entry.name}
+      indicator={<AudioLines size={16} aria-hidden="true" />}
+      onOpen={() => open(entry)}
+      active={entry.id === activeId}
+      // Not opened yet (or marked so): the DS dot of a finished, unseen entry, as an unread chat's.
+      status={entry.unread ? 'unread' : undefined}
+      statusLabel={entry.unread ? t('transcriptionUnread') : undefined}
+      actionsLabel={t('transcriptionHistoryActions')}
+      actions={actionsOf(entry)}
+    />
+  );
 
   const remove = async (entry: TranscriptEntry): Promise<void> => {
     const name = entry.name;
@@ -121,31 +184,14 @@ function TranscriptionHistoryPanelComp({ nav, activeId = null }: TranscriptionHi
     >
       <ul className="history-panel__groups" data-sidebar-card-groups="">
         <SidebarSection label={t('history')} open={folds.isOpen(FOLD_KEY)} onOpenChange={(next) => folds.setOpen(FOLD_KEY, next)}>
+          {pinned.length > 0 && (
+            <SidebarCardGroup label={t('pinnedChats')}>
+              <SidebarCardList>{pinned.map(row)}</SidebarCardList>
+            </SidebarCardGroup>
+          )}
           {groups.map((group) => (
             <SidebarCardGroup key={group.range} label={t(AGE_LABELS[group.range])}>
-              <SidebarCardList>
-                {group.transcripts.map((entry) => (
-                  <SidebarCard
-                    key={entry.id}
-                    // Exactly a chat row of „Mein Wissen": the chat icon, the title, and at the end the icon
-                    // of where it lives (there „Mein Wissen", here „Transkription"); the open one in the primary tint.
-                    icon={<MessageSquare />}
-                    title={entry.name}
-                    indicator={<AudioLines size={16} aria-hidden="true" />}
-                    onOpen={() => open(entry)}
-                    active={entry.id === activeId}
-                    actionsLabel={t('transcriptionHistoryActions')}
-                    actions={[
-                      {
-                        label: t('transcriptionDelete'),
-                        icon: <Trash2 size={16} aria-hidden="true" />,
-                        destructive: true,
-                        onSelect: () => { void remove(entry); },
-                      },
-                    ]}
-                  />
-                ))}
-              </SidebarCardList>
+              <SidebarCardList>{group.transcripts.map(row)}</SidebarCardList>
             </SidebarCardGroup>
           ))}
           {state.status === 'loading' && state.transcripts.length === 0 && (

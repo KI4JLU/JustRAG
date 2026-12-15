@@ -77,6 +77,10 @@ export interface Job {
   groupName?: string | null;
   /** The file's place in its transcript, from 0. */
   groupOrder?: number;
+  /** The transcript is pinned in the sidebar's „Verlauf" (the same on every file of it). */
+  pinned?: boolean;
+  /** The transcript finished and was not opened yet, or the user marked it unread (as `pinned`). */
+  unread?: boolean;
   filename: string;
   size: number;
   mimeType: string;
@@ -210,6 +214,13 @@ export interface JobCreated {
   upload: UploadTarget;
 }
 
+/** `PATCH /transcripts/{id}`: what the sidebar's menu changes of a transcript. */
+export interface TranscriptPatch {
+  name?: string;
+  pinned?: boolean;
+  unread?: boolean;
+}
+
 /** The routes the queue uses. The default talks to the server; stories and tests hand in a fake. */
 export interface TranscriptionApi {
   fetchConfig(signal?: AbortSignal): Promise<TranscriptionConfig>;
@@ -233,6 +244,8 @@ export interface TranscriptionApi {
   fetchTranscript(id: string, signal?: AbortSignal): Promise<Transcript>;
   /** Deletes a transcript with all its files; also answers when it is gone already. */
   deleteTranscript(id: string): Promise<void>;
+  /** Renames, pins or marks a transcript (read or unread); only the fields given change. */
+  updateTranscript(id: string, patch: TranscriptPatch): Promise<void>;
   /** The summary templates: the built-in ones, then the user's own. */
   listTemplates(signal?: AbortSignal): Promise<Template[]>;
   /** One of the user's own; a built-in cannot be deleted. */

@@ -22,7 +22,8 @@ vi.mock('../../contexts/AppNavContext', () => ({
   useAppNav: () => ({ onOpenTranscriptionResult, onViewTranscription }),
 }));
 const showConfirm = vi.fn(async () => true);
-vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm }) }));
+const showPrompt = vi.fn(async (): Promise<string | null> => null);
+vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm, showPrompt }) }));
 vi.mock('../../hooks/useFoldedSections', () => ({
   useFoldedSections: () => ({ isOpen: () => true, setOpen: () => {}, foldOthers: () => {} }),
 }));
@@ -52,7 +53,16 @@ function job(
 }
 
 function apiWith(jobs: Job[], deleteTranscript = vi.fn(async () => {})): TranscriptionApi {
-  return { listJobs: vi.fn(async () => jobs), deleteTranscript } as unknown as TranscriptionApi;
+  // A transcript's name, pin and read state change on every file of it, as the fake server does.
+  const updateTranscript = vi.fn(async (id: string, patch: { name?: string; pinned?: boolean; unread?: boolean }) => {
+    jobs = jobs.map((one) => ((one.groupId ?? one.id) !== id ? one : {
+      ...one,
+      ...(patch.name !== undefined ? { groupName: patch.name } : {}),
+      ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+      ...(patch.unread !== undefined ? { unread: patch.unread } : {}),
+    }));
+  });
+  return { listJobs: vi.fn(async () => jobs), deleteTranscript, updateTranscript } as unknown as TranscriptionApi;
 }
 
 beforeEach(() => {
@@ -102,7 +112,7 @@ describe('groupByAge', () => {
     date.setDate(date.getDate() - days);
     return date.toISOString();
   };
-  const entry = (id: string, updatedAt: string): TranscriptEntry => ({ id, name: id, updatedAt });
+  const entry = (id: string, updatedAt: string): TranscriptEntry => ({ id, name: id, updatedAt, pinned: false, unread: false });
 
   it('splits by calendar day into today, the last 7 days, the last 30 days and older, leaving empty ranges out', () => {
     const entries = [
@@ -203,6 +213,66 @@ describe('TranscriptionHistoryPanel', () => {
     await renderPanel([]);
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: /transcriptionNew/ }));
     expect(onViewTranscription).toHaveBeenCalled();
+  });
+
+  /** Opens a row's menu and picks an entry of it. */
+  async function pick(rowText: string, item: string) {
+    const row = screen.getByText(rowText).closest('li') ?? document.body;
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(within(row as HTMLElement).getByRole('button', { name: /transcriptionHistoryActions/ }));
+    await user.click(await screen.findByRole('menuitem', { name: item }));
+  }
+
+  // ORACLE: the Atlas proposal's menu of a transcription in „Verlauf": Anpinnen, Als ungelesen markieren,
+  // Transkription umbenennen, a line, Löschen (in red).
+  it('offers pin, read state and rename before delete, as a chat row does', async () => {
+    await renderPanel([job('j1', 'Interview_Beck.m4a', NOW)]);
+    const row = screen.getByText('Interview_Beck').closest('li') ?? document.body;
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(
+      within(row as HTMLElement).getByRole('button', { name: /transcriptionHistoryActions/ }),
+    );
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.map((item) => item.textContent)).toEqual(['pinChat', 'markChatUnread', 'transcriptionRename', 'transcriptionDelete']);
+  });
+
+  it('pins a transcription into „Angepinnt" on top, and unpins it again', async () => {
+    const { api } = await renderPanel([job('a', 'Erste.mp3', NOW), job('b', 'Zweite.mp3', '2026-12-01T10:00:00Z')]);
+    await pick('Zweite', 'pinChat');
+    expect(api.updateTranscript).toHaveBeenCalledWith('b', { pinned: true });
+    const pinnedGroup = (await screen.findByText('pinnedChats')).closest('li') as HTMLElement;
+    expect(within(pinnedGroup).getByText('Zweite')).toBeInTheDocument();
+    await pick('Zweite', 'unpinChat');
+    await waitFor(() => expect(screen.queryByText('pinnedChats')).toBeNull());
+  });
+
+  it('marks a transcription unread with the dot, and read again when it is opened', async () => {
+    const { api } = await renderPanel([job('a', 'Erste.mp3', NOW)]);
+    await pick('Erste', 'markChatUnread');
+    expect(api.updateTranscript).toHaveBeenCalledWith('a', { unread: true });
+    // The DS row describes its controls with the state (the dot itself is decorative).
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Erste' })).toHaveAccessibleDescription(/transcriptionUnread/));
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByText('Erste'));
+    expect(onOpenTranscriptionResult).toHaveBeenCalledWith('a');
+    await waitFor(() => expect(api.updateTranscript).toHaveBeenLastCalledWith('a', { unread: false }));
+  });
+
+  it('renames a transcription with the name asked for, and keeps it when the prompt is left', async () => {
+    const { api } = await renderPanel([job('a', 'Erste.mp3', NOW)]);
+    showPrompt.mockResolvedValueOnce('  Sitzung Fachbereich  ');
+    await pick('Erste', 'transcriptionRename');
+    expect(showPrompt).toHaveBeenCalledWith('transcriptionRenamePrompt', 'Erste', 'transcriptionRename');
+    await waitFor(() => expect(api.updateTranscript).toHaveBeenCalledWith('a', { name: 'Sitzung Fachbereich' }));
+    expect(await screen.findByText('Sitzung Fachbereich')).toBeInTheDocument();
+    showPrompt.mockResolvedValueOnce(null);
+    await pick('Sitzung Fachbereich', 'transcriptionRename');
+    expect(api.updateTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when the server refuses the change', async () => {
+    const { api } = await renderPanel([job('a', 'Erste.mp3', NOW)]);
+    (api.updateTranscript as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('down'));
+    await pick('Erste', 'pinChat');
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('transcriptionPinError'));
   });
 
   it('deletes a transcription after asking, and drops it from the list', async () => {

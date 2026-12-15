@@ -10,6 +10,12 @@ export const transcriptionTranslations = {
         de: 'Audiodateien in Text umwandeln.',
         en: 'Turn audio files into text.',
     },
+    // The sidebar's menu of a transcript (as a chat's)
+    transcriptionRename: { de: 'Transkription umbenennen', en: 'Rename transcription' },
+    transcriptionRenamePrompt: { de: 'Neuer Name für die Transkription:', en: 'New name for the transcription:' },
+    transcriptionRenameError: { de: 'Die Transkription konnte nicht umbenannt werden.', en: 'The transcription could not be renamed.' },
+    transcriptionPinError: { de: 'Die Transkription konnte nicht angepinnt oder gelöst werden.', en: 'The transcription could not be pinned or unpinned.' },
+    transcriptionUnread: { de: 'Neu', en: 'New' },
     transcriptionUnavailable: {
         de: 'Die Transkription ist gerade nicht erreichbar.',
         en: 'Transcription is not available right now.',

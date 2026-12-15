@@ -28,6 +28,7 @@ over `maxFileBytes` is refused in the browser before it is sent; the server chec
 | `DELETE /jobs/{id}` | remove | `204`, also when gone |
 | `GET /transcripts/{groupId}` | one transcript: the group's files and, once every file is `completed`, their joined result (see Transcript) | `Transcript`; `404` when the group has no job |
 | `DELETE /transcripts/{groupId}` | remove a transcript with all its files | `204`, also when gone |
+| `PATCH /transcripts/{groupId}` | the sidebar's menu of a finished transcript: `{ name?, pinned?, unread? }`, only the fields given change (`name` 1 to 255 characters); it does not change `updatedAt` | `204`; `404` when gone, `400` when invalid |
 | `GET /templates` | the summary templates: the built-in ones, then the user's own | `{ templates: Template[] }` |
 | `DELETE /templates/{id}` | one of the user's own templates | `204`; `403` for a built-in one, `404` when gone |
 | `POST /templates` | make a template of the user's own: `{ name, description, structure }` (name 1 to 255 characters, `structure` 1 to 100 blocks, a text up to 5000 characters, a section's `instruction` not empty) | `201 { template }` (own, `builtIn: false`, with its `id`); `400` when invalid |
@@ -42,12 +43,14 @@ over `maxFileBytes` is refused in the browser before it is sent; the server chec
 ## Job
 
 ```
-{ id, groupId | null, groupName | null, groupOrder, filename, size, mimeType, duration | null,
+{ id, groupId | null, groupName | null, groupOrder, pinned, unread, filename, size, mimeType, duration | null,
   status: uploading | queued | transcribing | completed | failed | cancelled,
   progress: { percent | null } | null,
   error: { code, message } | null,
   createdAt, updatedAt, expiresAt | null }
 ```
+
+`pinned` and `unread` belong to the transcript and are the same on every file of it (`PATCH /transcripts/{groupId}`). `unread` turns `true` when the transcript is finished and `false` when the user opens it (the web sends `{ unread: false }`) or marks it read; the sidebar shows such a transcript with a dot, pinned ones in „Angepinnt“ on top. A rename sets `groupName` (for a job without a group, the transcript is the job itself).
 
 `result` (only in `GET /jobs/{id}`, lists leave it out): `{ segments: Segment[], language | null,
 speakerColors? }`, with `Segment = { id, start, end, text, speaker | null }` (seconds from the start of
