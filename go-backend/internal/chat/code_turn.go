@@ -220,6 +220,9 @@ func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocume
 			if n := len(t.CheckRows); n > 0 {
 				fmt.Fprintf(&out, ", %d rows may be totals (check_rows in the index)", n)
 			}
+			if len(t.SignColumns) > 0 {
+				out.WriteString(", signs of the amounts in a column of their own (columns_with_amount_signs in the index)")
+			}
 			out.WriteString("\n")
 		}
 		if p.outside > 0 && mounted[p.txt] {

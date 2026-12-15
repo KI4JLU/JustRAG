@@ -74,6 +74,22 @@ func TestCodeTurnMountsLineTrueText(t *testing.T) {
 }
 
 // Markdown tables come first; their rows are not written a second time.
+// The manifest says where the signs are when the amounts do not have them.
+func TestCodeTurnNamesSignColumn(t *testing.T) {
+	files := codeTurnFiles{"f1": {ID: "f1", OwnerUserID: "u1", Name: "a.pdf", Size: 1}}
+	for _, signs := range []bool{false, true} {
+		layout := "01.01.2025  Miete     1.000,00  S\n02.01.2025  Strom        50,10  H\n03.01.2025  Porto         9,99  S\n"
+		if !signs {
+			layout = strings.NewReplacer("  S\n", "\n", "  H\n", "\n").Replace(layout)
+		}
+		h := &Handler{libraryFiles: files, libraryText: &layoutsByFile{layouts: map[string]string{"f1": layout}}}
+		_, manifest, _, err := h.codeTurnFor(context.Background(), "u1", &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: "a.pdf", Text: "x"}}})
+		if err != nil || !strings.Contains(manifest, "3 rows read from text lines") || strings.Contains(manifest, "columns_with_amount_signs") != signs {
+			t.Errorf("signs %v: %v\n%s", signs, err, manifest)
+		}
+	}
+}
+
 func TestCodeTurnNoSecondCSVOfSameRows(t *testing.T) {
 	h := codeTurnHandler()
 	h.libraryText = &layoutLibText{layout: ledgerLayout}
