@@ -131,7 +131,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPrevi
                         {t('rrAssignPeople')}
                     </Button>
                 </div>
-                <Table>
+                <Table variant="grid">
                     <TableHeader>
                         <TableRow className="hover:bg-transparent">
                             <TableHead wrap="words" className="align-bottom">{t('rrColRight')}</TableHead>

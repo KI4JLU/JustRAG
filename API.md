@@ -161,7 +161,7 @@ The caller's acceptance of the usage policy (AI-use notice, terms, privacy). The
 
 | Method | Path | Access |
 |---|---|---|
-| GET | `/user/policy-acceptance` | authenticated — `{version, required, acceptedAt?}`; `version` is `""` and `required` false while the notice is off |
+| GET | `/user/policy-acceptance` | authenticated — `{version, required, acceptedAt?, previousVersion?, previousAcceptedAt?, changeNote?}`; `version` is `""` and `required` false while the notice is off; while `required`, `previousVersion`/`previousAcceptedAt` name the caller's newest acceptance of an earlier version and `changeNote` is the global-only `policy_acceptance_change_note` (each absent when there is none) |
 | POST | `/user/policy-acceptance` | authenticated — body `{version}`; stores the acceptance (a repeat keeps the first time) and answers like GET; `409 policy_version_changed` when `version` is not the current one or the notice is off, `400` without a version |
 
 ### Notifications
