@@ -504,7 +504,7 @@ func (e *APIError) Error() string {
 
 // ChatCompletion calls the chat/completions endpoint with a 120s timeout.
 func (c *Client) ChatCompletion(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, unaryCompletionTimeout)
 	defer cancel()
 
 	var resp ChatResponse

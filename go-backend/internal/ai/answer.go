@@ -11,6 +11,14 @@ import (
 // one piece.
 const unaryAnswerTemperature = 0.2
 
+// unaryCompletionTimeout bounds one attempt of a completion returned in one
+// piece: Client.ChatCompletion and the collected stream of GenerateAnswer.
+const unaryCompletionTimeout = 120 * time.Second
+
+// collectAnswerTimeout is unaryCompletionTimeout; a var only so tests can
+// lower it.
+var collectAnswerTimeout = unaryCompletionTimeout
+
 // errEmptyAnswerStream is a stream that ended without an error and without any
 // output: the streamed form of a response without choices.
 var errEmptyAnswerStream = errors.New("ai: answer stream ended without output")
@@ -54,9 +62,12 @@ func GenerateAnswer(ctx context.Context, resolver *ConfigResolver, history []Cha
 	}
 }
 
-// collectAnswer runs one answer stream to its end. An aborted stream is an
-// error: its text is truncated output.
+// collectAnswer runs one answer stream to its end, for at most
+// collectAnswerTimeout: a stream has no limit of its own. An aborted stream is
+// an error: its text is truncated output.
 func collectAnswer(ctx context.Context, resolver *ConfigResolver, history []ChatHistoryEntry, prompt, systemPrompt, kbID, effort string) (*CompletionResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, collectAnswerTimeout)
+	defer cancel()
 	events, err := StreamCompletionWithHistory(ctx, resolver, history, prompt, systemPrompt, kbID, effort, unaryAnswerTemperature)
 	if err != nil {
 		return nil, err
@@ -69,7 +80,7 @@ func collectAnswer(ctx context.Context, resolver *ConfigResolver, history []Chat
 			err = event.Err
 		}
 	}
-	// A cancelled stream may close without its terminal event.
+	// A cancelled or timed-out stream may close without its terminal event.
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

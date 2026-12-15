@@ -157,3 +157,31 @@ func TestGenerateAnswer_Cancelled(t *testing.T) {
 		t.Errorf("%d requests, want 1", n)
 	}
 }
+
+// Oracle: an attempt is bounded as a unary completion is. A provider that
+// keeps the stream open cannot hold the request: the attempt ends, is
+// retried, and the caller gets an error rather than the truncated text.
+func TestGenerateAnswer_HangingStreamTimesOut(t *testing.T) {
+	old := collectAnswerTimeout
+	collectAnswerTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { collectAnswerTimeout = old })
+	// The guard only ends the test should the limit be missing.
+	ctx, cancel := context.WithTimeout(WithRetryBaseDelay(context.Background(), time.Millisecond), 10*time.Second)
+	defer cancel()
+	s := &answerServer{reply: func(_ int, w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"abgeschn\"}}]}\n\n")
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}}
+	res, err := GenerateAnswer(ctx, answerResolver(t, s), nil, "q", "s", "", "medium")
+	if !errors.Is(err, context.DeadlineExceeded) || res != nil {
+		t.Errorf("got %v, %v; want context.DeadlineExceeded", res, err)
+	}
+	if ctx.Err() != nil {
+		t.Error("only the caller's deadline ended the stream")
+	}
+	if n := len(s.requests()); n != 3 {
+		t.Errorf("%d requests, want 3", n)
+	}
+}
