@@ -17,17 +17,35 @@ const AtlasIgnoreFile = ".atlasignore"
 // fails the sync instead of being applied half.
 const maxAtlasIgnoreBytes = 64 << 10
 
-// defaultIgnorePatterns keep repository meta files out of every Git source:
+// repoMetaNames are the repository meta files left out of every Git source, in
+// any case and at any depth.
+var repoMetaNames = []string{"readme", "changelog", "license", "contributing"}
+
+// defaultIgnoreRules keep repository meta files out of every Git source:
 // dotfiles and dot-dirs (.github/, .gitlab-ci.yml, .gitignore, .atlasignore,
-// …) and README, CHANGELOG, LICENSE and CONTRIBUTING in any case and with any
-// extension, at any depth. .atlasignore patterns come after them, so a
+// …) and the repoMetaNames files: the bare name, the name with any extension
+// (README.de.md) and document variants (README_en.md, LICENSE-MIT.txt). Only
+// files match, and not every name with that prefix: docs/contributing/ and
+// license_check.go are content. .atlasignore patterns come after them, so a
 // `!pattern` there re-includes one of these.
-var defaultIgnorePatterns = []string{
-	".*",
-	anyCase("readme") + "*",
-	anyCase("changelog") + "*",
-	anyCase("license") + "*",
-	anyCase("contributing") + "*",
+func defaultIgnoreRules() []ignorePattern {
+	var out []ignorePattern
+	add := func(glob string, fileOnly bool) {
+		if ip, ok := parseIgnorePattern(glob); ok {
+			ip.fileOnly = fileOnly
+			out = append(out, ip)
+		}
+	}
+	add(".*", false)
+	for _, name := range repoMetaNames {
+		n := anyCase(name)
+		add(n, true)
+		add(n+".*", true)
+		for _, ext := range []string{"md", "markdown", "txt", "rst"} {
+			add(n+"[-_]*."+anyCase(ext), true)
+		}
+	}
+	return out
 }
 
 // anyCase turns "readme" into "[Rr][Ee][Aa][Dd][Mm][Ee]" so a gitignore
@@ -45,9 +63,10 @@ func anyCase(s string) string {
 
 // ignorePattern is one compiled gitignore line.
 type ignorePattern struct {
-	re      *regexp.Regexp
-	negate  bool // `!pattern`
-	dirOnly bool // `pattern/`
+	re       *regexp.Regexp
+	negate   bool // `!pattern`
+	dirOnly  bool // `pattern/`
+	fileOnly bool // a default that never matches a directory
 }
 
 // IgnoreRules decides which repo paths a Git source leaves out: the default
@@ -66,12 +85,7 @@ type IgnoreRules struct {
 // repo's .atlasignore (nil when the repo has none). Lines that do not compile
 // are skipped.
 func NewIgnoreRules(atlasignore []byte) *IgnoreRules {
-	r := &IgnoreRules{dirs: map[string]bool{}}
-	for _, p := range defaultIgnorePatterns {
-		if ip, ok := parseIgnorePattern(p); ok {
-			r.patterns = append(r.patterns, ip)
-		}
-	}
+	r := &IgnoreRules{patterns: defaultIgnoreRules(), dirs: map[string]bool{}}
 	// git skips a UTF-8 byte order mark at the start of an ignore file.
 	atlasignore = bytes.TrimPrefix(atlasignore, []byte("\xEF\xBB\xBF"))
 	sc := bufio.NewScanner(bytes.NewReader(atlasignore))
@@ -111,7 +125,7 @@ func (r *IgnoreRules) dirExcluded(dir string) bool {
 func (r *IgnoreRules) match(p string, isDir bool) bool {
 	for i := len(r.patterns) - 1; i >= 0; i-- {
 		pt := r.patterns[i]
-		if pt.dirOnly && !isDir {
+		if (pt.dirOnly && !isDir) || (pt.fileOnly && isDir) {
 			continue
 		}
 		if pt.re.MatchString(p) {

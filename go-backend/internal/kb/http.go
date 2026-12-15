@@ -68,6 +68,11 @@ type KBRow struct {
 	ProcessingFileCount int        `json:"processingFileCount"`
 	TurnCount           int        `json:"turnCount"`
 	LastActivityAt      *time.Time `json:"lastActivityAt,omitempty"`
+	// MyLastActivityAt is the caller's own last turn in the KB (any surface),
+	// what the card's „Genutzt" line shows: LastActivityAt is everyone's, which
+	// tells a reader of a shared topic nothing about their own use. Only on
+	// session reads (the per-user columns); nil when the caller never used it.
+	MyLastActivityAt *time.Time `json:"myLastActivityAt,omitempty"`
 	// OldestFileAt is MIN(COALESCE(published_at, created_at)) over the KB's
 	// files — how far back the corpus reaches, so a card can say "covers
 	// documents since 2019" next to the file count. Nil for an empty KB and

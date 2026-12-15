@@ -33,6 +33,15 @@ func TestIgnoreRules(t *testing.T) {
 		{"dot dir in a folder", "", "docs/.drafts/a.md", true},
 		{"atlasignore itself", "", ".atlasignore", true},
 		{"article", "", "docs/a.md", false},
+		{"readme with a language", "", "README.de.md", true},
+		{"readme with a language suffix", "", "README_en.md", true},
+		{"license variant", "", "LICENSE-MIT.txt", true},
+		{"contributing folder", "", "docs/contributing/setup.md", false},
+		{"changelog folder", "", "changelog/2026.md", false},
+		{"licenses folder", "", "licenses/software.md", false},
+		{"name starting with license", "", "src/license_check.go", false},
+		{"folder with a dotted default name", "", "readme.d/a.md", false},
+		{"readme in a contributing folder", "", "contributing/README.md", true},
 		{"name containing readme", "", "docs/how-to-readme.md", false},
 
 		// .atlasignore adds to the defaults.
