@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from 'react';
-import { LEGAL_PATHS } from './legal';
+import { LEGAL_PATHS, PUBLIC_PATHS } from './legal';
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 import type { AppRouter } from './routes';
 import { fromShortId, toShortId } from './shortId';
@@ -7,7 +7,7 @@ import { fromShortId, toShortId } from './shortId';
 /** Views with no parameter of their own. */
 export type PageView =
   | 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator'
-  | 'terms' | 'privacy' | 'accessibility'
+  | 'terms' | 'privacy' | 'accessibility' | 'changelog'
   | 'notifications' | 'transcription';
 
 /** The views of one transcript, each its own URL: the preview is the plain path, the others a segment after it. */
@@ -100,6 +100,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
     case '/accessibility': return { view: 'accessibility' };
+    case '/changelog': return { view: 'changelog' };
     case '/kb/$kbId': return withId(params.kbId, (kbId) => ({ view: 'kb', kbId }));
     case '/c/$chatId': return withId(params.chatId, (chatId) => ({ view: 'chat', chatId }));
     case '/kb/$kbId/feedback/$itemId':
@@ -169,6 +170,7 @@ export function useAppNavigate(): AppNavigate {
       }
       case 'files': void navigate({ to: '/files', replace }); return;
       case 'terms': case 'privacy': case 'accessibility': void navigate({ to: LEGAL_PATHS[target.view], replace }); return;
+      case 'changelog': void navigate({ to: PUBLIC_PATHS.changelog, replace }); return;
       case 'kb': void navigate({ to: '/kb/$kbId', params: { kbId: toShortId(target.kbId) }, replace }); return;
       case 'chat':
         void navigate({ to: '/c/$chatId', params: { chatId: toShortId(target.chatId) }, replace, ...(opts?.keepSearch ? { search: true } : {}) });

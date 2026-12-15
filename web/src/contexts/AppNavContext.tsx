@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from 'react';
 import type { TranscriptionTab } from '../routing/navigation';
 import type { SearchChatTarget, SearchSourceTarget } from '../hooks/useSearchNavigation';
 import type { KbSettingsSection, KnowledgeBase } from '../types';
-import type { LegalPageType } from '../pages/LegalPage';
+import type { PublicPageType } from '../routing/legal';
 
 /**
  * Top-level navigation destinations that are reachable from a chrome element
@@ -41,8 +41,8 @@ export interface AppNavContextValue {
   onViewFiles: () => void;
   /** „Mein Profil" — the settings window on its Profil tab. */
   onViewProfile: () => void;
-  /** One of the legal pages, from the user menu's "Hilfe" submenu. */
-  onViewLegal: (page: LegalPageType) => void;
+  /** One of the public pages (legal pages, changelog), from the user menu's "Hilfe" submenu; opens a new tab. */
+  onViewLegal: (page: PublicPageType) => void;
   /*
    * KI-837: THE HEADER SEARCH'S DESTINATIONS. Same criterion as every row
    * above — a jump rendered by the chrome, not by page content — except that
