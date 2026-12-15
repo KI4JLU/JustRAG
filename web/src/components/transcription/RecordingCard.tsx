@@ -118,21 +118,23 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
           proposal's row); the line above it comes from the recording band, so the strip has none. */}
       <CardStrip divider={null} className="flex flex-wrap items-center justify-between gap-4">
         {recording ? (
-          <Button type="button" variant="destructive-outline" onClick={() => void stop()}>
+          <Button type="button" variant="destructive-outline" size="control" onClick={() => void stop()}>
             <Square aria-hidden="true" className="size-4" />
             {t('transcriptionRecordStop')}
           </Button>
         ) : (
+          // The main action of the card: the primary colour (red stays for stopping and the running
+          // recording). `size="control"`: one height with the microphone picker beside it.
           <Button
             type="button"
-            variant="destructive"
+            size="control"
             disabled={blocked}
             onClick={() => {
               setPickerOpen(false);
               void recorder.start();
             }}
           >
-            <span aria-hidden="true" className="size-2.5 rounded-full bg-current" />
+            <Mic aria-hidden="true" className="size-4" />
             {t('transcriptionRecordStart')}
           </Button>
         )}
@@ -146,8 +148,10 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
             recorder.monitor(open);
           }}
         >
+          {/* DS: `outline` has the framed field's border, surface and radius, so the picker reads as a
+              choice field, as in the Atlas proposal; `size="control"` keeps it as tall as the start button. */}
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="outline" className="w-80 max-w-full justify-start" disabled={recording}>
+            <Button type="button" variant="outline" size="control" className="w-80 max-w-full justify-start" disabled={recording}>
               <Mic aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
               <span className="min-w-0 flex-1 truncate text-left">{chosenName}</span>
               <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
