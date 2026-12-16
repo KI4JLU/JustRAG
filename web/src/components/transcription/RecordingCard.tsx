@@ -118,7 +118,17 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
               // The newest level sits at the right edge: no fade there (DS: a level meter keeps 3:1).
               fadeEdges={false}
               deviceId={recorder.deviceId || undefined}
-              height={32}
+              height={40}
+              // Speech averages low over the analysed band (a tenth to a quarter of full scale), so at the
+              // default sensitivity the bars barely move: tripled, a normal voice fills about half to
+              // three quarters of the height (louder clips at the top, 32px of the 40).
+              sensitivity={3}
+              // The Atlas proposal's bars: 4px wide, 3px apart, round (2px), at least 4px high — about 45
+              // over the 320px, instead of the default's dense 3px/1px.
+              barWidth={4}
+              barGap={3}
+              barRadius={2}
+              barHeight={4}
               aria-label={t('transcriptionRecordLevel')}
             />
           </div>
