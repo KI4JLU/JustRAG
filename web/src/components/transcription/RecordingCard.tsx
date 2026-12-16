@@ -100,7 +100,7 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
         // DS: a band across the card on the card's own surface (CardStrip, its line below); the state's
         // emblem is a round IconTile with a halo (`my-2`: the halo is a shadow and takes no room).
         <CardStrip className="flex flex-col items-center gap-3 text-center">
-          <IconTile tone="primary" size="2xl" shape="circle" halo className="my-2">
+          <IconTile tone="primary" size="3xl" shape="circle" halo className="my-2">
             <Mic />
           </IconTile>
           <span className="font-headline-md text-headline-md font-semibold tabular-nums text-on-surface" role="timer" aria-live="off">
