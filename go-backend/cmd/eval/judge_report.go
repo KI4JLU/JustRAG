@@ -1,0 +1,162 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/config"
+	"github.com/justrag/go-backend/internal/database"
+	"github.com/justrag/go-backend/internal/eval"
+)
+
+// --judge-report / --judge-report-out: offline coverage judging of an
+// existing report. For every question with ExpectedPoints and a stored
+// Judge.Answer it sets Judge.Coverage and recomputes the aggregates. Nothing
+// is searched or answered again. The summary prints counts only: question
+// sets and answers are confidential.
+
+// validateJudgeReportFlags checks that both paths were given, that no other
+// mode was asked for, and that the output is not the input.
+func validateJudgeReportFlags(in, out, golden, pairwiseA string) error {
+	switch {
+	case in == "":
+		return fmt.Errorf("--judge-report-out given without --judge-report")
+	case out == "":
+		return fmt.Errorf("--judge-report requires --judge-report-out")
+	case golden != "":
+		return fmt.Errorf("--judge-report cannot be combined with --golden")
+	case pairwiseA != "":
+		return fmt.Errorf("--judge-report cannot be combined with --pairwise-a")
+	case filepath.Clean(in) == filepath.Clean(out):
+		return fmt.Errorf("--judge-report-out must not overwrite the input report")
+	}
+	return nil
+}
+
+// judgeReportResult counts what judgeReportAnswers did.
+type judgeReportResult struct {
+	WithPoints int // questions with expected points
+	Judged     int // coverage set
+	Failed     int // judge call failed (entry in JudgeErrors)
+	NoAnswer   int // expected points but no stored answer
+}
+
+// judgeReportAnswers scores the stored answers of rep in place. A failed
+// judge call keeps the answer, is recorded in JudgeErrors and the run goes
+// on. Aggregates are recomputed with the report's own K.
+func judgeReportAnswers(ctx context.Context, completer eval.Completer, rep *eval.Report) judgeReportResult {
+	var res judgeReportResult
+	judge := eval.NewJudge(completer)
+	for i := range rep.Questions {
+		qr := &rep.Questions[i]
+		if len(qr.Question.ExpectedPoints) == 0 {
+			continue
+		}
+		res.WithPoints++
+		if qr.Judge == nil || qr.Judge.Answer == "" {
+			res.NoAnswer++
+			continue
+		}
+		c, warnings, err := judge.Coverage(ctx, qr.Question, qr.Judge.Answer)
+		qr.Judge.JudgeWarnings = append(qr.Judge.JudgeWarnings, warnings...)
+		if err != nil {
+			qr.Judge.JudgeErrors = append(qr.Judge.JudgeErrors, fmt.Sprintf("coverage: %v", err))
+			res.Failed++
+			continue
+		}
+		qr.Judge.Coverage = &c
+		res.Judged++
+	}
+	rep.Aggregate = eval.Aggregate(rep.Questions, rep.K)
+	rep.RouteAggregates = eval.AggregateByRoute(rep.Questions, rep.K)
+	rep.OrchestratorAggregates = eval.AggregateByOrchestrator(rep.Questions, rep.K)
+	rep.TurnKindAggregates = eval.AggregateByTurnKind(rep.Questions, rep.K)
+	return res
+}
+
+// writeJudgeReportSummary prints counts and the mean, never question or
+// answer text.
+func writeJudgeReportSummary(w io.Writer, res judgeReportResult, rep *eval.Report, in, out, judgeModel string) error {
+	model := judgeModel
+	if model == "" {
+		model = "(the default chat model)"
+	}
+	mean := "n/a"
+	if rep.Aggregate.MeanCoverage != nil {
+		mean = fmt.Sprintf("%.3f", *rep.Aggregate.MeanCoverage)
+	}
+	_, err := fmt.Fprintf(w, `Coverage judge over a stored report
+  report        = %s
+  written to    = %s
+  judge model   = %s
+  questions with expected points = %d
+  judged                         = %d
+  failed judge calls             = %d
+  without an answer              = %d
+  mean coverage                  = %s
+`, in, out, model, res.WithPoints, res.Judged, res.Failed, res.NoAnswer, mean)
+	return err
+}
+
+// writeReportJSON writes rep to path, readable by the owner only: the report
+// holds the stored answers.
+func writeReportJSON(path string, rep *eval.Report) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	if err := eval.WriteJSONReport(f, *rep); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return f.Close()
+}
+
+// runJudgeReportMode is the entrypoint for --judge-report.
+func runJudgeReportMode(in, out, judgeModel string, w io.Writer) error {
+	rep, err := readReportFile(in)
+	if err != nil {
+		return err
+	}
+	kbID := pairwiseKBID(rep)
+	if kbID == "" {
+		return fmt.Errorf("the report carries no kb_id — the judge model is resolved per KB")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("config load: %w", err)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	db, err := database.Connect(ctx, cfg.DB, cfg.VectorDB)
+	if err != nil {
+		return fmt.Errorf("database connect: %w", err)
+	}
+	defer db.Main.Close()
+	if db.Vector != db.Main {
+		defer db.Vector.Close()
+	}
+
+	completer := judgeCompleterAdapter{
+		resolver:      ai.NewConfigResolver(ai.NewStore(db.Main)),
+		kbID:          kbID,
+		modelOverride: judgeModel,
+	}
+	res := judgeReportAnswers(ctx, completer, rep)
+	if res.Failed > 0 {
+		slog.Warn("judge-report: some judge calls failed", "failed", res.Failed)
+	}
+	if err := writeReportJSON(out, rep); err != nil {
+		return err
+	}
+	return writeJudgeReportSummary(w, res, rep, in, out, judgeModel)
+}
