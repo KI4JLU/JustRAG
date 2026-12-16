@@ -317,10 +317,13 @@ describe('TranscriptionResultView: the Export tab', () => {
     expect(container.querySelector('audio')).toBe(audio);
   });
 
-  /** Opens the format menu of the download button and picks a format. */
+  /** Opens the row of formats above the download button (its chevron) and picks one. */
   async function pickFormat(label: string) {
-    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportChooseFormat' }));
-    await userEvent.click(await screen.findByRole('menuitemradio', { name: label }));
+    const chevron = screen.getByRole('button', { name: 'transcriptionExportChooseFormat' });
+    if (chevron.getAttribute('aria-expanded') !== 'true') await userEvent.click(chevron);
+    const formats = screen.getByRole('group', { name: 'transcriptionExportChooseFormat' });
+    await userEvent.click(within(formats).getByRole('button', { name: label }));
+    expect(within(formats).getByRole('button', { name: label })).toHaveAttribute('aria-pressed', 'true');
   }
 
   /** Chooses a document in the list of the tab (the summary starts it). */
@@ -515,6 +518,35 @@ describe('TranscriptionResultView: the summary', () => {
     expect(copied).not.toContain('**');
   });
 
+  // ORACLE: the Atlas proposal's ↻ at the end of the preview's title — off until there is a summary,
+  // then „Zusammenfassung neu generieren" after a question naming its template; „Abbrechen" keeps it.
+  it('writes a finished summary again from the preview title, after a question', async () => {
+    // Long enough to see the button off while the summary is written again.
+    await openSummary({ summaryMs: 150 });
+    const refresh = await screen.findByRole('button', { name: 'transcriptionPreviewRefresh' });
+    expect(refresh).toBeDisabled();
+    await create();
+    await screen.findByText('Evaluation', { selector: 'strong' });
+    const regenerate = screen.getByRole('button', { name: 'transcriptionSummaryRegenerate' });
+    expect(regenerate).toBeEnabled();
+
+    showConfirm.mockResolvedValueOnce(false);
+    await userEvent.click(regenerate);
+    expect(showConfirm).toHaveBeenLastCalledWith(
+      'transcriptionSummaryRegenerateConfirm',
+      'transcriptionSummaryRegenerateTitle',
+      { tone: 'destructive', confirmLabel: 'transcriptionSummaryRegenerateAction' },
+    );
+    expect(screen.getByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
+    expect(screen.queryByText('transcriptionSummaryWorking')).toBeNull();
+
+    showConfirm.mockResolvedValueOnce(true);
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionSummaryRegenerate' }));
+    // While it is written again the button is off, then the new summary stands there.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'transcriptionPreviewRefresh' })).toBeDisabled());
+    expect(await screen.findByRole('button', { name: 'transcriptionSummaryRegenerate' })).toBeEnabled();
+  });
+
   it('keeps the summary when the tab changes', async () => {
     await openSummary();
     await create();
@@ -534,16 +566,16 @@ describe('TranscriptionResultView: the summary', () => {
   it('deletes a template of the user’s own after a question, and offers none for a built-in one', async () => {
     await openSummary();
     await userEvent.click(await screen.findByRole('button', { name: /Standard-Protokoll/ }));
-    await screen.findByText('Vorlesung kurz');
+    await screen.findByText('Mein Sitzungsprotokoll');
     // Only the user's own template has a trash.
     expect(screen.getAllByRole('button', { name: 'transcriptionTemplateDelete' })).toHaveLength(1);
 
     showConfirm.mockResolvedValueOnce(false);
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateDelete' }));
-    expect(screen.getByText('Vorlesung kurz')).toBeInTheDocument();
+    expect(screen.getByText('Mein Sitzungsprotokoll')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateDelete' }));
-    await waitFor(() => expect(screen.queryByText('Vorlesung kurz')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Mein Sitzungsprotokoll')).toBeNull());
     expect(showConfirm).toHaveBeenLastCalledWith('transcriptionTemplateDeleteConfirm', 'transcriptionTemplateDeleteTitle', {
       tone: 'destructive',
       confirmLabel: 'transcriptionDelete',
@@ -715,7 +747,7 @@ describe('TranscriptionResultView: the summary', () => {
     it('changes a template of the user’s own in place, and does not touch the other templates', async () => {
       await openSummary();
       await change();
-      await userEvent.click(within(templateCard('Vorlesung kurz')).getByRole('button', { name: 'transcriptionTemplateAdaptNamed' }));
+      await userEvent.click(within(templateCard('Mein Sitzungsprotokoll')).getByRole('button', { name: 'transcriptionTemplateAdaptNamed' }));
       await userEvent.clear(nameField());
       await userEvent.type(nameField(), 'Vorlesung v2');
       await save();
@@ -723,7 +755,7 @@ describe('TranscriptionResultView: the summary', () => {
       // The same template (its id), not a copy.
       expect(window.localStorage.getItem('transcriptionTemplate')).toBe('eigene-vorlage');
       await change();
-      expect(screen.queryByText('Vorlesung kurz')).toBeNull();
+      expect(screen.queryByText('Mein Sitzungsprotokoll')).toBeNull();
       expect(templateCard('Interview')).toBeInTheDocument();
       expect(screen.getAllByRole('button', { name: 'transcriptionTemplateDelete' })).toHaveLength(1);
     });

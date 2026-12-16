@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
-import { ChevronDown, ClosedCaption, Code, Copy, Download, MessagesSquare, Summary } from 'lucide-react';
+import { ChevronDown, ChevronUp, ClosedCaption, Code, Copy, Download, MessagesSquare, RefreshCw, Summary } from 'lucide-react';
 import {
   Alert,
   AlertAction,
@@ -8,13 +8,9 @@ import {
   ButtonGroup,
   Card,
   CardStrip,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
   Eyebrow,
   Grid,
+  IconAction,
   IconTile,
   Item,
   ItemContent,
@@ -24,6 +20,7 @@ import {
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
+import { useModalContext } from '../../contexts/ModalContext';
 import { copyToClipboard } from '../../utils/clipboard';
 import { blockTitle, type SpeakerBlock } from './blocks';
 import { documentDocx, documentPdf, markdownPlainText } from './exportDocuments';
@@ -135,9 +132,13 @@ const DOCUMENT_KEYS: Record<DocumentId, string> = {
 export function ExportPanel({ filename, language, duration, segments, blocks, speakerName, summary, sample = false, onAddAudio }: ExportPanelProps) {
   const { t, language: uiLanguage } = useTheme();
   const toast = useToast();
+  const { showConfirm } = useModalContext();
   const [document, setDocument] = useState<DocumentId>('summary');
   const [formats, setFormats] = useState<Record<DocumentId, ExportFormat>>({ summary: 'docx', full: 'docx', subtitles: 'srt', raw: 'json' });
   const [busy, setBusy] = useState(false);
+  // The chevron beside the download shows the formats as a row of chips above it (ki-chat, the Atlas proposal).
+  const [formatsOpen, setFormatsOpen] = useState(false);
+  const formatsId = useId();
   // „Ändern“ on the summary: the templates stand in the place of the preview until one is used or left.
   const [choosingTemplate, setChoosingTemplate] = useState(false);
   // „Neue Vorlage“ / „Anpassen“: the editor takes the whole tab until the template is saved or left.
@@ -146,6 +147,22 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
   const title = blockTitle(filename);
 
   const summaryMarkdown = summary.summary?.markdown ?? '';
+  // ↻ writes the summary again: only a finished one of a real transcript, not while one is being written.
+  const canRegenerate = !sample && document === 'summary' && summary.summary !== null && summary.status !== 'generating';
+
+  const regenerate = async (): Promise<void> => {
+    if (!summary.summary || !summary.template) return;
+    const time = new Date(summary.summary.generatedAt).toLocaleString(uiLanguage === 'de' ? 'de-DE' : 'en-GB', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+    const confirmed = await showConfirm(
+      t('transcriptionSummaryRegenerateConfirm').replace('{time}', time).replace('{name}', summary.template.name),
+      t('transcriptionSummaryRegenerateTitle'),
+      { tone: 'destructive', confirmLabel: t('transcriptionSummaryRegenerateAction') },
+    );
+    if (confirmed) summary.generate();
+  };
 
   /** What the preview shows and the copy takes: the text of the document in the chosen format. */
   const preview = (() => {
@@ -268,7 +285,9 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
           </ChoiceGroup>
         </div>
       </Card>
-      <Card className="flex flex-col overflow-hidden">
+      {/* As in ki-chat: as high as the list beside it (622px), the preview scrolling inside it, so the
+          download at its foot is always in view. The template picker takes the height it needs. */}
+      <Card className={document === 'summary' && choosingTemplate ? 'flex flex-col overflow-hidden' : 'flex h-[622px] flex-col overflow-hidden'}>
         {document === 'summary' && choosingTemplate ? (
           <TemplatePicker
             templates={summary.templates.list}
@@ -302,17 +321,32 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
             </AlertDescription>
             {onAddAudio && (
               <AlertAction>
-                <Button type="button" variant="link" onClick={onAddAudio}>
+                {/* DS `ghost-primary` + `control`: 14px in the primary colour, a quiet fill on hover instead of
+                    an underline (the Atlas proposal), the 44px target. `-mr-5` gives back its side padding,
+                    so the label ends at the strip's inset. */}
+                <Button type="button" variant="ghost-primary" size="control" className="-mr-5" onClick={onAddAudio}>
                   {t('transcriptionSampleAddAudio')}
                 </Button>
               </AlertAction>
             )}
           </Alert>
         )}
-        <CardStrip>
+        {/* The preview's title and, at its end, the Atlas proposal's ↻: it writes a finished summary again
+            (after a question, the summary it replaces is gone); with nothing to write again it is off —
+            the other documents are made from the transcript and always current. */}
+        <CardStrip className="flex items-center justify-between gap-4 py-2.5">
           <Eyebrow>
             {sample ? t('transcriptionSamplePreview').replace('{document}', t(DOCUMENT_KEYS[document])) : t('transcriptionExportPreview')}
           </Eyebrow>
+          <IconAction
+            size="icon-sm"
+            variant="ghost"
+            label={t(canRegenerate ? 'transcriptionSummaryRegenerate' : 'transcriptionPreviewRefresh')}
+            disabled={!canRegenerate}
+            onClick={() => void regenerate()}
+          >
+            <RefreshCw aria-hidden="true" className="size-4" />
+          </IconAction>
         </CardStrip>
         {document === 'summary' ? (
           <SummaryPane controller={summary} onChangeTemplate={() => setChoosingTemplate(true)} sample={sample} />
@@ -321,7 +355,7 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region must take the keyboard focus to be scrolled by it
             tabIndex={0}
             aria-label={t('transcriptionExportPreview')}
-            className="m-0 max-h-[60vh] flex-1 overflow-auto whitespace-pre-wrap break-words p-6 font-mono text-sm text-on-surface"
+            className="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-6 font-mono text-sm text-on-surface"
           >
             {preview}
           </pre>
@@ -329,43 +363,54 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
         <CardStrip divider="top" tone="muted" className="mt-auto flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Eyebrow tone="muted">{t('transcriptionExportDownloadAs')}</Eyebrow>
+            {/* Why the download is off, at 12px beside the eyebrow (the Atlas proposal, ki-chat). */}
             {sample ? (
-              <span className="text-sm text-on-surface-variant">{t('transcriptionSampleDownloadLater')}</span>
+              <span className="text-xs text-on-surface-variant">{t('transcriptionSampleDownloadLater')}</span>
             ) : (
               document === 'summary' &&
-              summary.summary === null && <span className="text-sm text-on-surface-variant">{t('transcriptionSummaryNotCreated')}</span>
+              summary.summary === null && <span className="text-xs text-on-surface-variant">{t('transcriptionSummaryNotCreated')}</span>
             )}
           </div>
+          {options.length > 1 && formatsOpen && (
+            // The formats of the document, one pick each (DS Button `chip`, `aria-pressed`); the preview
+            // follows the choice, on the example too.
+            <div id={formatsId} role="group" aria-label={t('transcriptionExportChooseFormat')} className="flex flex-wrap gap-2">
+              {options.map((option) => (
+                <Button
+                  key={option}
+                  type="button"
+                  variant="chip"
+                  aria-pressed={option === format}
+                  onClick={() => setFormats((current) => ({ ...current, [document]: option }))}
+                >
+                  {FORMAT_LABELS[option]}
+                </Button>
+              ))}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-3">
             <ButtonGroup className="min-w-0 flex-1">
-              <Button type="button" className="flex-1" disabled={sample || preview === '' || busy} onClick={() => void download()}>
+              {/* DS `control`: 44px with 14px text; the chevron beside it stretches to the same height (the
+                  group's `items-stretch`), and „Kopieren" takes the same size. */}
+              <Button type="button" size="control" className="flex-1" disabled={sample || preview === '' || busy} onClick={() => void download()}>
                 <Download aria-hidden="true" className="size-4" />
                 {t('transcriptionExportDownload').replace('{format}', FORMAT_LABELS[format])}
               </Button>
               {options.length > 1 && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    {/* The format can be chosen on the example too: its preview follows it. */}
-                    <Button type="button" size="icon" aria-label={t('transcriptionExportChooseFormat')}>
-                      <ChevronDown aria-hidden="true" className="size-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuRadioGroup
-                      value={format}
-                      onValueChange={(next) => setFormats((current) => ({ ...current, [document]: next as ExportFormat }))}
-                    >
-                      {options.map((option) => (
-                        <DropdownMenuRadioItem key={option} value={option}>
-                          {FORMAT_LABELS[option]}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                // Opens and closes the row of formats above (a disclosure: `aria-expanded`, `aria-controls`).
+                <Button
+                  type="button"
+                  size="icon"
+                  aria-label={t('transcriptionExportChooseFormat')}
+                  aria-expanded={formatsOpen}
+                  aria-controls={formatsOpen ? formatsId : undefined}
+                  onClick={() => setFormatsOpen((open) => !open)}
+                >
+                  {formatsOpen ? <ChevronUp aria-hidden="true" className="size-4" /> : <ChevronDown aria-hidden="true" className="size-4" />}
+                </Button>
               )}
             </ButtonGroup>
-            <Button type="button" variant="outline" disabled={sample || preview === ''} onClick={() => void copy()}>
+            <Button type="button" variant="outline" size="control" disabled={sample || preview === ''} onClick={() => void copy()}>
               <Copy aria-hidden="true" className="size-4" />
               {t('transcriptionExportCopy')}
             </Button>

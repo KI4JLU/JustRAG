@@ -75,13 +75,14 @@ export const FAKE_TEMPLATES: Template[] = [
   },
   {
     id: 'eigene-vorlage',
-    name: 'Vorlesung kurz',
-    description: 'Meine Vorlage für Vorlesungsmitschriften.',
+    // The Atlas proposal's example of an own template.
+    name: 'Mein Sitzungsprotokoll',
+    description: 'Meine Vorlage für Sitzungsprotokolle.',
     builtIn: false,
     structure: [
       { type: 'heading', level: 1, text: '{{title}}' },
-      { type: 'section', heading: 'Thema', instruction: 'Nenne das Thema der Vorlesung in einem Satz.' },
-      { type: 'section', heading: 'Begriffe', instruction: 'Liste die eingeführten Fachbegriffe mit einer kurzen Erklärung.' },
+      { type: 'section', heading: 'Thema', instruction: 'Nenne das Thema der Sitzung in einem Satz.' },
+      { type: 'section', heading: 'Beschlüsse', instruction: 'Liste die gefassten Beschlüsse mit einer kurzen Begründung.' },
     ],
   },
 ];

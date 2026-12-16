@@ -364,6 +364,15 @@ export const transcriptionTranslations = {
         en: 'The summary could not be made. Please try again.',
     },
     transcriptionSummaryNotCreated: { de: 'Zusammenfassung noch nicht erstellt', en: 'Summary not created yet' },
+    // The button at the end of the preview's title (the Atlas proposal): writes a finished summary again.
+    transcriptionPreviewRefresh: { de: 'Vorschau aktualisieren', en: 'Refresh preview' },
+    transcriptionSummaryRegenerate: { de: 'Zusammenfassung neu generieren', en: 'Generate the summary again' },
+    transcriptionSummaryRegenerateTitle: { de: 'Zusammenfassung neu generieren?', en: 'Generate the summary again?' },
+    transcriptionSummaryRegenerateConfirm: {
+        de: 'Die Zusammenfassung (erstellt {time}) wird durch eine neue nach der Vorlage „{name}“ ersetzt. Das lässt sich nicht rückgängig machen.',
+        en: 'The summary (made {time}) is replaced by a new one from the template “{name}”. This cannot be undone.',
+    },
+    transcriptionSummaryRegenerateAction: { de: 'Neu generieren', en: 'Generate again' },
     // The Export tab before the user has a transcript (`/transcription/export`): an example, as in the Atlas proposal.
     transcriptionExportDescription: {
         de: 'Exportiere das Transkript als Zusammenfassung, Volltext, Untertitel oder Rohdaten.',

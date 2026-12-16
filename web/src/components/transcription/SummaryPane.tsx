@@ -1,4 +1,4 @@
-import { ChevronRight, FileText, Sparkles, TriangleAlert } from 'lucide-react';
+import { ChevronRight, FileUser, Sparkles, TriangleAlert } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -11,6 +11,7 @@ import {
   EmptyMedia,
   EmptyTitle,
   Eyebrow,
+  IconTile,
   LabeledSeparator,
   Markdown,
   Skeleton,
@@ -74,18 +75,21 @@ export function SummaryPane({
           disabled={templates.status !== 'ready' || templates.list.length === 0}
           onClick={onChangeTemplate}
         >
-          <FileText aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
-          <span className="min-w-0 flex-1 truncate text-left font-semibold">
+          {/* A template is a document of the user's: a file with a person (the Atlas proposal's icon). */}
+          <FileUser aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
+          {/* The name and „Ändern" at 14px (the Atlas proposal), on the button's own height. */}
+          <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold">
             {template?.name ?? (templates.status === 'error' ? t('transcriptionTemplatesFailed') : t('transcriptionTemplateNone'))}
           </span>
-          <span className="flex shrink-0 items-center gap-1 text-primary">
+          <span className="flex shrink-0 items-center gap-1 text-sm text-primary">
             {t('transcriptionTemplateChange')}
             <ChevronRight aria-hidden="true" className="size-4" />
           </span>
         </Button>
       </CardStrip>
 
-      <div className="max-h-[60vh] flex-1 overflow-auto p-6">
+      {/* The card's middle: it scrolls inside the card (ki-chat), the template above and the download below stay. */}
+      <div className="min-h-0 flex-1 overflow-auto p-6">
         {templates.status === 'loading' ? (
           <Skeleton className="h-24 w-full" />
         ) : summary ? (
@@ -105,13 +109,19 @@ export function SummaryPane({
             )}
             {/* What will be made stands inside the same dashed frame as the empty state. */}
             <div className="rounded-xl border border-dashed border-outline">
-              <Empty>
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <Sparkles aria-hidden="true" />
+              {/* 10px between the header, the button and „Das wird erstellt" (DS Empty: 24px). */}
+              <Empty className="gap-2.5">
+                {/* The description on two lines, 388px wide and 37px high (the Atlas proposal): 13px on an
+                    18.5px line; the header is let out from the DS 384px to hold it. */}
+                <EmptyHeader className="max-w-[388px]">
+                  {/* As in the Atlas proposal: a 56px circle in the primary tint (DS IconTile 2xl, tint). */}
+                  <EmptyMedia>
+                    <IconTile size="2xl" shape="circle" tone="tint">
+                      <Sparkles aria-hidden="true" />
+                    </IconTile>
                   </EmptyMedia>
                   <EmptyTitle>{t('transcriptionSummaryEmptyTitle')}</EmptyTitle>
-                  <EmptyDescription>
+                  <EmptyDescription className="w-[388px] max-w-full text-[0.8125rem] leading-[18.5px]">
                     {template
                       ? t(sample ? 'transcriptionSampleSummaryHint' : 'transcriptionSummaryEmptyHint').replace('{name}', template.name)
                       : t('transcriptionTemplateNone')}

@@ -66,6 +66,27 @@ describe('TranscriptionSampleExportView', () => {
     expect(screen.getByText('Herunterladen ist möglich, sobald ein Transkript existiert')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Kopieren' })).toBeDisabled();
+    // Nothing of the user's to write again: the preview's ↻ is off.
+    expect(screen.getByRole('button', { name: 'Vorschau aktualisieren' })).toBeDisabled();
+  });
+
+  // ORACLE: ki-chat / the Atlas proposal — the chevron beside the download shows the formats as a row of
+  // buttons above it (DOCX, PDF, Markdown, TXT), the chosen one pressed, and hides them again.
+  it('shows the formats as a row above the download from the chevron, and hides them again', async () => {
+    renderView();
+    const chevron = await screen.findByRole('button', { name: 'Format wählen' });
+    expect(chevron).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('group', { name: 'Format wählen' })).toBeNull();
+    await userEvent.click(chevron);
+    expect(chevron).toHaveAttribute('aria-expanded', 'true');
+    const formats = screen.getByRole('group', { name: 'Format wählen' });
+    expect(chevron).toHaveAttribute('aria-controls', formats.id);
+    expect(within(formats).getAllByRole('button').map((b) => b.textContent)).toEqual(['DOCX', 'PDF', 'Markdown', 'TXT']);
+    expect(within(formats).getByRole('button', { name: 'DOCX' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(within(formats).getByRole('button', { name: 'PDF' }));
+    expect(screen.getByRole('button', { name: 'Als PDF herunterladen' })).toBeDisabled();
+    await userEvent.click(chevron);
+    expect(screen.queryByRole('group', { name: 'Format wählen' })).toBeNull();
   });
 
   it('previews the other documents on the example transcript, still without a download', async () => {
