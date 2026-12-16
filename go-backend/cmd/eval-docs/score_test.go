@@ -30,7 +30,11 @@ func TestScoreMissesWrongAmount(t *testing.T) {
 }
 
 func TestScoreDetectsFlag(t *testing.T) {
-	for _, a := range []string{"x\n\n⚠ Nicht per Code berechnet: 1,00 €", "x\n\n⚠ Not computed by code: 1.00"} {
+	for _, a := range []string{
+		"x\n\n⚠ Nicht per Code berechnet: 1,00 €", "x\n\n⚠ Not computed by code: 1.00",
+		"1,00 €\n\n⚠ Das angehängte Dokument wurde nicht per Code ausgewertet. Bitte die Angaben prüfen.",
+		"1.00\n\n⚠ The attached document was not evaluated by code. Please check the details.",
+	} {
 		if !scoreAnswer(a, amount(100)).Flagged {
 			t.Fatalf("not flagged: %q", a)
 		}

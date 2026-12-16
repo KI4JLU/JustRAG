@@ -21,10 +21,13 @@ type CaseScore struct {
 	Hits    int
 	Total   int
 	Missing []Expected
-	Flagged bool // the answer carries a number-check note (either language)
+	Flagged bool // the answer carries a number-check or unread-document note (either language)
 }
 
-var flagPrefixes = []string{"⚠ Nicht per Code berechnet: ", "⚠ Not computed by code: "}
+var flagPrefixes = []string{
+	"⚠ Nicht per Code berechnet: ", "⚠ Not computed by code: ",
+	"⚠ Das angehängte Dokument wurde nicht per Code ausgewertet.", "⚠ The attached document was not evaluated by code.",
+}
 
 // cutOffPrefixes start the note that names amounts which may be cut off. It
 // quotes the document's amount, which is not the answer's.
