@@ -68,21 +68,30 @@ configs:
         # A container that restarts is back at once: never count it as down.
         server sandbox:8080 resolve max_fails=0;
       }
+      # Whether the last container tried took the connection ("-" if not).
+      map $$upstream_connect_time $$sandbox_connected {
+        default 0;
+        "~[0-9]$" 1;
+      }
       server {
         listen 8080;
         access_log off;
         client_max_body_size 60m;
         location = /v1/runs {
           proxy_pass http://sandbox;
-          # A container that is in use or restarting did not run the code.
-          proxy_next_upstream error timeout http_503 non_idempotent;
+          # Only a container that is in use answers 503. Not `error`: that could
+          # be one that died during the run, and the code would run again.
+          proxy_next_upstream http_503 non_idempotent;
           proxy_connect_timeout 5s;
           proxy_read_timeout 160s;
-          # All of them restarting: say what the app reads as "try again".
-          error_page 502 504 = @busy;
+          error_page 502 504 = @failed;
         }
-        location @busy {
+        # The two answers the app knows: try again, or the run died.
+        location @failed {
           default_type application/json;
+          if ($$sandbox_connected) {
+            return 502 '{"error":"crashed"}';
+          }
           return 503 '{"error":"busy"}';
         }
         location = /healthz {
