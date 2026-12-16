@@ -37,6 +37,8 @@ type templateRole struct {
 	// rules is the set a KB answering in it uses; nil = the catalog's
 	// defaults (templateRulesFor).
 	rules *TemplateRules
+	// requiresReasoning: every answer in the role thinks (RequiresReasoning).
+	requiresReasoning bool
 }
 
 type templateRule struct {

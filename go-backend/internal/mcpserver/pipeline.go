@@ -6,12 +6,17 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chat"
+	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/vector"
 )
 
-// KBPromptReader fetches a KB's custom system prompt (may be nil/absent).
+// KBPromptReader fetches a KB's custom system prompt (may be nil/absent) and
+// whether the role it is compiled from requires reasoning ("" = the KB's
+// active role, the one ask_kb answers in).
 type KBPromptReader interface {
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
+	ChatRoleRequiresReasoning(ctx context.Context, kbID, chatID string) (bool, error)
 }
 
 type pipelineAnswerer struct {
@@ -78,7 +83,7 @@ func (p *pipelineAnswerer) Answer(ctx context.Context, kbID, question, language 
 	chat.EnrichSourceDates(ctx, p.fileDates, chatCtx.Sources)
 
 	// chatCtx.SystemPrompt already embeds the retrieved chunks; question is the raw user turn.
-	completion, err := ai.GenerateCompletion(ctx, p.aiResolver, question, chatCtx.SystemPrompt, kbID, false)
+	completion, err := p.generate(ctx, kbID, question, chatCtx.SystemPrompt)
 	if err != nil {
 		return AnswerResult{}, fmt.Errorf("generate completion: %w", err)
 	}
@@ -92,6 +97,18 @@ func (p *pipelineAnswerer) Answer(ctx context.Context, kbID, question, language 
 		Answer:  answer,
 		Sources: mapSources(chatCtx.Sources),
 	}, nil
+}
+
+// generate answers question from systemPrompt. ask_kb asks for no reasoning,
+// except in a role that requires it.
+func (p *pipelineAnswerer) generate(ctx context.Context, kbID, question, systemPrompt string) (*ai.CompletionResult, error) {
+	required, err := p.promptStore.ChatRoleRequiresReasoning(ctx, kbID, "")
+	if err != nil {
+		logctx.From(ctx).Warn("mcpserver: reading whether the role requires reasoning failed; answering without",
+			"error", err, "kb_id", kbID)
+		required = false
+	}
+	return ai.GenerateAnswer(ctx, p.aiResolver, nil, question, systemPrompt, kbID, kbbehavior.ReasoningLevelFor("", required))
 }
 
 func mapSources(in []chat.ChatSource) []Source {

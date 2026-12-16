@@ -50,6 +50,12 @@ type TemplateInput struct {
 	// rulesOmitted: the body had no "rules" (a client from before template
 	// rules); Update keeps the stored set instead of clearing it.
 	rulesOmitted bool
+	// RequiresReasoning: every answer in the role thinks, whatever the
+	// turn's reasoning toggle says (RequiresReasoning).
+	RequiresReasoning bool `json:"requiresReasoning"`
+	// requiresReasoningOmitted: the body had no "requiresReasoning" (a client
+	// from before the setting); Update keeps the stored value.
+	requiresReasoningOmitted bool
 }
 
 // AdminTemplate is a role template as „Vorlagen" reads it: both languages,
@@ -126,7 +132,7 @@ type TemplateStore struct {
 func NewTemplateStore(pool *pgxpool.Pool) *TemplateStore { return &TemplateStore{pool: pool} }
 
 const templateColumns = `id, icon, is_default, disabled, name_de, name_en, description_de, description_en,
-	prompt_de, prompt_en, cover_from, cover_to, start, rules`
+	prompt_de, prompt_en, cover_from, cover_to, start, rules, requires_reasoning`
 
 // Refresh loads role_templates into this process's catalog (migration 0100
 // fills the table). An empty table leaves the catalog as it is.
@@ -138,7 +144,8 @@ func (s *TemplateStore) Refresh(ctx context.Context) error {
 	roles, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (templateRole, error) {
 		var r templateRole
 		err := row.Scan(&r.id, &r.icon, &r.isDefault, &r.disabled, &r.name.de, &r.name.en,
-			&r.description.de, &r.description.en, &r.prompt.de, &r.prompt.en, &r.coverFrom, &r.coverTo, &r.start, &r.rules)
+			&r.description.de, &r.description.en, &r.prompt.de, &r.prompt.en, &r.coverFrom, &r.coverTo, &r.start, &r.rules,
+			&r.requiresReasoning)
 		return r, err
 	})
 	if err != nil {
@@ -208,7 +215,8 @@ func (s *TemplateStore) List(ctx context.Context) ([]AdminTemplate, error) {
 			disabled bool
 		)
 		err := row.Scan(&t.ID, &t.Icon, &t.IsDefault, &disabled, &t.Name.DE, &t.Name.EN,
-			&t.Description.DE, &t.Description.EN, &t.Prompt.DE, &t.Prompt.EN, &t.Cover.From, &t.Cover.To, &t.Start, &t.Rules, &t.UsedBy)
+			&t.Description.DE, &t.Description.EN, &t.Prompt.DE, &t.Prompt.EN, &t.Cover.From, &t.Cover.To, &t.Start, &t.Rules,
+			&t.RequiresReasoning, &t.UsedBy)
 		t.Enabled = !disabled
 		return t, err
 	})
@@ -266,10 +274,10 @@ func (s *TemplateStore) Create(ctx context.Context, in TemplateInput) (string, e
 			}
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO role_templates (`+templateColumns+`, position)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
 			        (SELECT COALESCE(max(position), -1) + 1 FROM role_templates))`,
 			id, in.Icon, in.IsDefault, !in.Enabled, in.Name.DE, in.Name.EN, in.Description.DE, in.Description.EN,
-			in.Prompt.DE, in.Prompt.EN, in.Cover.From, in.Cover.To, in.Start, in.Rules)
+			in.Prompt.DE, in.Prompt.EN, in.Cover.From, in.Cover.To, in.Start, in.Rules, in.RequiresReasoning)
 		return err
 	})
 	if err != nil {
@@ -297,6 +305,9 @@ func (s *TemplateStore) Update(ctx context.Context, id string, in TemplateInput)
 		if in.rulesOmitted {
 			in.Rules = prev.Rules
 		}
+		if in.requiresReasoningOmitted {
+			in.RequiresReasoning = prev.RequiresReasoning
+		}
 		in, textsChanged = keepTranslation(prev.TemplateInput, in)
 		if wasDefault && !in.IsDefault {
 			return invalid("make another template the default instead")
@@ -308,9 +319,9 @@ func (s *TemplateStore) Update(ctx context.Context, id string, in TemplateInput)
 		}
 		_, err = tx.Exec(ctx, `UPDATE role_templates SET icon = $2, is_default = $3, disabled = $4,
 			name_de = $5, name_en = $6, description_de = $7, description_en = $8, prompt_de = $9, prompt_en = $10,
-			cover_from = $11, cover_to = $12, start = $13, rules = $14, updated_at = now() WHERE id = $1`,
+			cover_from = $11, cover_to = $12, start = $13, rules = $14, requires_reasoning = $15, updated_at = now() WHERE id = $1`,
 			id, in.Icon, in.IsDefault, !in.Enabled, in.Name.DE, in.Name.EN, in.Description.DE, in.Description.EN,
-			in.Prompt.DE, in.Prompt.EN, in.Cover.From, in.Cover.To, in.Start, in.Rules)
+			in.Prompt.DE, in.Prompt.EN, in.Cover.From, in.Cover.To, in.Start, in.Rules, in.RequiresReasoning)
 		return err
 	})
 	if err != nil {

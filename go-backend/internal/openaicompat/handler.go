@@ -21,6 +21,7 @@ import (
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/usage"
@@ -39,6 +40,10 @@ type Store interface {
 	GetKBRole(ctx context.Context, kbID, userID string) (string, error)
 	kbaccess.SelfJoinReader
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
+	// KBRoleRequiresReasoning reports whether the KB's active role requires
+	// reasoning: its answers think although this surface asks for
+	// none.
+	KBRoleRequiresReasoning(ctx context.Context, kbID string) (bool, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -587,6 +592,18 @@ func CapAnswerHistory(history []ai.ChatHistoryEntry) []ai.ChatHistoryEntry {
 	return out
 }
 
+// reasoningEffort is the reasoning level of an answer in kbID: this surface
+// asks for none, except in a role that requires it.
+func (h *Handler) reasoningEffort(ctx context.Context, kbID string) string {
+	required, err := h.store.KBRoleRequiresReasoning(ctx, kbID)
+	if err != nil {
+		logctx.From(ctx).Warn("openaicompat: reading whether the role requires reasoning failed; answering without",
+			"error", err, "kb_id", kbID)
+		return ""
+	}
+	return kbbehavior.ReasoningLevelFor("", required)
+}
+
 // ---------------------------------------------------------------------------
 // Non-streaming path
 // ---------------------------------------------------------------------------
@@ -600,7 +617,7 @@ func (h *Handler) nonStreamResponse(
 	sources []chat.ChatSource,
 	stripMarkers bool,
 ) {
-	result, err := ai.GenerateCompletionWithHistory(ctx, h.aiResolver, history, prompt, systemPrompt, kbID, false)
+	result, err := ai.GenerateAnswer(ctx, h.aiResolver, history, prompt, systemPrompt, kbID, h.reasoningEffort(ctx, kbID))
 	if err != nil {
 		writeAPIError(ctx, w, http.StatusInternalServerError, "failed to generate response")
 		return
@@ -690,7 +707,7 @@ func (h *Handler) streamResponse(
 	defer cancelGen()
 	tracker := chat.NewRunTracker(chat.ChatAnswerDegenerateRunLimit(ctx, h.siteConfig))
 
-	events, err := ai.StreamCompletionWithHistory(genCtx, h.aiResolver, history, prompt, systemPrompt, kbID, "", ai.DefaultAnswerTemperature)
+	events, err := ai.StreamCompletionWithHistory(genCtx, h.aiResolver, history, prompt, systemPrompt, kbID, h.reasoningEffort(ctx, kbID), ai.DefaultAnswerTemperature)
 	if err != nil {
 		// The initial assistant-role chunk has already gone out, so we can't
 		// fall back to an HTTP error. Log for operators and emit an

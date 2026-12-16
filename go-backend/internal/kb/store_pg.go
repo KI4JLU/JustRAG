@@ -928,6 +928,12 @@ func (s *PGStore) GetKBSystemPrompt(ctx context.Context, kbID string) (*string, 
 	return kbbehavior.SystemPrompt(ctx, s.pool, kbID, "")
 }
 
+// KBRoleRequiresReasoning reports whether the KB's active role requires
+// reasoning (kbbehavior.RoleRequiresReasoning): every answer in it thinks.
+func (s *PGStore) KBRoleRequiresReasoning(ctx context.Context, kbID string) (bool, error) {
+	return kbbehavior.RoleRequiresReasoning(ctx, s.pool, kbID, "")
+}
+
 // ---------------------------------------------------------------------------
 // ListAllKBIDs / ListReembedableFilesByKBID — used by reembed-all handler
 // ---------------------------------------------------------------------------
