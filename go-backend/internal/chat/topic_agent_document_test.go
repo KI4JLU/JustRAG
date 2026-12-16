@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/kbaccess"
@@ -253,4 +254,46 @@ func runKBChat(t *testing.T, tw *topicWiring, message string, selected []string,
 		t.Fatalf("executeKBChat: %v\n%s", err, w.Body.String())
 	}
 	return w.Body.String()
+}
+
+// failingRoleStore cannot read the role.
+type failingRoleStore struct{ parityStore }
+
+func (s *failingRoleStore) ChatRoleRequiresReasoning(context.Context, string, string) (bool, error) {
+	return false, errors.New("db down")
+}
+
+// The agent thinks as the standard answer does: at the level the turn asked
+// for, raised to "medium" in a role that requires reasoning; a failed read
+// keeps the turn's level.
+func TestTopicAgentRoleRequiresReasoning(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		store Store
+		body  sendMessageRequest
+		want  string
+	}{
+		{"off, role requires", &reasoningRoleStore{required: true}, sendMessageRequest{}, "medium"},
+		{"off, role does not", &reasoningRoleStore{}, sendMessageRequest{}, ""},
+		{"high, role requires", &reasoningRoleStore{required: true}, sendMessageRequest{ReasoningEnabled: true, ReasoningLevel: "high"}, "high"},
+		{"off, read fails", &failingRoleStore{}, sendMessageRequest{}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files, chunks := smallTopic()
+			tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, store: c.store, seeCitation: true})
+			var asked []string
+			modelFor := tw.h.topicAgent.modelFor
+			tw.h.topicAgent.modelFor = func(ctx context.Context, kbID, reasoning string) (*adkbridge.Model, error) {
+				asked = append(asked, reasoning)
+				return modelFor(ctx, kbID, reasoning)
+			}
+			c.body.Message = "Was gilt?"
+			if out := tw.send(t, c.body); !strings.Contains(out, "Agent answer.") {
+				t.Fatalf("the agent did not answer:\n%s", out)
+			}
+			if !slices.Equal(asked, []string{c.want}) {
+				t.Errorf("reasoning of the agent's model = %q, want %q", asked, c.want)
+			}
+		})
+	}
 }

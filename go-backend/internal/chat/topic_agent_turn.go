@@ -114,7 +114,7 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 		return true, stream.pipelineError(ctx, w, "failed to save user message", err)
 	}
 
-	reasoning := resolveReasoningLevel(body)
+	reasoning := h.turnReasoningLevel(ctx, body, kbID, chatID)
 	out := &topicAgentTurn{}
 	err = h.executeStreamingAnswer(ctx, stream, chatResponseParams{
 		span:           trace.SpanFromContext(ctx),

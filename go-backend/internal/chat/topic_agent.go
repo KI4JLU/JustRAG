@@ -518,8 +518,8 @@ func (r *topicAgentRun) finalRetry(ctx context.Context) *model.LLMRequest {
 }
 
 // beforeModel counts the call and, with codeFirst, limits the first ones to
-// code_exec. Past topicAgentMaxSteps the call goes without tools and with prompts.TopicAgentFinalBlock; a call after that one
-// ends the run.
+// code_exec. Past topicAgentMaxSteps the call goes without tools and with
+// prompts.TopicAgentFinalBlock; a call after that one ends the run.
 func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
 	r.mu.Lock()
 	r.modelCalls++

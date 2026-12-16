@@ -490,6 +490,9 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// files, running a document comparison or asking about one, which the
 	// standard path serves (R12b). A turn without a document is answered as
 	// with the mode off.
+	//
+	// The rule reads the documents from a ctx, as codeTurnFor's caller does:
+	// ctx itself gets them only below, after the reformat route.
 	topicAgent := streamMode && ChatTopicAgentEnabled(ctx, h.siteConfigReader) &&
 		!h.comparisonTurn(ctx, body) &&
 		hasTurnDocument(withTurnDocuments(ctx, turnDocs())) &&

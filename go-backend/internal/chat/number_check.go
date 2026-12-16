@@ -227,9 +227,9 @@ func dottedThousandsCents(s string) []int64 {
 // The sign is dropped: "Ausgaben 1.200,00 €" is supported by a stdout of
 // -1200.00. Code output also counts every plain number token (integer,
 // decimal, exponent float, rounded to cents), since a script prints
-// print(12) or 41267.420000000004, and 43.476.10 as 43476.10; the other texts (attachments, rules,
-// sources) count only as amounts, so a year or a count there supports
-// nothing.
+// print(12) or 41267.420000000004, and 43.476.10 as 43476.10; the other
+// texts (attachments, rules, sources) count only as amounts, so a year or a
+// count there supports nothing.
 func evidenceCents(codeOutputs, texts []string) map[int64]bool {
 	set := map[int64]bool{}
 	for _, e := range append(append([]string(nil), codeOutputs...), texts...) {
