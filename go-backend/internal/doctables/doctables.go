@@ -263,6 +263,8 @@ var (
 func kindOf(cell string) cellKind {
 	c := strings.TrimSpace(unitRe.ReplaceAllString(cell, ""))
 	switch {
+	case c == "" && strings.TrimSpace(cell) != "": // only a unit: a label
+		return kindText
 	case strings.Trim(c, "-−–—") == "": // a dash stands for no value
 		return kindBlank
 	case yearCellRe.MatchString(c):

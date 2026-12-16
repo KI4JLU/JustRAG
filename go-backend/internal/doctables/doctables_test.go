@@ -263,6 +263,10 @@ func TestExtractMergesOnlyContinuations(t *testing.T) {
 		"years":                      {[]string{"Jahr|Anzahl", "2023|3", "2024|4"}, []string{"2025|5", "2026|6"}, 4},
 		"amount like a year":         {[]string{"Datum|Anzahl", "01.01.2025|3"}, []string{"02.01.2025|2025"}, 2},
 		"headers with numbers":       {[]string{"Monat|1|2", "Miete|10|20"}, []string{"Quartal|1|2", "Strom|30|40"}, 0},
+		"header with a unit":         {[]string{"Item|Due|Amount", "Rent|01.02.2025|10,00"}, []string{"Aktiva|31.12.2024|EUR", "Cash|note|700,00"}, 0},
+		"header of date and unit":    {[]string{"Date|Amount", "01.02.2025|10,00"}, []string{"31.12.2024|EUR", "01.03.2025|700,00"}, 0},
+		"dash with a unit":           {[]string{"Date|Amount|Fee", "01.02.2025|10,00|1,00"}, []string{"02.02.2025|20,00|- €", "03.02.2025|30,00|2,00"}, 3},
+		"currency column":            {[]string{"Date|Amount|Cur", "01.02.2025|10,00|EUR"}, []string{"02.02.2025|20,00|EUR", "03.02.2025|30,00|EUR"}, 3},
 		"text only":                  {[]string{"Stufe|Regel", "A|frei"}, []string{"Rolle|Person", "B|Muster"}, 0},
 	} {
 		got := Extract(mdTable(tc.first...) + "\n" + mdTable(tc.second...))
