@@ -155,3 +155,42 @@ func TestPlainNumbersInTextsAreNotEvidence(t *testing.T) {
 		t.Fatalf("got %+v", bad)
 	}
 }
+
+// Python's f'{x:,.2f}'.replace(',', '.') prints 43476.10 as "43.476.10".
+func TestCodeOutputDottedThousands(t *testing.T) {
+	const amount = "Summe 43.476,10 €"
+	for _, out := range []string{
+		"43.476.10", "Summe: 43.476.10 €\n", "Summe=43.476.10EUR", "(-43.476.10)", "total=-43.476.10", "| 43.476.10 | 3 |", "Das sind 43.476.10.",
+	} {
+		if bad := unsupportedNumbers(amount, []string{out}, nil); len(bad) != 0 {
+			t.Errorf("%q: flagged %+v", out, bad)
+		}
+	}
+	if bad := unsupportedNumbers("1.234.567,89 €", []string{"1.234.567.89"}, nil); len(bad) != 0 {
+		t.Errorf("millions flagged: %+v", bad)
+	}
+	for _, out := range []string{
+		"143.476.10", "43.476.100", "43.476.1", "43.476.10.5", "7.43.476.10", "43.476.10,5", "0,43.476.10",
+		"v43.476.10", "tool-43.476.10", "version 43.476.10", "tool==43.476.10", "43.476.10rc1", "43.476.10-2", "a/43.476.10", "43.476.10/24",
+	} {
+		if bad := unsupportedNumbers(amount, []string{out}, nil); len(bad) != 1 {
+			t.Errorf("%q counts as 43.476,10", out)
+		}
+	}
+	for out, answer := range map[string]string{
+		"01.02.2025":     "10.220,25 €",
+		"192.168.100.10": "192.168.100,10 €",
+		"10.100.200.25":  "10.100.200,25 €",
+	} {
+		if bad := unsupportedNumbers(answer, []string{out}, nil); len(bad) != 1 {
+			t.Errorf("%q counts as %s", out, answer)
+		}
+	}
+	// Only code output is read this way.
+	if bad := unsupportedNumbers(amount, nil, []string{"43.476.10"}); len(bad) != 1 {
+		t.Error("a document's 43.476.10 counts as an amount")
+	}
+	if got := ParseAmountCents("43.476.10 und 43.476.10 €"); len(got) != 0 {
+		t.Errorf("an answer's 43.476.10 is read as an amount: %+v", got)
+	}
+}

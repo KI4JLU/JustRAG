@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"math"
+	"net"
 	"regexp"
 	"slices"
 	"strconv"
@@ -43,6 +44,14 @@ var (
 	// codeNumber is a number token in code output: an integer, a decimal or
 	// a float in exponent form (print(4.1267420000000004e4)).
 	codeNumber = regexp.MustCompile(`\d+(?:\.\d+)?(?:[eE][-+]?\d+)?`)
+	// dottedThousands is "43.476.10", which Python's
+	// f'{x:,.2f}'.replace(',', '.') prints for 43476.10. It must be a whole
+	// run of digits, dots and commas (dottedRun), and the text around it must
+	// not make it a part of a name, a path or a version.
+	dottedRun       = regexp.MustCompile(`\d(?:[\d.,]*\d)?`)
+	dottedThousands = regexp.MustCompile(`^\d{1,3}(?:\.\d{3})+\.\d{2}$`)
+	dottedNotAfter  = regexp.MustCompile(`(?i)(?:[\pL\d_./@]|[\pL\d_.][-−]|==\s*|version[\s:=]*)$`)
+	dottedNotBefore = regexp.MustCompile(`^(?:[\pL_]|[-/+]\w)`)
 )
 
 // ParseAmountCents finds money amounts in s: numbers with exactly two decimals
@@ -192,11 +201,33 @@ func currencySpan(s string, start, end int) (int, int) {
 	return start, end
 }
 
+// dottedThousandsCents returns the cents of every dottedThousands number in
+// code output s, without their sign. An IPv4 address is none.
+func dottedThousandsCents(s string) []int64 {
+	var out []int64
+	for _, loc := range dottedRun.FindAllStringIndex(s, -1) {
+		start, end := loc[0], loc[1]
+		run := s[start:end]
+		if !dottedThousands.MatchString(run) || net.ParseIP(run) != nil {
+			continue
+		}
+		// A few bytes are enough to see what stands before the number.
+		if dottedNotAfter.MatchString(s[max(0, start-16):start]) ||
+			(dottedNotBefore.MatchString(s[end:]) && currencyAfter(s[end:]) == 0) {
+			continue
+		}
+		if n, err := strconv.ParseInt(strings.ReplaceAll(run, ".", ""), 10, 64); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // evidenceCents is the set of absolute cent values the evidence contains.
 // The sign is dropped: "Ausgaben 1.200,00 €" is supported by a stdout of
 // -1200.00. Code output also counts every plain number token (integer,
 // decimal, exponent float, rounded to cents), since a script prints
-// print(12) or 41267.420000000004; the other texts (attachments, rules,
+// print(12) or 41267.420000000004, and 43.476.10 as 43476.10; the other texts (attachments, rules,
 // sources) count only as amounts, so a year or a count there supports
 // nothing.
 func evidenceCents(codeOutputs, texts []string) map[int64]bool {
@@ -207,6 +238,9 @@ func evidenceCents(codeOutputs, texts []string) map[int64]bool {
 		}
 	}
 	for _, e := range codeOutputs {
+		for _, c := range dottedThousandsCents(e) {
+			set[c] = true
+		}
 		for _, tok := range codeNumber.FindAllString(e, -1) {
 			f, err := strconv.ParseFloat(tok, 64)
 			if err != nil || math.IsInf(f, 0) || f >= 1e13 {
