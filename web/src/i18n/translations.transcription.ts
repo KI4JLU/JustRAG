@@ -34,6 +34,8 @@ export const transcriptionTranslations = {
     // Recording in the browser and the empty start (after the Atlas proposal's „Aufnahme“ view)
     transcriptionRecordStart: { de: 'Aufnahme starten', en: 'Start recording' },
     transcriptionRecordStop: { de: 'Aufnahme beenden', en: 'Stop recording' },
+    // The frame bar's last step while it records: „Transkription / Neue Aufnahme".
+    transcriptionRecordNew: { de: 'Neue Aufnahme', en: 'New recording' },
     transcriptionRecordRunning: { de: 'Aufnahme läuft · {device}', en: 'Recording · {device}' },
     transcriptionRecordLevel: { de: 'Eingangspegel', en: 'Input level' },
     transcriptionRecordMicrophone: { de: 'Mikrofon', en: 'Microphone' },

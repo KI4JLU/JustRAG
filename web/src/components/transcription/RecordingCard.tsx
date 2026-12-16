@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Mic, MicOff, Square, TriangleAlert } from 'lucide-react';
 import {
   Alert,
@@ -27,6 +27,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { LANGUAGES, type JobSettings, type TranscriptionLanguage } from './types';
 import { LANGUAGE_KEYS } from './languageLabels';
 import { useAudioRecorder } from './useAudioRecorder';
+import { setRecordingSession } from './recordingSession';
 
 /** The choice for the browser's default input when it lists none of its own (before the microphone was allowed). */
 const DEFAULT_DEVICE = 'default-device';
@@ -83,6 +84,17 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
     const file = await recorder.stop();
     if (file) onRecorded(file);
   };
+  // The frame shows „Neue Aufnahme" while this records, and its „Transkription" stops it: it reaches
+  // the newest `stop` through a ref, so a re-render does not re-register.
+  const stopRef = useRef(stop);
+  useEffect(() => {
+    stopRef.current = stop;
+  });
+  useEffect(() => {
+    if (!recording) return;
+    setRecordingSession(() => void stopRef.current());
+    return () => setRecordingSession(null);
+  }, [recording]);
 
   return (
     <Card className="overflow-hidden">
