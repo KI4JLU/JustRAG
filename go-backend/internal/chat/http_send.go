@@ -607,6 +607,13 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// `when.query_type` exists precisely to name those.
 	turnPol := h.resolveTurnPolicy(ctx, kbID, cls.QueryType, searchQuery, lang, body, answerHistory)
 
+	// Topic agent mode for questions (chat_topic_agent_questions_enabled): a
+	// streaming question without an attached document is searched below as
+	// always, and the agent answers from the results. A policy rule that
+	// applied keeps its route, also one naming "standard".
+	agentQuestions := streamMode && ChatTopicAgentQuestionsEnabled(ctx, h.siteConfigReader) &&
+		!turnPol.gate.Applied && !h.comparisonTurn(ctx, body) && !hasTurnDocument(ctx)
+
 	// Deep chat: complex streaming queries get a 2-step research agent.
 	// Comparison turns also route through tryDeepChat (its switch dispatches
 	// the comparison orchestrator) regardless of complexity classification.
@@ -626,7 +633,7 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 				return fmt.Errorf("set multi-step turn deadline: %w", err)
 			}
 		}
-		if handled, err := h.tryDeepChat(ctx, stream, chatID, kbID, lang, dateLine, searchQuery, rawQuery, cls.QueryType, kbSystemPrompt, reasoningLevel, body, anchor, graphDec, graphChunkIDs, bridgeChunks, answerHistory, turnPol); handled {
+		if handled, err := h.tryDeepChat(ctx, stream, chatID, kbID, lang, dateLine, searchQuery, rawQuery, cls.QueryType, kbSystemPrompt, reasoningLevel, body, anchor, graphDec, graphChunkIDs, bridgeChunks, answerHistory, turnPol, agentQuestions); handled {
 			return err
 		}
 		// Deep chat failed — fall through to standard path.
@@ -701,21 +708,7 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// in resolveGraphRouting above; emit the event here so the
 	// streaming client's reasoning panel sees it interleaved with the
 	// other PrepareChatContext events.
-	if graphDec.Fired && collectEmit != nil {
-		queries := make([]string, 0, len(graphDec.MatchedEntities))
-		for _, e := range graphDec.MatchedEntities {
-			queries = append(queries, e.CanonicalName)
-		}
-		emitTrajectory(collectEmit,
-			TrajectoryEvent{
-				Stage:    "decision",
-				Decision: "graph_traversal",
-				Reason:   graphDec.Outcome,
-				Queries:  queries,
-				Findings: len(graphDec.MatchedEntities),
-			},
-			nil)
-	}
+	emitGraphDecision(collectEmit, graphDec)
 
 	chatCtx, err := PrepareChatContext(ctx, h.aiResolver, h.searchService, h.siteConfigReader, params)
 	if err != nil {
@@ -766,6 +759,17 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 		// writeStreamingResponse.
 		queryType:         cls.QueryType,
 		isGlobalSynthesis: IsGlobalSynthesisQuery(searchQuery),
+	}
+	if agentQuestions {
+		// When the agent cannot be built nothing was written, and the normal
+		// answer below uses the same search results and question row.
+		if handled, err := h.answerQuestionWithTopicAgent(ctx, stream, rp, topicAgentParams{
+			UserID:         userID,
+			EarlierOutputs: earlierCodeOutputs(convRows),
+			Files:          selectedFileScope(body.SelectedFileIDs),
+		}); handled {
+			return err
+		}
 	}
 	if streamMode {
 		return h.executeStreamingAnswer(ctx, stream, rp)
@@ -899,13 +903,33 @@ func (h *Handler) resolveTurnPolicy(
 	return tp
 }
 
+// emitGraphDecision shows the graph-routing decision as a step, if it fired.
+func emitGraphDecision(emit func(map[string]any), dec GraphTraversalDecision) {
+	if !dec.Fired || emit == nil {
+		return
+	}
+	queries := make([]string, 0, len(dec.MatchedEntities))
+	for _, e := range dec.MatchedEntities {
+		queries = append(queries, e.CanonicalName)
+	}
+	emitTrajectory(emit, TrajectoryEvent{
+		Stage:    "decision",
+		Decision: "graph_traversal",
+		Reason:   dec.Outcome,
+		Queries:  queries,
+		Findings: len(dec.MatchedEntities),
+	}, nil)
+}
+
 // ---------------------------------------------------------------------------
 // tryDeepChat — 2-step research agent for complex streaming queries
 // ---------------------------------------------------------------------------
 
 // tryDeepChat attempts the deep chat path for complex queries. Returns true if
 // it handled the response (success or error written to SSE), false if the caller
-// should fall through to the standard chat path.
+// should fall through to the standard chat path. With agentQuestions the topic
+// agent may answer the turn (OrchTopicAgent): then it returns false at once,
+// and the caller runs the agent after the standard path's search.
 func (h *Handler) tryDeepChat(
 	ctx context.Context,
 	stream *chatStream,
@@ -917,6 +941,7 @@ func (h *Handler) tryDeepChat(
 	bridgeChunks map[string]int,
 	answerHistory []ai.ChatHistoryEntry,
 	turnPol turnPolicy,
+	agentQuestions bool,
 ) (bool, error) {
 	ctx, span := observability.Tracer().Start(ctx, "chat.deep_chat")
 	defer span.End()
@@ -961,20 +986,10 @@ func (h *Handler) tryDeepChat(
 	// emission in the standard path's PrepareChatContext flow). Done
 	// here so the streaming client's reasoning panel sees the
 	// graph_traversal decision regardless of which orchestrator runs.
-	if graphDec.Fired {
-		queries := make([]string, 0, len(graphDec.MatchedEntities))
-		for _, e := range graphDec.MatchedEntities {
-			queries = append(queries, e.CanonicalName)
-		}
-		emitTrajectory(collectEmit,
-			TrajectoryEvent{
-				Stage:    "decision",
-				Decision: "graph_traversal",
-				Reason:   graphDec.Outcome,
-				Queries:  queries,
-				Findings: len(graphDec.MatchedEntities),
-			},
-			nil)
+	// With agentQuestions the turn may be left to the agent, which must not
+	// have sent anything: the event then waits for the route.
+	if !agentQuestions {
+		emitGraphDecision(collectEmit, graphDec)
 	}
 
 	// Phase 3 §F: when the master switch is on AND the query is the
@@ -1036,6 +1051,7 @@ func (h *Handler) tryDeepChat(
 		SupervisorEnabled:     supervisorEnabled,
 		PlanExecuteEnabled:    planExecuteEnabled,
 		AgenticEnabled:        agenticEnabled,
+		TopicAgentQuestions:   agentQuestions,
 	}
 
 	// W6-R6: the operator's per-query orchestrator policy, resolved once per
@@ -1053,6 +1069,14 @@ func (h *Handler) tryDeepChat(
 	orch, policyDec := SelectOrchestratorWithPolicy(orchIn, turnPol.policy, turnPol.signals, func() bool {
 		return ai.ConfirmCorpusComparison(ctx, h.aiResolver, searchQuery, kbID, lang, ChatCorpusTableModel(ctx, h.siteConfigReader))
 	})
+	if orch == OrchTopicAgent {
+		// The agent answers from the standard path's search: nothing ran or
+		// failed here, so nothing is emitted or counted.
+		return false, nil
+	}
+	if agentQuestions {
+		emitGraphDecision(collectEmit, graphDec)
+	}
 
 	// policyRule is what agent_decisions.policy_rule records: the rule that
 	// actually PINNED the route. A matched-but-not-applied prefer rule left

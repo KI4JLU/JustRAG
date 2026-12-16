@@ -1,9 +1,11 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,6 +66,10 @@ type topicWiringOpts struct {
 	// noDocument leaves the conversation of an agentOn turn without the
 	// attached document that the agent needs to answer at all.
 	noDocument bool
+	// complex is the classifier's verdict, condensed its rewrite of a
+	// follow-up question.
+	complex   bool
+	condensed string
 }
 
 type topicWiring struct {
@@ -139,7 +145,9 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 		switch req.Messages[0].Content {
 		case prompts.QueryClassifierPrompt("de"):
 			tw.classifier.Add(1)
-			parityReply(w, `{"isComplex":false}`)
+			parityReply(w, fmt.Sprintf(`{"isComplex":%v}`, o.complex))
+		case prompts.ConversationCondenseSystem("de"):
+			parityReply(w, cmp.Or(o.condensed, `{"findings":[]}`))
 		case prompts.FollowUpQuestionsSystem("de"):
 			tw.followUps.Add(1)
 			parityReply(w, "[]")

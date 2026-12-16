@@ -14,7 +14,6 @@ import (
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
-	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
@@ -26,7 +25,8 @@ import (
 //
 // executeKBChat hands a streaming turn of such a topic to answerWithTopicAgent
 // when the conversation has an attached document; without one the turn is the
-// standard path's, as with the mode off. The agent's turn has
+// standard path's, as with the mode off (topic_agent_questions.go has the
+// separate mode for those). The agent's turn has
 // no condense, classifier, graph routing, policy or deep chat; the topic's
 // rules are inlined when they fit (topicRulesContext), else the agent searches
 // with kb_search. executeStreamingAnswer runs the agent in place of the answer
@@ -67,11 +67,8 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 	ctx, kbSystemPrompt := h.assembleSystemPrompt(ctx, chatID, kbID, userID, lang, body.Message)
 	// Local to the agent attempt: a fallback answers with the caller's ctx.
 	ctx = context.WithValue(ctx, topicAgentTurnKey{}, true)
-	if stream.async != nil {
-		if err := stream.async.sink.PromoteToAgent(ctx); err != nil {
-			observability.RecordTopicAgentTurn("error")
-			return true, fmt.Errorf("set multi-step turn deadline: %w", err)
-		}
+	if err := promoteTopicAgentTurn(ctx, stream); err != nil {
+		return true, err
 	}
 
 	cc, inlineTokens, ok := h.topicRulesContext(ctx, kbID, ChatTopicAgentInlineKBTokens(ctx, h.siteConfigReader), files)
@@ -90,18 +87,8 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 		cc.SystemPrompt = topicAgentSystemPrompt(kbSystemPrompt, lang, dateLine, "")
 	}
 
-	var codeTurn *codeexec.Turn
-	manifest := ""
-	var layouts []string
-	if ChatCodeExecAvailable(ctx, h.siteConfigReader, h.codeExec) {
-		turn, m, l, terr := h.codeTurnFor(ctx, userID, turnDocumentsFrom(ctx))
-		if terr != nil {
-			log.Warn("chat.topic_agent.code_turn", "error", terr)
-		} else {
-			codeTurn, manifest, layouts = turn, m, l
-			codeTurn.LimitText(topicAgentResultCap - topicAgentResultFrame)
-		}
-	}
+	ap := topicAgentParams{UserID: userID, EarlierOutputs: earlierOutputs, Files: files}
+	h.addCodeTurn(ctx, &ap)
 
 	userMsg, err := h.resolveTurnUserMessage(ctx, AddMessageParams{
 		ChatID:        chatID,
@@ -115,50 +102,83 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 		return true, stream.pipelineError(ctx, w, "failed to save user message", err)
 	}
 
-	reasoning := h.turnReasoningLevel(ctx, body, kbID, chatID)
-	out := &topicAgentTurn{}
-	err = h.executeStreamingAnswer(ctx, stream, chatResponseParams{
+	handled, err = h.runTopicAgentTurn(ctx, stream, chatResponseParams{
 		span:           trace.SpanFromContext(ctx),
 		chatID:         chatID,
 		kbID:           kbID,
 		lang:           lang,
 		userMessage:    body.Message,
-		reasoningLevel: reasoning,
+		reasoningLevel: h.turnReasoningLevel(ctx, body, kbID, chatID),
 		webSearch:      body.WebSearch,
 		userMsgID:      userMsg.ID,
 		chatCtx:        cc,
 		chatStartTime:  time.Now(),
 		history:        history,
-		agentMode:      "topic_agent",
-		topicAgent: &topicAgentParams{
-			KbID: kbID, ChatID: chatID, UserID: userID, Reasoning: reasoning,
-			Manifest: manifest,
-			Scope:    h.topicAgentScope(ctx, kbID, chatID, userID),
-			CodeTurn: codeTurn,
-			Layouts:  layouts,
+		topicInline:    len(cc.Sources),
+	}, ap, inlineTokens, started)
+	if !handled {
+		// Known costs of a fallback: the standard path recalls long-term
+		// memory again (assembleSystemPrompt), and the question row stored
+		// above keeps no EnhancedQuery (body.Enhance is ignored in agent mode).
+		anchor.resolved = userMsg
+	}
+	return handled, err
+}
 
-			EarlierOutputs: earlierOutputs,
-			Files:          files,
-		},
-		topicInline:   len(cc.Sources),
-		topicAgentOut: out,
-	})
+// promoteTopicAgentTurn gives an async turn the agent's time limit.
+func promoteTopicAgentTurn(ctx context.Context, stream *chatStream) error {
+	if stream.async == nil {
+		return nil
+	}
+	if err := stream.async.sink.PromoteToAgent(ctx); err != nil {
+		observability.RecordTopicAgentTurn("error")
+		return fmt.Errorf("set multi-step turn deadline: %w", err)
+	}
+	return nil
+}
 
+// addCodeTurn gives the agent the turn's sandbox when code_exec is available,
+// with the attached documents mounted.
+func (h *Handler) addCodeTurn(ctx context.Context, ap *topicAgentParams) {
+	if !ChatCodeExecAvailable(ctx, h.siteConfigReader, h.codeExec) {
+		return
+	}
+	turn, manifest, layouts, err := h.codeTurnFor(ctx, ap.UserID, turnDocumentsFrom(ctx))
+	if err != nil {
+		logctx.From(ctx).Warn("chat.topic_agent.code_turn", "error", err)
+		return
+	}
+	turn.LimitText(topicAgentResultCap - topicAgentResultFrame)
+	ap.CodeTurn, ap.Manifest, ap.Layouts = turn, manifest, layouts
+}
+
+// runTopicAgentTurn answers the turn p with the agent ap, whose ids, reasoning
+// and tool scope it takes from p, and logs and counts the outcome. handled is
+// false only when the agent could not be built: nothing was written.
+func (h *Handler) runTopicAgentTurn(ctx context.Context, stream *chatStream, p chatResponseParams, ap topicAgentParams, inlineTokens int, started time.Time) (handled bool, err error) {
+	log := logctx.From(ctx)
+	ap.KbID, ap.ChatID, ap.Reasoning = p.kbID, p.chatID, p.reasoningLevel
+	ap.Scope = h.topicAgentScope(ctx, p.kbID, p.chatID, ap.UserID)
+	out := &topicAgentTurn{}
+	p.agentMode, p.topicAgent, p.topicAgentOut = "topic_agent", &ap, out
+	err = h.executeStreamingAnswer(ctx, stream, p)
+
+	mode := "document"
+	if ap.Questions {
+		mode = "questions"
+	}
 	outcome := "answered"
 	fallback := errors.Is(err, errTopicAgentNotStarted)
 	switch {
 	case fallback:
-		// Known costs of a fallback: the standard path recalls long-term
-		// memory again (assembleSystemPrompt), and the question row stored
-		// above keeps no EnhancedQuery (body.Enhance is ignored in agent mode).
 		outcome = "fallback"
-		log.Warn("chat.topic_agent.fallback", "error", err, "chat_id", chatID, "kb_id", kbID)
-		anchor.resolved = userMsg
+		log.Warn("chat.topic_agent.fallback", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
 	case err != nil:
 		outcome = "error"
 	}
 	observability.RecordTopicAgentTurn(outcome)
 	log.Info("chat.topic_agent.turn",
+		"mode", mode,
 		"outcome", outcome,
 		"steps", out.result.Steps,
 		"tool_calls", out.result.ToolCalls,
@@ -167,7 +187,7 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 		"retrieved_sources", len(out.result.Sources),
 		"files_written", out.files,
 		"inline_tokens", inlineTokens,
-		"inline_sources", len(cc.Sources),
+		"inline_sources", len(p.chatCtx.Sources),
 		"fallback", fallback,
 		"check", out.check,
 		"document_unread", out.result.DocumentUnread,
@@ -281,7 +301,7 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 	ap.OnStart = func() {
 		openTurn()
 		// The web app shows this event as "Fachagent" / "Specialist".
-		emitTrajectory(emit, TrajectoryEvent{Stage: "decision", Decision: "agent_dispatch", Reason: topicAgentStartReason(p.lang)}, nil)
+		emitTrajectory(emit, TrajectoryEvent{Stage: "decision", Decision: "agent_dispatch", Reason: topicAgentStartReason(p.lang, ap.Questions)}, nil)
 	}
 	// A tool result that adds chunks sends the full source list at once,
 	// before the model writes the text citing them: the web client applies
@@ -308,8 +328,14 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 }
 
 // topicAgentStartReason is the start step's text in the turn's language.
-func topicAgentStartReason(lang string) string {
-	if strings.HasPrefix(strings.ToLower(lang), "en") {
+func topicAgentStartReason(lang string, questions bool) string {
+	en := strings.HasPrefix(strings.ToLower(lang), "en")
+	switch {
+	case questions && en:
+		return "Agent is working on the question"
+	case questions:
+		return "Agent bearbeitet die Frage"
+	case en:
 		return "Agent is checking the documents"
 	}
 	return "Agent prüft die Dokumente"

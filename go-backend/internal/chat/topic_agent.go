@@ -30,8 +30,8 @@ import (
 	"github.com/justrag/go-backend/internal/prompts"
 )
 
-// TopicAgentDeps are what a topic in agent mode (chat_topic_agent_enabled)
-// needs to answer with tools: the tool registry and the model factory.
+// TopicAgentDeps are what a topic in agent mode (chat_topic_agent_enabled,
+// chat_topic_agent_questions_enabled) needs to answer with tools: the tool registry and the model factory.
 type TopicAgentDeps struct {
 	Registry *mcp.Registry
 	Models   *adkbridge.ModelFactory
@@ -51,9 +51,12 @@ func WithTopicAgent(d TopicAgentDeps) HandlerOption {
 type topicAgentParams struct {
 	KbID, ChatID, UserID, Reasoning string
 	// Instruction is the compiled topic prompt with the date line and the
-	// inlined rules; runTopicAgent appends prompts.TopicAgentBlock and
-	// Manifest.
+	// inlined rules or, with Questions, the search results; runTopicAgent
+	// appends the agent block and Manifest.
 	Instruction string
+	// Questions: the turn has no attached document and was searched before;
+	// the block is prompts.TopicAgentQuestionsBlock, else TopicAgentBlock.
+	Questions bool
 	// Manifest lists the files the sandbox mounts (codeTurnFor); empty
 	// without a code turn.
 	Manifest string
@@ -71,7 +74,7 @@ type topicAgentParams struct {
 	// Files, when set, are the only files of the topic the agent may read.
 	Files *topicFileScope
 	// SourceBase is the number of sources the turn already has (inlined
-	// rules, attachments); chunks kb_search or chunk_read return are
+	// rules, attachments, search results); chunks kb_search or chunk_read return are
 	// numbered after them.
 	SourceBase int
 	// OnSources, when set, gets every source the run numbered so far each
@@ -340,7 +343,11 @@ func topicAgentInstruction(p topicAgentParams) string {
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(p.Instruction, "\n"))
 	b.WriteString("\n\n")
-	b.WriteString(prompts.TopicAgentBlock)
+	if p.Questions {
+		b.WriteString(prompts.TopicAgentQuestionsBlock)
+	} else {
+		b.WriteString(prompts.TopicAgentBlock)
+	}
 	if m := strings.TrimSpace(p.Manifest); m != "" {
 		b.WriteString("\n\n")
 		b.WriteString(m)

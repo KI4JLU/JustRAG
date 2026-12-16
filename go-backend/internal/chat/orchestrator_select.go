@@ -22,6 +22,9 @@ const (
 	OrchPlanExecute Orchestrator = "plan_execute"
 	OrchAgentic     Orchestrator = "agentic"
 	OrchStandard    Orchestrator = "standard"
+	// OrchTopicAgent answers from the standard path's search, so tryDeepChat
+	// does not run it but leaves the turn to that path.
+	OrchTopicAgent Orchestrator = "topic_agent"
 )
 
 // OrchestratorInputs is every signal the precedence ladder consults, resolved
@@ -56,6 +59,11 @@ type OrchestratorInputs struct {
 	// ShouldRouteLongContext applies inside PrepareChatContext, hoisted to
 	// the ladder so the streaming path reaches the route at all.
 	LongContextEnabled bool
+
+	// TopicAgentQuestions: the topic agent may answer this turn
+	// (chat_topic_agent_questions_enabled, no document, no comparison, no
+	// applied policy rule).
+	TopicAgentQuestions bool
 
 	SupervisorEnabled  bool
 	PlanExecuteEnabled bool
@@ -182,7 +190,7 @@ func orchestratorForPolicyName(name string) (orch Orchestrator, forceDAG bool) {
 }
 
 // ladder is the flag-driven precedence chain, byte-identical to the tail of
-// the pre-W6-R6 SelectOrchestrator. It takes no confirmCorpus callback: the
+// the pre-W6-R6 SelectOrchestrator unless TopicAgentQuestions is set. It takes no confirmCorpus callback: the
 // only arm that needed one (corpus-table) runs before the policy hook and
 // stays in SelectOrchestratorWithPolicy.
 func (in OrchestratorInputs) ladder() Orchestrator {
@@ -194,6 +202,10 @@ func (in OrchestratorInputs) ladder() Orchestrator {
 	// the supervisor. Same narrow gate as drift, so it rarely intercepts.
 	if in.LongContextEnabled && in.complexAndUnenhanced() && in.IsGlobalSynthesis {
 		return OrchLongContext
+	}
+	// For every query type: the agent takes whatever no special route did.
+	if in.TopicAgentQuestions {
+		return OrchTopicAgent
 	}
 	if in.SupervisorEnabled && in.complexAndUnenhanced() {
 		return OrchSupervisor
