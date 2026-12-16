@@ -425,6 +425,25 @@ func TestSingleUse(t *testing.T) {
 	wantError(t, post(t, url, code("print(1)")), 409, "already_used")
 }
 
+func TestDone(t *testing.T) {
+	cfg := testConfig(t)
+	done := make(chan struct{}, 2)
+	cfg.Done = func() { done <- struct{}{} }
+	url := serve(t, cfg)
+	if res, _ := run(t, url, code("print(1)")); res.Stdout != "1\n" {
+		t.Fatalf("stdout = %q", res.Stdout)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Done was not called")
+	}
+	wantError(t, post(t, url, code("print(2)")), 503, "busy")
+	if len(done) != 0 {
+		t.Error("Done was called for a refused request")
+	}
+}
+
 func TestReuse(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Reuse = true
