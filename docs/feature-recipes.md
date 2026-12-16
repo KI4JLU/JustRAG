@@ -45,7 +45,7 @@ No migration. Set up code execution first (above). The agent answers only in cha
 ## Agent mode for questions
 
 ```
-chat_code_exec_enabled                = true   # GLOBAL-ONLY; optional, without it the agent cannot calculate
+chat_code_exec_enabled                = true   # GLOBAL-ONLY; optional; the calculator is always there, without code execution lists, large sums, dates and statistics are missing
 chat_topic_agent_questions_enabled    = true   # global (admin Agent panel, "Anhänge") or per topic; default false
 ```
 
