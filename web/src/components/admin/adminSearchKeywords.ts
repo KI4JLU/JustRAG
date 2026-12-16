@@ -33,7 +33,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'confluenceSettings', 'confluenceEnabled', 'confluenceBaseUrl', 'gitRepoSettings', 'gitRepoEnabled',
         'policyAcceptanceSection', 'policyAcceptanceVersion', 'policyAcceptanceChangeNote',
     ],
-    extensions: ['extensionTranslation', 'translatorEnabled', 'translatorDefaultTargetLanguage', 'translatorModel'],
+    extensions: ['extensionTranslation', 'translatorEnabled', 'translatorModel'],
     notice: [
         'systemNoticeEnabled', 'systemNoticeEdit', 'systemNoticeTone', 'systemNoticePlacement', 'systemNoticeTitle',
         'systemNoticeTemplate', 'systemNoticeText', 'systemNoticeLink', 'systemNoticeLinkUrl', 'systemNoticeLinkLabel',
