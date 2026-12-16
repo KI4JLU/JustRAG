@@ -398,6 +398,33 @@ describe('paged sidebar history', () => {
     await screen.findByText('Chat 40');
     expect(requests().map(cursorOf)).toEqual([undefined, 'next/20', 'next/20']);
   });
+
+  it('retries only the failed page when clicked the moment the button appears', async () => {
+    let failPage!: (err: Error) => void;
+    const next = new Promise<never>((_, reject) => { failPage = reject; });
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (url.endsWith('/chat-sections')) return { data: [] };
+      if (!cursorOf(config?.params)) return { data: page(0) };
+      return requests().length === 2 ? next : { data: page(20) };
+    });
+    await act(async () => { mount(); });
+    await act(async () => { more(); });
+    // A mutation observer runs right after React's commit, before its passive effects.
+    const observer = new MutationObserver(() => {
+      const retry = screen.queryByText('historyRetry');
+      if (!retry) return;
+      observer.disconnect();
+      retry.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    // Outside `act`, which would run those effects before the click.
+    failPage(new Error('offline'));
+    await waitFor(() => expect(requests()).toHaveLength(3));
+    observer.disconnect();
+    expect(requests().map(cursorOf)).toEqual([undefined, 'next/20', 'next/20']);
+    await act(async () => {});
+    expect(titles()).toHaveLength(41);
+  });
 });
 
 it.each([

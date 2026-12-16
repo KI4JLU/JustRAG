@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type Ref } from 'react';
+import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode, type Ref } from 'react';
 import type { ChatEntry, ChatListEntry, KnowledgeBase } from '../../types';
 import { ChatHistoryProvider, type ChatHistoryContextValue } from '../../contexts/ChatHistoryContext';
 import { useHistoryFilters } from '../../hooks/useHistoryFilters';
@@ -62,9 +62,10 @@ export function ChatHistoryStore({ ref, host, liveChats, topicRevision, currentK
 
   useImperativeHandle(ref, () => ({ insertChat: store.insertChat, removeTopicChats: store.removeTopicChats }), [store.insertChat, store.removeTopicChats]);
 
-  // The latest of everything the actions call, read when an action runs.
+  // The latest of everything the actions call, read when an action runs. A layout effect, so it is
+  // current before the new screen can be clicked: retry chooses by the status on screen.
   const latest = useRef({ host, store, t, showConfirm });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { host, store, t, showConfirm };
   });
 
