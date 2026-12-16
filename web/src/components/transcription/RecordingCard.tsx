@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Mic, MicOff, Square, TriangleAlert } from 'lucide-react';
+import { ChevronDown, ChevronRight, Mic, MicOff, Square, TriangleAlert } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -9,13 +9,11 @@ import {
   CardStrip,
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   formatTime,
   IconTile,
@@ -24,7 +22,7 @@ import {
   StatusIndicator,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
-import { LANGUAGES, type JobSettings, type TranscriptionLanguage } from './types';
+import { LANGUAGES, type JobSettings } from './types';
 import { LANGUAGE_KEYS } from './languageLabels';
 import { useAudioRecorder } from './useAudioRecorder';
 import { setRecordingSession } from './recordingSession';
@@ -175,14 +173,17 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
           {/* DS: `outline` has the framed field's border, surface and radius, so the picker reads as a
               choice field, as in the Atlas proposal; `size="control"` keeps it as tall as the start button. */}
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="outline" size="control" className="w-80 max-w-full justify-start" disabled={recording}>
+            <Button type="button" variant="outline" size="control" className="w-95 max-w-full justify-start" disabled={recording}>
               <Mic aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
               <span className="min-w-0 flex-1 truncate text-left">{chosenName}</span>
               <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
             </Button>
           </DropdownMenuTrigger>
           {/* Radix names the menu by its trigger (the chosen microphone). */}
-          <DropdownMenuContent align="end" className="w-80">
+          {/* As wide as the picker above it, like a select's list (380px, „Sprache des Transkripts" and
+              its value on one line): on a phone the picker takes the card's width and the menu stays
+              inside the card's edges instead of reaching past them; narrower still, the name wraps. */}
+          <DropdownMenuContent align="end" collisionPadding={16} className="w-[var(--radix-dropdown-menu-trigger-width)]">
             {blocked ? (
               // Without the microphone there is no level: say why where the level would be.
               <div className="px-1 py-1">
@@ -207,32 +208,31 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
               value={chosenValue}
               onValueChange={(value) => recorder.setDeviceId(value === DEFAULT_DEVICE || value === 'default' ? '' : value)}
             >
+              {/* The chosen microphone ends in a check, as in the Atlas proposal (DS `indicator="check"`). */}
               {deviceChoices.map((choice) => (
-                <DropdownMenuRadioItem key={choice.value} value={choice.value}>
+                <DropdownMenuRadioItem key={choice.value} value={choice.value} indicator="check">
                   {choice.label}
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>{t('transcriptionRecordSettings')}</DropdownMenuLabel>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>
-                <span className="flex-1">{t('transcriptionRecordLanguage')}</span>
-                <span className="text-on-surface-variant">{t(LANGUAGE_KEYS[settings.language])}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                <DropdownMenuRadioGroup
-                  value={settings.language}
-                  onValueChange={(value) => onSettingsChange({ language: value as TranscriptionLanguage })}
-                >
-                  {LANGUAGES.map((language) => (
-                    <DropdownMenuRadioItem key={language} value={language}>
-                      {t(LANGUAGE_KEYS[language])}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            {/* As in the Atlas proposal: the row itself switches to the next language (Wie gesprochen →
+                Deutsch → Englisch → …), no second menu; the menu stays open, so the new value shows at
+                once and the row can be pressed again. The value is part of the row's name. */}
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault();
+                const next = LANGUAGES[(LANGUAGES.indexOf(settings.language) + 1) % LANGUAGES.length];
+                onSettingsChange({ language: next });
+              }}
+            >
+              {/* The name wraps when the menu is narrow (a phone); the value keeps its one line beside it,
+                  so the two never run into each other. */}
+              <span className="min-w-0 flex-1">{t('transcriptionRecordLanguage')}</span>
+              <span className="shrink-0 whitespace-nowrap text-on-surface-variant">{t(LANGUAGE_KEYS[settings.language])}</span>
+              <ChevronRight aria-hidden="true" className="text-on-surface-variant" />
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </CardStrip>

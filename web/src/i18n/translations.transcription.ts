@@ -43,7 +43,7 @@ export const transcriptionTranslations = {
     transcriptionRecordChooseMic: { de: 'Mikrofon wählen', en: 'Choose a microphone' },
     transcriptionRecordMicN: { de: 'Mikrofon {n}', en: 'Microphone {n}' },
     transcriptionRecordSettings: { de: 'Diktat-Einstellungen', en: 'Dictation settings' },
-    transcriptionRecordLanguage: { de: 'Sprache', en: 'Language' },
+    transcriptionRecordLanguage: { de: 'Sprache des Transkripts', en: 'Transcript language' },
     transcriptionRecordFileName: { de: 'Aufnahme {date}', en: 'Recording {date}' },
     transcriptionRecordDenied: {
         de: 'Der Zugriff auf das Mikrofon ist blockiert. Erlaube ihn in deinem Browser oder lade unten eine Audiodatei hoch.',
@@ -111,7 +111,7 @@ export const transcriptionTranslations = {
     transcriptionSettingsTitle: { de: 'Einstellungen', en: 'Settings' },
     transcriptionSettingsLabel: { de: 'Einstellungen der Transkription', en: 'Transcription settings' },
     transcriptionLanguage: { de: 'Sprache der Aufnahme', en: 'Language of the recording' },
-    transcriptionLanguageAuto: { de: 'Automatisch erkennen', en: 'Detect automatically' },
+    transcriptionLanguageAuto: { de: 'Wie gesprochen', en: 'As spoken' },
     transcriptionLanguageDe: { de: 'Deutsch', en: 'German' },
     transcriptionLanguageEn: { de: 'Englisch', en: 'English' },
     transcriptionSpeakers: { de: 'Sprecher', en: 'Speakers' },

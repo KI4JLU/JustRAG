@@ -152,7 +152,7 @@ describe('TranscriptionView: the views', () => {
 
 describe('TranscriptionView: the microphone menu', () => {
   // ORACLE: the Atlas proposal's picker: the input level, the microphones as a choice, a line,
-  // „Diktat-Einstellungen" and „Sprache" with its value, opening the languages.
+  // „Diktat-Einstellungen" and „Sprache des Transkripts" with its value, switched in place.
   it('shows the level, the microphones and the language, and sets the language for the next files', async () => {
     // A browser that can record; the permission prompt stays open (the promise never settles).
     vi.stubGlobal('MediaRecorder', { isTypeSupported: () => true });
@@ -169,14 +169,22 @@ describe('TranscriptionView: the microphone menu', () => {
     expect(within(menu).getByText('transcriptionRecordSettings')).toBeInTheDocument();
     const language = within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ });
     expect(language).toHaveTextContent('transcriptionLanguageAuto');
-    // By keyboard, as a menu is used: → opens the languages, Enter picks one.
-    language.focus();
-    await clicks.keyboard('{ArrowRight}');
-    const english = await screen.findByRole('menuitemradio', { name: 'transcriptionLanguageEn' });
-    english.focus();
+    // No second menu: each press switches to the next language, and the menu stays open.
+    expect(language).not.toHaveAttribute('aria-haspopup');
+    await clicks.click(language);
+    expect(within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageDe');
+    expect(screen.queryAllByRole('menu')).toHaveLength(1);
+    // By keyboard as well: Enter on the row, and after the last language the first again.
+    within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ }).focus();
     await clicks.keyboard('{Enter}');
+    expect(within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageEn');
+    await clicks.keyboard('{Enter}');
+    expect(within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageAuto');
+    await clicks.keyboard('{Enter}');
+    // Closed and opened again, the choice is kept for the next files.
+    await clicks.keyboard('{Escape}');
     await clicks.click(await screen.findByRole('button', { name: /transcriptionRecordChooseMic/ }));
-    expect(await screen.findByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageEn');
+    expect(await screen.findByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageDe');
   });
   it('says in the menu why there is no level when the browser cannot record', async () => {
     // jsdom has no MediaRecorder and no getUserMedia: the recorder is unsupported.
