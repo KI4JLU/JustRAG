@@ -13,28 +13,41 @@ import (
 
 // ResolveRole's origin names the rung of the ladder. Oracle: the ladder as
 // documented on EffectiveRole (superadmin, member row, system admin on a
-// public KB, published public KB), and EffectiveRole agrees on the role.
+// public or shared KB, published public KB), and EffectiveRole agrees on
+// the role.
 func TestResolveRoleOrigin(t *testing.T) {
 	cases := []struct {
 		name               string
 		sysRole, member    string
 		global, published  bool
+		shared             bool
 		wantRole, wantFrom string
 	}{
-		{"superadmin wins over a row", auth.RoleSuperAdmin, kbaccess.RoleView, false, false, kbaccess.RoleOwner, kbaccess.OriginSuperadmin},
-		{"member row", auth.RoleUser, kbaccess.RoleEdit, false, false, kbaccess.RoleEdit, kbaccess.OriginMember},
-		{"member row on a public kb", auth.RoleUser, kbaccess.RoleEdit, true, true, kbaccess.RoleEdit, kbaccess.OriginMember},
-		{"system admin on a public kb", auth.RoleAdmin, "", true, false, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
-		{"system admin's self-join row does not demote them", auth.RoleAdmin, kbaccess.RoleView, true, true, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
-		{"system admin's edit row does not demote them", auth.RoleAdmin, kbaccess.RoleEdit, true, true, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
-		{"system admin's KB admin row is their own", auth.RoleAdmin, kbaccess.RoleAdmin, true, true, kbaccess.RoleAdmin, kbaccess.OriginMember},
-		{"system admin's owner row outranks the rung", auth.RoleAdmin, kbaccess.RoleOwner, true, false, kbaccess.RoleOwner, kbaccess.OriginMember},
-		{"system admin's row on a private kb decides", auth.RoleAdmin, kbaccess.RoleView, false, false, kbaccess.RoleView, kbaccess.OriginMember},
-		{"anyone on a published public kb", auth.RoleUser, "", true, true, kbaccess.RoleView, kbaccess.OriginPublic},
-		{"no role", auth.RoleUser, "", false, false, "", ""},
+		{"superadmin wins over a row", auth.RoleSuperAdmin, kbaccess.RoleView, false, false, false, kbaccess.RoleOwner, kbaccess.OriginSuperadmin},
+		{"member row", auth.RoleUser, kbaccess.RoleEdit, false, false, false, kbaccess.RoleEdit, kbaccess.OriginMember},
+		{"member row on a public kb", auth.RoleUser, kbaccess.RoleEdit, true, true, false, kbaccess.RoleEdit, kbaccess.OriginMember},
+		{"system admin on a public kb", auth.RoleAdmin, "", true, false, false, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
+		{"system admin's self-join row does not demote them", auth.RoleAdmin, kbaccess.RoleView, true, true, false, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
+		{"system admin's edit row does not demote them", auth.RoleAdmin, kbaccess.RoleEdit, true, true, false, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
+		{"system admin's KB admin row is their own", auth.RoleAdmin, kbaccess.RoleAdmin, true, true, false, kbaccess.RoleAdmin, kbaccess.OriginMember},
+		{"system admin's owner row outranks the rung", auth.RoleAdmin, kbaccess.RoleOwner, true, false, false, kbaccess.RoleOwner, kbaccess.OriginMember},
+		{"system admin's row on a private kb decides", auth.RoleAdmin, kbaccess.RoleView, false, false, false, kbaccess.RoleView, kbaccess.OriginMember},
+		{"anyone on a published public kb", auth.RoleUser, "", true, true, false, kbaccess.RoleView, kbaccess.OriginPublic},
+		{"no role", auth.RoleUser, "", false, false, false, "", ""},
+		// A shared private KB (another member besides the owner) gives a
+		// system admin the rung of a public KB; an own admin or owner row
+		// still decides the origin, a lower row does not demote them.
+		{"system admin on a shared kb", auth.RoleAdmin, "", false, false, true, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
+		{"system admin's view row on a shared kb", auth.RoleAdmin, kbaccess.RoleView, false, false, true, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
+		{"system admin's KB admin row on a shared kb", auth.RoleAdmin, kbaccess.RoleAdmin, false, false, true, kbaccess.RoleAdmin, kbaccess.OriginMember},
+		{"system admin's owner row on a shared kb", auth.RoleAdmin, kbaccess.RoleOwner, false, false, true, kbaccess.RoleOwner, kbaccess.OriginMember},
+		{"system admin on a private kb nobody shares", auth.RoleAdmin, "", false, false, false, "", ""},
+		{"user on a shared kb without a row", auth.RoleUser, "", false, false, true, "", ""},
+		{"api-user on a shared kb without a row", auth.RoleAPIUser, "", false, false, true, "", ""},
+		{"superadmin on a shared kb", auth.RoleSuperAdmin, "", false, false, true, kbaccess.RoleOwner, kbaccess.OriginSuperadmin},
 	}
 	for _, c := range cases {
-		kb := &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: c.global, IsPublished: c.published}
+		kb := &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: c.global, IsPublished: c.published, Shared: c.shared}
 		role, origin := kbaccess.ResolveRole(kb, c.sysRole, c.member)
 		if role != c.wantRole || origin != c.wantFrom {
 			t.Errorf("%s: ResolveRole = (%q, %q), want (%q, %q)", c.name, role, origin, c.wantRole, c.wantFrom)
@@ -198,6 +211,34 @@ func TestRequiresJoin(t *testing.T) {
 		kb := &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: c.global, IsPublished: c.published}
 		if got := kbaccess.RequiresJoin(kb, c.member); got != c.want {
 			t.Errorf("%s: RequiresJoin = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Oracle: ReachableWithoutMembership's doc — the ladder without a member row,
+// minus a system admin's rung on a shared KB, which hangs on other people's
+// rows and makes nobody a participant.
+func TestReachableWithoutMembership(t *testing.T) {
+	cases := []struct {
+		name    string
+		kb      kbaccess.KnowledgeBase
+		sysRole string
+		want    bool
+	}{
+		{"superadmin on a private kb", kbaccess.KnowledgeBase{}, auth.RoleSuperAdmin, true},
+		{"system admin on a staged public kb", kbaccess.KnowledgeBase{IsGlobal: true}, auth.RoleAdmin, true},
+		{"user on a published public kb", kbaccess.KnowledgeBase{IsGlobal: true, IsPublished: true}, auth.RoleUser, true},
+		{"system admin on a shared kb", kbaccess.KnowledgeBase{Shared: true}, auth.RoleAdmin, false},
+		{"user on a shared kb", kbaccess.KnowledgeBase{Shared: true}, auth.RoleUser, false},
+		{"system admin on a private kb", kbaccess.KnowledgeBase{}, auth.RoleAdmin, false},
+	}
+	for _, c := range cases {
+		kb := c.kb
+		if got := kbaccess.ReachableWithoutMembership(&kb, c.sysRole); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+		if kb != c.kb {
+			t.Errorf("%s: the KB was changed", c.name)
 		}
 	}
 }
