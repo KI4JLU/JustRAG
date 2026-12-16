@@ -9,6 +9,8 @@
  * for every language the translator offers.
  */
 
+import { hasCode, isCodeLine } from './codeLines';
+
 /** A tag of HTML, XML or JSX: `<p>`, `</div>`, `<br/>`, `<my-element a="b">`. */
 const TAG = /<\/?[A-Za-z][\w:.-]*(?:\s[^<>]*)?\/?>/g;
 /** Blocks whose content is code or styling, never prose. */
@@ -27,9 +29,6 @@ const DOCSTRING = /("""|''')([\s\S]*?)\1/g;
 /** String literals on one line, in double, single or back quotes. */
 const STRING_LITERAL = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
 
-/** Signs that a line is code: statement ends, operators, calls, declarations. */
-const CODE_LINE =
-  /[;{}]\s*$|=>|[=!]==?|:=|\+=|&&|\|\||\w\(|^\s*(?:import|export|const|let|var|def|class|return|if|for|while|function|func|fn|package|public|private|#include|using|SELECT|INSERT|UPDATE)\b/;
 /** Scripts written without spaces between words: one "word" may be a whole sentence. */
 const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Tibetan}]/u;
 const LETTER = /\p{L}/u;
@@ -54,14 +53,6 @@ export function looksLikeCode(text: string): boolean {
 /** Whether the text contains markup: two tags at least. */
 function hasMarkup(text: string): boolean {
   return (text.match(TAG)?.length ?? 0) >= 2;
-}
-
-/** Whether most of the text's lines look like code. */
-function hasCode(text: string): boolean {
-  const lines = text.split('\n').filter((line) => line.trim());
-  if (lines.length === 0) return false;
-  const code = lines.filter((line) => CODE_LINE.test(line)).length;
-  return lines.length === 1 ? code === 1 && /[;{}()=]/.test(lines[0]!) : code / lines.length >= 0.3;
 }
 
 /** `&auml;`, `&#228;`, `&nbsp;` and the like as the characters they stand for. */
@@ -159,7 +150,7 @@ export function languageSample(text: string, max: number): string {
 
   // In code with markup in it (JSX, templates) the text between tags holds the code as well: its
   // lines that look like code are not prose.
-  const between = markup ? markupPieces(body).filter((piece) => !code || !CODE_LINE.test(piece)) : [];
+  const between = markup ? markupPieces(body).filter((piece) => !code || !isCodeLine(piece)) : [];
   const pieces = [...between, ...(code ? codePieces(body) : [])];
   const seen = new Set<string>();
   const prose: Array<{ line: string; weight: number }> = [];

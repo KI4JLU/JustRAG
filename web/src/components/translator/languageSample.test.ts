@@ -10,6 +10,12 @@ describe('languageSample', () => {
     expect(languageSample('Ein Satz. Noch einer, der zu lang ist.', 12)).toBe('Ein Satz.');
   });
 
+  it('samples prose with optional endings and lists that end in semicolons', () => {
+    expect(languageSample('Alle Mitarbeiter(innen) sind eingeladen.', 500)).toBe('Alle Mitarbeiter(innen) sind eingeladen.');
+    expect(languageSample('<p>Hallo.</p><p>Alle Mitarbeiter(innen) sind eingeladen.</p>', 500)).toContain('sind eingeladen');
+    expect(languageSample('Nötig sind:\n- ein Lebenslauf;\n- ein Anschreiben.', 500)).toContain('ein Lebenslauf');
+  });
+
   it('reads the German copy of an HTML page, not its markup', () => {
     const html = `<!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8"><title>Startseite der Bibliothek</title>
