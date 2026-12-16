@@ -2332,8 +2332,8 @@ export const translations = {
     },
     chatCodeExecEnabled: { de: 'Code-Ausführung (code_exec)', en: 'Code execution (code_exec)' },
     chatCodeExecEnabledHelp: {
-        de: 'Wenn aktiviert, kann das Modell im allgemeinen Chat Python-Code ausführen, mit den Dateien des Chats rechnen und neue Dateien erstellen (z. B. Diagramme und Tabellen). Der Code läuft isoliert und ohne Netzwerk. Die Chats in Themen nutzen das Tool nicht. Voraussetzung: der Sandbox-Dienst ist eingerichtet (SANDBOX_URL und SANDBOX_TOKEN). Gilt global. Standard: aus.',
-        en: 'When on, the model can run Python code in the general chat, work with the files of the chat and create new ones (such as charts and tables). The code runs isolated and without network access. Chats in topics do not use the tool. Requires the sandbox service (SANDBOX_URL and SANDBOX_TOKEN). Global setting. Default: off.',
+        de: 'Wenn aktiviert, kann das Modell im allgemeinen Chat Python-Code ausführen, mit den Dateien des Chats rechnen und neue Dateien erstellen (z. B. Diagramme und Tabellen). Der Code läuft isoliert und ohne Netzwerk. Chats in Themen nutzen das Tool nur im Agentenmodus für Dokumentprüfungen. Voraussetzung: der Sandbox-Dienst ist eingerichtet (SANDBOX_URL und SANDBOX_TOKEN). Gilt global. Standard: aus.',
+        en: 'When on, the model can run Python code in the general chat, work with the files of the chat and create new ones (such as charts and tables). The code runs isolated and without network access. Chats in topics use the tool only in agent mode for document checks. Requires the sandbox service (SANDBOX_URL and SANDBOX_TOKEN). Global setting. Default: off.',
     },
     chatTabularQueryEnabled: { de: 'Strukturierte Tabellen-Abfrage (table_query)', en: 'Structured spreadsheet query (table_query)' },
     chatTabularQueryEnabledHelp: {
