@@ -54,8 +54,8 @@ func (c *ResolvedConfig) AnswerThinkingKwargs(model, effort string) map[string]a
 //     </think> (vLLM continue_final_message), so the model answers from it;
 //     with prefix caching the long prompt is not computed again. Where that
 //     request fails, the model is not a Qwen, or the request must call a tool,
-//     the turn is answered with thinking off instead. The caller sees one stream: the reasoning up to
-//     the cut, then the answer.
+//     the turn is answered with thinking off instead. The caller sees one
+//     stream: the reasoning up to the cut, then the answer.
 //
 // Reasoning counts whether it arrives as reasoning_content (a vLLM reasoning
 // parser) or inline in the content between <think> tags. Inline thinking that

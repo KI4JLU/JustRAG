@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -143,4 +144,139 @@ func TestStreamAnswer_OtherErrorsKeepToolChoice(t *testing.T) {
 			t.Errorf("request %d has no tool_choice", i)
 		}
 	}
+}
+
+// rawDelta is one SSE frame with delta (JSON) and finish ("" = none).
+func rawDelta(w http.ResponseWriter, delta, finish string) {
+	reason := "null"
+	if finish != "" {
+		reason = `"` + finish + `"`
+	}
+	fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\n", delta, reason)
+}
+
+// A stream that thinks and then only calls a tool is complete without any
+// text. Like an answer it needs a completion marker. The call ends the
+// thinking: neither its arguments nor reasoning after it use up the budget.
+func TestStreamAnswer_ToolCallWithoutText(t *testing.T) {
+	withBudget(t, 5)
+	const open, args = `{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"calculator","arguments":""}}]}`,
+		`{"tool_calls":[{"index":0,"function":{"arguments":"1234567890"}}]}`
+	for _, c := range []struct {
+		name, thought, finish string
+		wantErr               error
+		after                 int // reasoning deltas between the call's deltas
+	}{
+		{"reasoning_content", `{"reasoning_content":"t"}`, "tool_calls", nil, 0},
+		{"reasoning after the call", `{"reasoning_content":"t"}`, "tool_calls", nil, 20},
+		{"inline thinking", `{"content":"<think>t</think>"}`, "tool_calls", nil, 0},
+		{"no thinking", `{"content":""}`, "tool_calls", nil, 0},
+		{"cut off in the arguments", `{"reasoning_content":"t"}`, "", errStreamIncomplete, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &answerServer{reply: func(_ int, w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				rawDelta(w, c.thought, "")
+				rawDelta(w, open, "")
+				for range c.after {
+					rawDelta(w, c.thought, "")
+				}
+				for range 20 {
+					rawDelta(w, args, "")
+				}
+				if c.finish != "" {
+					rawDelta(w, `{}`, c.finish) // and no [DONE]
+				}
+			}}
+			srv := buildChatServer(t, fake.handler)
+			got, err := forcedCall(t, resolverWithModel(srv.URL, "Qwen3-calls", true))
+			if !errors.Is(err, c.wantErr) {
+				t.Fatalf("stream error = %v, want %v", err, c.wantErr)
+			}
+			if want := "calculator:" + strings.Repeat("1234567890", 20); got.call != want {
+				t.Errorf("call = %q, want %q", got.call, want)
+			}
+			if n := len(fake.requests()); n != 1 {
+				t.Errorf("requests = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// Inline thinking past the budget is closed for the consumer, and the forced
+// call is asked again with thinking off, without a prefilled message.
+func TestStreamAnswer_InlineBudgetCutKeepsToolChoice(t *testing.T) {
+	withBudget(t, 5)
+	fake := &answerServer{reply: func(n int, w http.ResponseWriter, r *http.Request) {
+		if n == 0 {
+			deltas := []map[string]string{{"content": "<think>"}}
+			for range 500 {
+				deltas = append(deltas, map[string]string{"content": "t "})
+			}
+			writeSSE(w, r, deltas...)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		rawDelta(w, `{"tool_calls":[{"index":0,"id":"c1","function":{"name":"calculator","arguments":"{}"}}]}`, "tool_calls")
+	}}
+	srv := buildChatServer(t, fake.handler)
+	got, err := forcedCall(t, resolverWithModel(srv.URL, "Qwen3-inline", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.call != "calculator:{}" || got.text != "" || !strings.HasPrefix(got.thought, "t t ") {
+		t.Errorf("call %q, text %q, thought %q", got.call, got.text, got.thought)
+	}
+	reqs := fake.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	if fb := reqs[1]; fb["tool_choice"] != "required" || fb["continue_final_message"] != nil || fmt.Sprint(kwargs(fb)) != "map[enable_thinking:false]" {
+		t.Errorf("second request = %v", fb)
+	}
+}
+
+type forcedResult struct{ call, text, thought string }
+
+// forcedCall streams one request with reasoning on that must call a tool and
+// reads it as a consumer does.
+func forcedCall(t *testing.T, r *ConfigResolver) (forcedResult, error) {
+	t.Helper()
+	cfg, err := r.Resolve(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := cfg.ReasoningModels[0]
+	ch, err := StreamAnswer(context.Background(), cfg, ChatRequest{
+		Model: model, Messages: []ChatMessage{{Role: "user", Content: "q"}},
+		Tools:              []ChatTool{{Type: "function", Function: ChatToolFunction{Name: "calculator"}}},
+		ToolChoice:         "required",
+		ReasoningEffort:    "medium",
+		ChatTemplateKwargs: cfg.AnswerThinkingKwargs(model, "medium"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		out    forcedResult
+		filter ThinkTagFilter
+		last   error
+	)
+	for c := range ch {
+		out.thought += c.ReasoningContent
+		for _, seg := range filter.Process(c.Content) {
+			out.thought += seg.Reasoning
+			out.text += seg.Content
+		}
+		for _, d := range c.ToolCallDeltas {
+			if d.Name != "" {
+				out.call += d.Name + ":"
+			}
+			out.call += d.Arguments
+		}
+		if c.Err != nil {
+			last = c.Err
+		}
+	}
+	return out, last
 }
