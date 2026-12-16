@@ -6,6 +6,8 @@ import { useHistoryFilters } from '../../hooks/useHistoryFilters';
 import { filterHistory, isKeptChat } from './historyFilters';
 import type { ChatListEntry } from '../../types';
 import { HistoryPanel } from './HistoryPanel';
+import { createComposerDraft, draftKeyFor } from '../../hooks/composerDraft';
+import { ComposerDraftsProvider } from '../../contexts/ComposerDraftsContext';
 import { sidebarChatOrder } from './historyOrder';
 import { HISTORY_FILTERS_KEY, readHistoryFilters } from '../../hooks/useHistoryFilters';
 
@@ -775,5 +777,42 @@ describe('HistoryPanel: Alt+↑/↓', () => {
     collapsed = true;
     render(<HistoryPanel />);
     expect(screen.getByRole('button', { name: 'Budget?' }).closest('ul')).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+  });
+});
+
+describe('HistoryPanel: unsent drafts', () => {
+  const iconSlot = () => screen.getByText('Budget?').closest('[data-slot=sidebar-card]')!.querySelector('[data-slot=sidebar-card-icon]');
+  const panel = (draft: ReturnType<typeof createComposerDraft>) => <ComposerDraftsProvider value={draft}><HistoryPanel /></ComposerDraftsProvider>;
+
+  it('marks a chat holding unsent text until it is emptied', () => {
+    const draft = createComposerDraft(draftKeyFor(null, 'other'));
+    render(panel(draft));
+    expect(iconSlot()).not.toHaveAttribute('data-status');
+
+    act(() => draft.restore(draftKeyFor(null, 'c1'), 'Wie hoch ist das Budget'));
+    expect(iconSlot()).toHaveAttribute('data-status', 'draft');
+    expect(screen.getByRole('button', { name: 'Budget?' })).toHaveAccessibleDescription('chatDraftUnsent');
+
+    act(() => draft.drop(draftKeyFor(null, 'c1')));
+    expect(iconSlot()).not.toHaveAttribute('data-status');
+  });
+
+  it('leaves the open chat unmarked: its composer is on screen', () => {
+    const draft = createComposerDraft(draftKeyFor(null, 'c1'));
+    draft.set('Wie hoch ist das Budget');
+    activeChatId = 'c1';
+    render(panel(draft));
+    expect(iconSlot()).not.toHaveAttribute('data-status');
+  });
+
+  it('leaves the open chat unmarked while chats are ticked for deletion', async () => {
+    const draft = createComposerDraft(draftKeyFor(null, 'c1'));
+    draft.set('Wie hoch ist das Budget');
+    activeChatId = 'c1';
+    extraChats = [{ id: 'c2', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Miete?', createdAt: '2026-08-11T00:00:00Z' }];
+    render(panel(draft));
+    await userEvent.click(screen.getByRole('button', { name: 'chatActions Miete?' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'deleteItem' }));
+    expect(iconSlot()).not.toHaveAttribute('data-status');
   });
 });
