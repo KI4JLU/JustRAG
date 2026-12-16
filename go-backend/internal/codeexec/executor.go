@@ -61,7 +61,8 @@ func NewExecutor(c *Client, files FileStore, blobs storage.Storage, ing Ingester
 }
 
 // Run executes code. The result's Text is the report for the model and
-// Meta[mcp.MetaStdout] what the program printed, in full. A Python error or a
+// Meta[mcp.MetaStdout] what the program printed, in full; Meta[mcp.MetaRunOK]
+// tells whether it ran to its end without an error. A Python error or a
 // run stopped at the time limit is a normal result. Every returned error is a
 // *mcp.VisibleError.
 func (e *Executor) Run(ctx context.Context, code string) (mcp.ToolResult, error) {
@@ -80,7 +81,7 @@ func (e *Executor) Run(ctx context.Context, code string) (mcp.ToolResult, error)
 	}
 	return mcp.ToolResult{
 		Text: rep.text(t.textLimit),
-		Meta: map[string]any{mcp.MetaStdout: rep.res.Stdout},
+		Meta: map[string]any{mcp.MetaStdout: rep.res.Stdout, mcp.MetaRunOK: rep.res.Outcome == sandbox.OutcomeOK},
 	}, nil
 }
 

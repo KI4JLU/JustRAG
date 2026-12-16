@@ -109,6 +109,11 @@ const MetaFullText = "full_text"
 // lines, file names and stderr, so only this is what the program computed.
 const MetaStdout = "stdout"
 
+// MetaRunOK set to true in ToolResult.Meta marks a code_exec program that ran
+// to its end without an error. A run that failed or was stopped is a normal
+// result, too, but what it printed may be half of the work.
+const MetaRunOK = "run_ok"
+
 // ResultChunk is the minimal kb_search-shaped chunk surfaced through
 // the tool layer. It mirrors vector.SearchChunk's user-facing fields
 // without dragging the full struct into the mcp package's import graph

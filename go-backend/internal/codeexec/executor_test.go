@@ -719,3 +719,24 @@ func TestTurnMounts(t *testing.T) {
 		t.Errorf("Mounts() = %+v, want %+v", got, want)
 	}
 }
+
+// Only a run that ended without an error is marked as one; the others still
+// hand over what they printed.
+func TestRunOKMark(t *testing.T) {
+	srv := startRunner(t, func(c *runner.Config) { c.MaxRun = 3 * time.Second })
+	for code, want := range map[string]bool{
+		`print("812.40")`:                                    true,
+		`print("812.40"); 1/0`:                               false,
+		`print("812.40"); raise SystemExit(3)`:               false,
+		`print("812.40", flush=True)` + "\nwhile True: pass": false,
+	} {
+		res, err := newWorld().executor(srv.URL).Run(WithTurn(context.Background(), NewTurn(testUser, nil)), code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, _ := res.Meta[mcp.MetaRunOK].(bool)
+		if ok != want || res.Meta[mcp.MetaStdout] != "812.40\n" {
+			t.Errorf("%s: ok %v, want %v, stdout %q", code, ok, want, res.Meta[mcp.MetaStdout])
+		}
+	}
+}
