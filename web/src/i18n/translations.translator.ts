@@ -53,6 +53,13 @@ export const translatorTranslations = {
     // Text board
     translatorSource: { de: 'Ausgangssprache', en: 'Source language' },
     translatorTarget: { de: 'Zielsprache', en: 'Target language' },
+    translatorPreferredTarget: { de: 'Bevorzugte Zielsprache', en: 'Preferred target language' },
+    translatorStarTarget: { de: 'Als bevorzugte Zielsprache markieren', en: 'Star as preferred target language' },
+    translatorUnstarTarget: { de: 'Markierung als bevorzugte Zielsprache entfernen', en: 'Unstar as preferred target language' },
+    translatorStarredDefaultTarget: {
+        de: 'Bevorzugte Zielsprache (Standard, Gegenstück zur Oberflächensprache)',
+        en: 'Preferred target language (default, the counterpart of the interface language)',
+    },
     translatorSwap: { de: 'Sprachen tauschen', en: 'Swap languages' },
     translatorText: { de: 'Text zum Übersetzen', en: 'Text to translate' },
     translatorRephraseText: { de: 'Text zum Überarbeiten', en: 'Text to rephrase' },
@@ -315,11 +322,6 @@ export const translatorTranslations = {
     translatorEnabledHelp: {
         de: 'Zeigt „Übersetzung" in der Navigation. Die Berechtigung dafür haben alle Systemrollen.',
         en: 'Shows "Translation" in the navigation. All system roles have the permission.',
-    },
-    translatorDefaultTargetLanguage: { de: 'Standard-Zielsprache', en: 'Default target language' },
-    translatorDefaultTargetLanguageHelp: {
-        de: 'Die Zielsprache, mit der Nutzende starten.',
-        en: 'The target language users start with.',
     },
     translatorModel: { de: 'Sprachmodell', en: 'Language model' },
     translatorModelValue: { de: 'Fast-Tier-Modell: {model}', en: 'Fast tier model: {model}' },

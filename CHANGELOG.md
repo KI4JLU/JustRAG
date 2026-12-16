@@ -24,6 +24,7 @@ one-step rollback** (`cmd/migrate` is up-only).
   - **Indexed again, once:** Markdown files with HTML comments (now stripped) or YAML front matter (now a readable list: `- Kategorie: …`, `- Stichwörter: …`). They go through embedding and, where enabled, contextual enrichment and KG extraction again, so plan for the model load with large repositories. They get new file ids: eval golden sets that name files of a Git source by id need an update.
   - Tell the owners of topics with a Git source before the deploy. To see which are affected: `SELECT kb_id, repo_url, sync_schedule FROM git_repo_sources;`
 - **Usage-policy notice** (#347, #348): users who accepted an earlier version are now told that the documents changed. When you raise `policy_acceptance_version`, also set the new optional `policy_acceptance_change_note` (Admin → Einstellungen, at most 1000 characters), and replace or clear it with every further version.
+- **Translator start language** (#357): `translator_default_target_lang` no longer has an effect in the web app, and the admin setting is gone. Each user starts with the language opposite their interface language (German → English, English → German) or with a target they starred, remembered in their browser.
 
 ## v26.12.1 — 2026-12-11
 

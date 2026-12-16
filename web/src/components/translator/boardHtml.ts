@@ -24,7 +24,8 @@ export const BOARD_CLASSES = {
     'sentence-item cursor-pointer rounded-DEFAULT transition-colors hover:bg-surface-container-high data-active:bg-secondary-container data-active:text-on-secondary-container',
   loading: 'animate-pulse rounded-DEFAULT bg-surface-container-high text-transparent',
   word: 'word-item',
-  tag: 'word-item font-mono text-on-surface-variant',
+  // Markup reads as the source field shows it: same font and colour, so both line up.
+  tag: 'word-item',
   highlight: 'word-item border-b-2 border-success',
   inserted: 'rounded-DEFAULT bg-success-container px-0.5 text-on-success-container',
   deleted: 'rounded-DEFAULT bg-error-container px-0.5 text-on-error-container line-through',

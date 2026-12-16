@@ -5,7 +5,7 @@ The frontend contract of the translation extension. Routes, access and errors ar
 ## Switch and permission
 
 - `translator_enabled` (global-only site_config, off by default) switches the extension. While off every route but `GET /api/translator/config` answers `403` with code `translator_disabled`; the UI reads `config.enabled` to show or hide the entry.
-- `translator_default_target_lang` (global-only) is the target language users start with; the value must be one of the language codes below, else the built-in `en-gb` applies.
+- `translator_default_target_lang` (global-only) is still reported as `config.defaultTargetLanguage` (a language code below, else `en-gb`), but no admin screen sets it and the web app does not read it: each user's start target is their own preferred target, starred in the target menu, by default the language opposite the UI language.
 - The system permission is fixed in code: `user`, `admin`, `superadmin`, `api-user`. A role outside those gets `403` on every route.
 
 ## Model
