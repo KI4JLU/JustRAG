@@ -185,3 +185,85 @@ func TestGenerateAnswer_HangingStreamTimesOut(t *testing.T) {
 		t.Errorf("%d requests, want 3", n)
 	}
 }
+
+// Oracle: the collected answer is the model's text. A trailing "<" is no tag,
+// and the first line keeps the indentation of a code block; only the blank
+// lines after the thinking go.
+func TestGenerateAnswer_KeepsText(t *testing.T) {
+	for in, want := range map[string]string{
+		"Use <":                                "Use <",
+		"\n\n    if ready:\n        run()\n":   "    if ready:\n        run()",
+		"<think>x</think>\n\n    code\n\ntext": "    code\n\ntext",
+	} {
+		s := &answerServer{reply: func(_ int, w http.ResponseWriter, r *http.Request) {
+			writeSSE(w, r, map[string]string{"content": in})
+		}}
+		res, err := GenerateAnswer(context.Background(), answerResolver(t, s), nil, "q", "s", "", "medium")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Content != want {
+			t.Errorf("%q: content = %q, want %q", in, res.Content, want)
+		}
+	}
+}
+
+// Oracle: a connection closed cleanly before [DONE] or a finish_reason is a
+// truncated answer and retried; a finish_reason alone completes it.
+func TestGenerateAnswer_EOFWithoutDone(t *testing.T) {
+	for _, c := range []struct {
+		finish   string
+		content  string
+		requests int
+	}{{"null", "Antwort.", 2}, {`"stop"`, "teil", 1}} {
+		ctx := WithRetryBaseDelay(context.Background(), time.Millisecond)
+		s := &answerServer{reply: func(n int, w http.ResponseWriter, r *http.Request) {
+			if n > 0 {
+				writeSSE(w, r, map[string]string{"content": "Antwort."})
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"content":"teil"},"finish_reason":`+c.finish+"}]}\n\n")
+		}}
+		res, err := GenerateAnswer(ctx, answerResolver(t, s), nil, "q", "s", "", "medium")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(s.requests()); res.Content != c.content || n != c.requests {
+			t.Errorf("finish %s: content %q after %d requests, want %q after %d", c.finish, res.Content, n, c.content, c.requests)
+		}
+	}
+}
+
+// Oracle: the thinking budget also holds for thinking inline in the content,
+// and the continuation is answer, not thinking. Thinking that closed in time
+// is not cut.
+func TestGenerateAnswer_InlineThinkingBudget(t *testing.T) {
+	withBudget(t, 5)
+	for _, c := range []struct {
+		thoughts, requests int
+	}{{200, 2}, {3, 1}} {
+		s := &answerServer{reply: func(n int, w http.ResponseWriter, r *http.Request) {
+			if n > 0 {
+				writeSSE(w, r, map[string]string{"content": "Antwort."})
+				return
+			}
+			deltas := []map[string]string{{"content": "<think>"}}
+			for range c.thoughts {
+				deltas = append(deltas, map[string]string{"content": "t "})
+			}
+			deltas = append(deltas, map[string]string{"content": "</think>"})
+			for range 20 {
+				deltas = append(deltas, map[string]string{"content": "\n"})
+			}
+			writeSSE(w, r, append(deltas, map[string]string{"content": "Antwort."})...)
+		}}
+		res, err := GenerateAnswer(context.Background(), answerResolver(t, s), nil, "q", "s", "", "medium")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(s.requests()); res.Content != "Antwort." || res.Reasoning == "" || n != c.requests {
+			t.Errorf("%d thoughts: content %q, reasoning %q, %d requests; want %d", c.thoughts, res.Content, res.Reasoning, n, c.requests)
+		}
+	}
+}

@@ -90,9 +90,22 @@ func collectAnswer(ctx context.Context, resolver *ConfigResolver, history []Chat
 	if content.Len() == 0 && reasoning.Len() == 0 {
 		return nil, errEmptyAnswerStream
 	}
-	// The closed thinking leaves blank lines before the answer.
 	return &CompletionResult{
-		Content:   strings.TrimSpace(content.String()),
+		Content:   trimAnswer(content.String()),
 		Reasoning: strings.TrimSpace(reasoning.String()),
 	}, nil
+}
+
+// trimAnswer drops the blank lines the closed thinking leaves before the
+// answer, and trailing whitespace. The first line keeps its indentation: it
+// may open an indented code block.
+func trimAnswer(s string) string {
+	s = strings.TrimRight(s, " \t\r\n")
+	for {
+		line, rest, found := strings.Cut(s, "\n")
+		if !found || strings.TrimSpace(line) != "" {
+			return s
+		}
+		s = rest
+	}
 }

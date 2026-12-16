@@ -52,10 +52,8 @@ func (h *TemplatesHandler) decodeTemplate(w http.ResponseWriter, r *http.Request
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid request body")
 		return in, false
 	}
-	_, hasRules := keys["rules"]
-	in.rulesOmitted = !hasRules
-	_, hasRequiresReasoning := keys["requiresReasoning"]
-	in.requiresReasoningOmitted = !hasRequiresReasoning
+	in.rulesOmitted = !hasJSONField(keys, "rules")
+	in.requiresReasoningOmitted = !hasJSONField(keys, "requiresReasoning")
 	err = ValidateTemplate(in)
 	if err == nil && in.Start != nil {
 		// As stored: a start written in English has its German fallback filled.
@@ -66,6 +64,17 @@ func (h *TemplatesHandler) decodeTemplate(w http.ResponseWriter, r *http.Request
 		return in, false
 	}
 	return in, true
+}
+
+// hasJSONField reports whether keys has the field name in any casing, as
+// encoding/json matches it when decoding.
+func hasJSONField(keys map[string]json.RawMessage, name string) bool {
+	for k := range keys {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Create handles POST /api/admin/role-templates and answers with the list.

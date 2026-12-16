@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbbehavior"
@@ -21,7 +22,8 @@ import (
 
 func TestRoleTemplates_RequiresReasoning(t *testing.T) {
 	pool := testPool(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	st := kbbehavior.NewTemplateStore(pool)
 	id, err := st.Create(ctx, kbbehavior.TemplateInput{
 		Icon: "file-check", Enabled: true, RequiresReasoning: true,
@@ -32,8 +34,10 @@ func TestRoleTemplates_RequiresReasoning(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	t.Cleanup(func() {
-		pool.Exec(context.Background(), `DELETE FROM role_templates WHERE id = $1`, id) //nolint:errcheck
-		_ = st.Refresh(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		pool.Exec(ctx, `DELETE FROM role_templates WHERE id = $1`, id) //nolint:errcheck
+		_ = st.Refresh(ctx)
 	})
 	state := func() (listed, catalog bool) {
 		t.Helper()
@@ -56,7 +60,7 @@ func TestRoleTemplates_RequiresReasoning(t *testing.T) {
 	h := kbbehavior.NewTemplatesHandler(st, func(kbbehavior.TemplateStart) error { return nil })
 	put := func(body string) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPut, "/api/admin/role-templates/"+id, strings.NewReader(body))
+		req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/admin/role-templates/"+id, strings.NewReader(body))
 		req.SetPathValue("roleId", id)
 		rec := httptest.NewRecorder()
 		h.Update(rec, req)
@@ -73,6 +77,11 @@ func TestRoleTemplates_RequiresReasoning(t *testing.T) {
 	if l, _ := state(); !l {
 		t.Fatal("a save without requiresReasoning must keep the stored value")
 	}
+	put(`{` + base + `,"RequiresReasoning":false}`) // any casing, as the decoder
+	if l, _ := state(); l {
+		t.Fatal("a field in another casing must not count as omitted")
+	}
+	put(`{` + base + `,"requiresReasoning":true}`)
 	put(`{` + base + `,"requiresReasoning":false}`)
 	if l, c := state(); l || c {
 		t.Fatalf("after switching off: listed %v, catalog %v; want both false", l, c)
@@ -81,7 +90,8 @@ func TestRoleTemplates_RequiresReasoning(t *testing.T) {
 
 func TestKBRoleRequiresReasoning(t *testing.T) {
 	pool := testPool(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	owner := insertUser(t, pool, "rr-owner")
 	kbID := insertKBForPending(t, pool, owner)
 	s := kb.NewStore(pool)
