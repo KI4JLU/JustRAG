@@ -193,6 +193,20 @@ func TestCodeOutputNumbersAreWhole(t *testing.T) {
 		// Lines of a CSV file.
 		{"Miete,1500,50.10", []string{"1.500,00 €", "50,10 €"}, []string{"1.500,50 €"}},
 		{"100.00,200.25,3", []string{"100,00 €", "200,25 €", "3,00 €"}, nil},
+		// print(monthly.to_csv()) and the like: the comma after a date, a time
+		// or a number with a leading zero is no thousands separator.
+		{"2025-01,234.50", []string{"234,50 €"}, nil},
+		{"2025-01-31,100.00", []string{"100,00 €"}, nil},
+		{"2025-01,234.50,100.75", []string{"234,50 €", "100,75 €"}, nil},
+		{"2025-01,234", []string{"234,00 €"}, nil},
+		{"2025-01,1,234.50", nil, []string{"234,50 €"}},
+		{"2025-01-31 10:30,100.00", []string{"100,00 €"}, nil},
+		{"0,234.50", []string{"234,50 €"}, nil},
+		{"0,234.5", []string{"234,50 €"}, nil},
+		{"2025-1234,50", nil, []string{"50,00 €"}},
+		{"0,234", nil, []string{"234,00 €"}},
+		{"10-20,50", nil, []string{"50,00 €"}},
+		{"5-1,234.56", nil, []string{"234,56 €"}},
 		{"31.01.2025,812.40", []string{"812,40 €"}, []string{"31,01 €"}},
 		{"(12, 13.5) [14,15,16] 17. 1.85e3", []string{"12,00 €", "13,50 €", "14,00 €", "15,00 €", "16,00 €", "17,00 €", "1.850,00 €"}, []string{"1,85 €"}},
 	} {

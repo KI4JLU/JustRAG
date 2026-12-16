@@ -34,10 +34,17 @@ var (
 	codeExp   = regexp.MustCompile(`\d(?:[\d.,]*\d)?[eE][-+]?\d+`)
 	codePlain = regexp.MustCompile(`^\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$`)
 	// codeGrouped is what f'{x:,}' prints: 1,234 or 1,234.5.
-	codeGrouped = regexp.MustCompile(`^\d{1,3}(?:,\d{3})+(?:\.\d+)?$`)
+	codeGrouped = regexp.MustCompile(`^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$`)
 	// codeNoList are runs with a comma that may be one number rather than a
 	// list: 77,5 and 1.234,5 and anything with a group of thousands in it.
 	codeNoList = regexp.MustCompile(`^\d+,\d+$|(?:^|,)\d{1,3},\d{3}(?:[.,]|$)|(?:^|,)\d{1,3}(?:\.\d{3})+,`)
+	// codeAfterDate is what stands before the last two digits of a year and
+	// month, a date or a time, codeLeadZero a number no group of thousands
+	// starts with: in both cases the next comma separates CSV fields
+	// ("2025-01,234.50", from to_csv).
+	codeAfterDate = regexp.MustCompile(`(?:^|\D)(?:\d{4}[-/](?:\d\d[-/])?|\d\d:)$`)
+	codeDatePart  = regexp.MustCompile(`^\d\d,`)
+	codeLeadZero  = regexp.MustCompile(`^0\d*,\d{3}\.`)
 	// dottedThousands is "43.476.10", which Python's
 	// f'{x:,.2f}'.replace(',', '.') prints for 43476.10. It must be a whole
 	// run of digits, dots and commas (dottedRun), and the text around it must
@@ -230,7 +237,12 @@ func codeNumbers(s string) []float64 {
 			out = append(out, f)
 		}
 	}
-	for _, run := range codeRun.FindAllString(s, -1) {
+	for _, at := range codeRun.FindAllStringIndex(s, -1) {
+		run := s[at[0]:at[1]]
+		if codeLeadZero.MatchString(run) ||
+			codeDatePart.MatchString(run) && codeAfterDate.MatchString(s[max(0, at[0]-9):at[0]]) {
+			run = run[strings.Index(run, ",")+1:]
+		}
 		switch {
 		case codePlain.MatchString(run):
 			add(run)
