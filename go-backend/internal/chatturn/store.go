@@ -325,8 +325,28 @@ func (s *Store) checkpoint(ctx context.Context, owner lease, p progress) (bool, 
 	return cancelled, err
 }
 
-const nextRevision = `COALESCE((SELECT completion_revision FROM chat_turns
-	WHERE chat_id = t.chat_id AND completion_revision > 0 ORDER BY completion_revision DESC LIMIT 1), 0) + 1`
+const nextRevision = `GREATEST((SELECT completion_revision FROM chat_turns
+	WHERE chat_id = t.chat_id AND completion_revision > 0 ORDER BY completion_revision DESC LIMIT 1),
+	(SELECT turn_revision_floor FROM chats WHERE id = t.chat_id)) + 1`
+
+// RemoveFailedTx removes a failed answer, its turn and its run, and reports
+// whether it was there. The chat keeps the turn's completion revision, so the
+// retry's is higher. The caller holds the chat's admission lock.
+func RemoveFailedTx(ctx context.Context, tx pgx.Tx, chatID, answerID string) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE chats c SET turn_revision_floor = GREATEST(c.turn_revision_floor, t.completion_revision)
+		FROM chat_turns t WHERE c.id = $1 AND t.chat_id = c.id AND t.answer_message_id = $2 AND t.status = 'failed'
+		  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.parent_message_id = $2)`, chatID, answerID)
+	if err != nil {
+		return false, fmt.Errorf("keep failed turn's revision: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM messages WHERE id = $2 AND chat_id = $1`, chatID, answerID); err != nil {
+		return false, fmt.Errorf("remove failed answer: %w", err)
+	}
+	return true, nil
+}
 
 // promote records the agent deadline before dispatch. The time work started
 // (admission, or a queued turn's start) is the reference for both limits.

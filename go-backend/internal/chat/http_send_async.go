@@ -128,9 +128,15 @@ func (h *Handler) sendAsyncKBChat(ctx context.Context, w http.ResponseWriter, us
 	h.asyncTurns.reader.Attach(ctx, w, turn, user, preview)
 }
 
+// errRetryStale refuses the retry of a failed answer that another tab already
+// retried or wrote below.
+var errRetryStale = errors.New("the failed answer is no longer the last one")
+
 func writeAsyncAdmissionError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
 	case chatturn.WriteAdmissionError(ctx, w, err):
+	case errors.Is(err, errRetryStale):
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "message_anchor_changed", errRetryStale.Error())
 	case errors.Is(err, chatturn.ErrNotFound):
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "chat or question not found")
 	case errors.Is(err, chatturn.ErrConfigUnavailable):
@@ -158,7 +164,15 @@ func (h *Handler) asyncAdmission(ctx context.Context, in kbChatInput, preview, r
 			return chat.ID, nil
 		}
 	}
-	if in.anchor.Regenerate != nil {
+	if re := in.anchor.Regenerate; re != nil && re.FailedID != "" {
+		admit.InsertQuestion = func(ctx context.Context, tx pgx.Tx, chatID string) (string, error) {
+			removed, err := chatturn.RemoveFailedTx(ctx, tx, chatID, re.FailedID)
+			if err == nil && !removed {
+				err = errRetryStale
+			}
+			return re.UserMsg.ID, err
+		}
+	} else if re != nil {
 		admit.RegenerateQuestionID = in.anchor.Regenerate.UserMsg.ID
 	} else {
 		ids := make([]string, 0, len(in.attachments))

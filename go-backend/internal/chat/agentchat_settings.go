@@ -208,11 +208,11 @@ func decodeAgentSettings(r io.Reader, def AgentDefinition) (savedAgentSettings, 
 	out := savedAgentSettings{agentSettings: s}
 	if input.Tools != nil {
 		for name, l := range input.Tools {
-			if !l.valid() || !slices.Contains(def.Tools, name) {
+			if t, ok := catalogTool(name); !ok || !slices.Contains(t.levels(), l) || !slices.Contains(def.Tools, name) {
 				return savedAgentSettings{}, errInvalidAgentSettings
 			}
 		}
-		out.tools = input.Tools
+		out.tools = withInheritedFileLevels(input.Tools)
 	}
 	if input.Web != nil {
 		web, err := input.Web.normalize()
@@ -222,6 +222,29 @@ func decodeAgentSettings(r io.Reader, def AgentDefinition) (savedAgentSettings, 
 		out.web = &web
 	}
 	return out, nil
+}
+
+// withInheritedFileLevels leaves out a file tool (Read, Glob, Grep) whose
+// level equals the one it would inherit: load_skill's level in the same body,
+// else its catalog default. The admin page sends every level on each save, so
+// without this an unrelated edit would pin the inherited levels and a later
+// load_skill restriction would no longer reach the file tools.
+func withInheritedFileLevels(levels map[string]ToolLevel) map[string]ToolLevel {
+	out := make(map[string]ToolLevel, len(levels))
+	for name, l := range levels {
+		if skillFileTool(name) {
+			inherited, ok := levels["load_skill"]
+			if !ok {
+				t, _ := catalogTool(name)
+				inherited = t.Default
+			}
+			if l == inherited {
+				continue
+			}
+		}
+		out[name] = l
+	}
+	return out
 }
 
 // UpdateAgent replaces the editable settings and audits the save in the same transaction.

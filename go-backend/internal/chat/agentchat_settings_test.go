@@ -31,3 +31,16 @@ func TestDecodeAgentSettings(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestWithInheritedFileLevels(t *testing.T) {
+	// A save that sends every level keeps the file tools following load_skill.
+	in := map[string]ToolLevel{"load_skill": ToolAllow, readToolName: ToolAllow, globToolName: ToolAllow, grepToolName: ToolAsk, "web_search": ToolAllow}
+	got := withInheritedFileLevels(in)
+	require.Equal(t, map[string]ToolLevel{"load_skill": ToolAllow, grepToolName: ToolAsk, "web_search": ToolAllow}, got)
+	def := AgentDefinition{Tools: []string{"load_skill", readToolName, globToolName, grepToolName}, ToolLevels: got}
+	def.ToolLevels["load_skill"] = ToolBlock
+	require.Equal(t, ToolBlock, def.ToolLevel(readToolName), "a later load_skill block still reaches Read")
+	require.Equal(t, ToolAsk, def.ToolLevel(grepToolName), "an own level stays")
+	// Without load_skill in the body, a level equal to the catalog default is left out.
+	require.Equal(t, map[string]ToolLevel{}, withInheritedFileLevels(map[string]ToolLevel{readToolName: ToolAllow}))
+}

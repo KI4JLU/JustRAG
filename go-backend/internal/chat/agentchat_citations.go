@@ -14,21 +14,26 @@ import (
 //
 //   - CUSTOM justrag.sources.v1: an empty source list
 //   - CUSTOM justrag.tool_chunks.v1: the tool call id with no chunks
+//   - CUSTOM justrag.subagent_step.v1: the step as redactTrajectory stores it
 //   - TOOL_CALL_ARGS: "{}" in place of the arguments, except for load_skill
 //     and the memory_* tools — a search query or address is the model's
 //     argument and can name a source, as the stored steps redact it
-//     (redactTrajectory)
+//     (redactTrajectory); TodoWrite's task list goes out whole at the
+//     call's end, stripped of citation markers (redactTodoArgs), and
+//     AskUserQuestion's only its question texts (redactQuestionArgs)
 //   - RUN_FINISHED: an approval names its tool, without the call's
 //     arguments (agui.InterruptsWithoutArguments; the turn snapshot and its
 //     replay do the same)
 //   - TOOL_CALL_RESULT: only its "error" key is kept, except for the
-//     memory_* tools (the user's own memory, never KB content) — a kb_search
+//     memory_* tools (the user's own memory, never KB content) and the
+//     user's answers to AskUserQuestion — a kb_search
 //     result is the retrieved chunks, numbered and named, and a tool this
 //     filter does not know is treated the same way (fail closed)
 //   - TEXT_MESSAGE_CONTENT / REASONING_MESSAGE_CONTENT: citation markers
 //     stripped across deltas; a delta that is held back entirely is not
 //     sent (AG-UI rejects an empty delta), and the held tail goes out right
-//     before the message's END event
+//     before the message's END event or the CUSTOM justrag.interim_text.v1
+//     that moves the text into the step list
 //
 // What the run stores — the answer text, its sources — is taken from the
 // Translator and the retriever, before this filter, and stays complete.
@@ -54,13 +59,26 @@ func newAgentChatCitationFilter() agui.EventFilter {
 	toolNames := map[string]string{}
 	// argsSent holds the calls whose redacted arguments went out already.
 	argsSent := map[string]bool{}
+	// todoArgs holds a TodoWrite call's arguments until its end.
+	todoArgs := map[string]string{}
 	return func(ev events.Event) []events.Event {
 		switch e := ev.(type) {
 		case *events.ToolCallStartEvent:
 			toolNames[e.ToolCallID] = e.ToolCallName
 		case *events.ToolCallArgsEvent:
-			if name := toolNames[e.ToolCallID]; name == "load_skill" || strings.HasPrefix(name, "memory_") {
+			name := toolNames[e.ToolCallID]
+			if name == "load_skill" || strings.HasPrefix(name, "memory_") {
 				break
+			}
+			if name == todoWriteToolName {
+				// Held until the call's end: the list goes out stripped of markers.
+				todoArgs[e.ToolCallID] += e.Delta
+				return nil
+			}
+			if name == agui.UserQuestionTool {
+				c := *e
+				c.Delta = redactQuestionArgs(e.Delta)
+				return []events.Event{&c}
 			}
 			if argsSent[e.ToolCallID] {
 				return nil
@@ -69,6 +87,11 @@ func newAgentChatCitationFilter() agui.EventFilter {
 			c := *e
 			c.Delta = "{}"
 			return []events.Event{&c}
+		case *events.ToolCallEndEvent:
+			if raw, ok := todoArgs[e.ToolCallID]; ok {
+				delete(todoArgs, e.ToolCallID)
+				return []events.Event{events.NewToolCallArgsEvent(e.ToolCallID, redactTodoArgs(raw)), e}
+			}
 		case *events.TextMessageContentEvent:
 			out := stream(text, e.MessageID).Feed(e.Delta)
 			if out == "" {
@@ -95,6 +118,19 @@ func newAgentChatCitationFilter() agui.EventFilter {
 			}
 		case *events.CustomEvent:
 			switch e.Name {
+			case agui.InterimTextEvent:
+				// The text moves away: what is held back of it goes first.
+				var out []events.Event
+				for id := range text {
+					if rest := flush(text, id); rest != "" {
+						out = append(out, events.NewTextMessageContentEvent(id, rest))
+					}
+				}
+				return append(out, e)
+			case SubagentStepEvent:
+				// As the stored steps are redacted.
+				step, _ := e.Value.(TrajectoryEvent)
+				return []events.Event{events.NewCustomEvent(e.Name, events.WithValue(redactTrajectory(step, nil)))}
 			case agui.SourcesEvent:
 				return []events.Event{events.NewCustomEvent(e.Name, events.WithValue([]ChatSource{}))}
 			case agui.ToolChunksEvent:
@@ -119,6 +155,10 @@ func newAgentChatCitationFilter() agui.EventFilter {
 				break
 			}
 			c := *e
+			if toolNames[e.ToolCallID] == agui.UserQuestionTool {
+				c.Content = questionResultAnswers(e.Content)
+				return []events.Event{&c}
+			}
 			c.Content = toolResultErrorOnly(e.Content)
 			return []events.Event{&c}
 		}

@@ -1,5 +1,7 @@
 package chat
 
+import "github.com/justrag/go-backend/internal/agui"
+
 // AgentDefinition describes a harness agent independently of any attached KB.
 // Only the public catalog fields are serialized by discovery.
 type AgentDefinition struct {
@@ -24,7 +26,7 @@ func AgentDefinitions() []AgentDefinition {
 	return []AgentDefinition{{
 		ID: "atlas", Availability: "all", Name: "Atlas Agent", Description: "Ein Assistent für Gespräche und Fragen zu einem angehängten Thema.",
 		Instruction: "You are Atlas Agent. Answer the user's question conversationally in their language. Ground answers about an attached knowledge base in the provided sources and say when the evidence is insufficient.",
-		Tools:       []string{"kb_search", "load_skill", "memory_read", "memory_write", "web_search", webFetchToolName, "code_exec"},
+		Tools:       []string{"kb_search", "load_skill", readToolName, globToolName, grepToolName, "memory_read", "memory_write", "web_search", webFetchToolName, todoWriteToolName, writeToolName, editToolName, bashToolName, sendFileToolName, agentToolName, "code_exec", agui.UserQuestionTool},
 		ToolLevels:  map[string]ToolLevel{},
 		Web:         defaultWebOptions(),
 	}}

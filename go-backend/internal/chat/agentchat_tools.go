@@ -12,6 +12,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
+	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/websearch"
 )
@@ -60,17 +61,38 @@ type agentTool struct {
 	// internal reads run without asking, everything that leaves the house
 	// or acts asks per chat (decision on Atlas#331, 2026-12-14).
 	Default ToolLevel
+	// AllowOrBlock: asking before the call makes no sense, so only allow
+	// and block can be saved.
+	AllowOrBlock bool
+}
+
+// levels are the levels an admin may save for the tool.
+func (t agentTool) levels() []ToolLevel {
+	if t.AllowOrBlock {
+		return []ToolLevel{ToolAllow, ToolBlock}
+	}
+	return []ToolLevel{ToolAllow, ToolAskChat, ToolAsk, ToolBlock}
 }
 
 // agentToolCatalog is every built-in tool of the agent chat, in display order.
 var agentToolCatalog = []agentTool{
 	{Name: "kb_search", Group: toolGroupRead, Default: ToolAllow},
 	{Name: "load_skill", Group: toolGroupRead, Default: ToolAllow},
+	{Name: readToolName, Group: toolGroupRead, Default: ToolAllow},
+	{Name: globToolName, Group: toolGroupRead, Default: ToolAllow},
+	{Name: grepToolName, Group: toolGroupRead, Default: ToolAllow},
 	{Name: "memory_read", Group: toolGroupRead, Default: ToolAllow},
 	{Name: "web_search", Group: toolGroupRead, Default: ToolAskChat},
 	{Name: webFetchToolName, Group: toolGroupRead, Default: ToolAskChat},
 	{Name: "memory_write", Group: toolGroupAct, Default: ToolAllow},
+	{Name: todoWriteToolName, Group: toolGroupAct, Default: ToolAllow},
+	{Name: writeToolName, Group: toolGroupAct, Default: ToolAllow},
+	{Name: editToolName, Group: toolGroupAct, Default: ToolAllow},
+	{Name: bashToolName, Group: toolGroupAct, Default: ToolAllow},
+	{Name: sendFileToolName, Group: toolGroupAct, Default: ToolAllow},
+	{Name: agentToolName, Group: toolGroupAct, Default: ToolAllow},
 	{Name: "code_exec", Group: toolGroupAct, Default: ToolAskChat},
+	{Name: agui.UserQuestionTool, Group: toolGroupAct, Default: ToolAllow, AllowOrBlock: true},
 }
 
 func catalogTool(name string) (agentTool, bool) {
@@ -83,22 +105,34 @@ func catalogTool(name string) (agentTool, bool) {
 
 // ToolLevel returns the effective level of a built-in tool for d. A tool
 // the agent does not list is blocked; a listed tool without a saved level
-// keeps its catalog default.
+// keeps its catalog default. Read, Glob and Grep read what load_skill reads
+// (besides the chat's own workspace), so until the admin saves a level of their own they follow a saved load_skill
+// level: a restriction set before they existed still holds.
 func (d AgentDefinition) ToolLevel(name string) ToolLevel {
 	t, ok := catalogTool(name)
 	if !ok || !slices.Contains(d.Tools, name) {
 		return ToolBlock
 	}
 	if l, ok := d.ToolLevels[name]; ok {
+		if !slices.Contains(t.levels(), l) {
+			return ToolAllow // a stored ask level of an AllowOrBlock tool
+		}
+		return l
+	}
+	if l, ok := d.ToolLevels["load_skill"]; ok && skillFileTool(name) {
 		return l
 	}
 	return t.Default
 }
 
+func skillFileTool(name string) bool {
+	return name == readToolName || name == globToolName || name == grepToolName
+}
+
 // Web tool options. Caps count calls per turn.
 const (
-	defaultWebSearchMaxUses = 5
-	defaultWebFetchMaxUses  = 5
+	defaultWebSearchMaxUses = 10
+	defaultWebFetchMaxUses  = 10
 	maxWebToolUses          = 20
 	maxWebDomains           = 50
 )
@@ -248,6 +282,8 @@ type AgentToolStatus struct {
 	Group   string    `json:"group"`
 	Level   ToolLevel `json:"level"`
 	Default ToolLevel `json:"default"`
+	// Levels are the levels the tool can be set to, absent for all four.
+	Levels []ToolLevel `json:"levels,omitempty"`
 	// Available is false when the tool can never reach the model now:
 	// blocked, switched off or not configured (Reason says which).
 	Available bool   `json:"available"`
@@ -261,6 +297,9 @@ type AgentToolStatus struct {
 // deployment: the same gates runner applies per turn.
 func (h *AgentChatHandler) toolStatus(ctx context.Context, d AgentDefinition, t agentTool) AgentToolStatus {
 	s := AgentToolStatus{Name: t.Name, Group: t.Group, Level: d.ToolLevel(t.Name), Default: t.Default, Available: true}
+	if t.AllowOrBlock {
+		s.Levels = t.levels()
+	}
 	if s.Level == ToolBlock {
 		s.Available, s.Reason = false, toolReasonBlocked
 		return s
@@ -280,6 +319,10 @@ func (h *AgentChatHandler) toolStatus(ctx context.Context, d AgentDefinition, t 
 			s.Available, s.Reason = false, toolReasonWebInvalid
 		} else if reason := h.webUnavailable(ctx, t.Name); reason != "" {
 			s.Available, s.Reason = false, reason
+		}
+	case sendFileToolName:
+		if h.d.LibraryFiles == nil {
+			s.Available, s.Reason = false, toolReasonNotWired
 		}
 	case "code_exec":
 		if !ChatCodeExecAvailable(ctx, h.d.SiteConfig, h.d.CodeExecutor) {

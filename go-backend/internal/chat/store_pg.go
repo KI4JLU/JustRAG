@@ -689,7 +689,8 @@ func (s *PGStore) SetPinnedOrder(ctx context.Context, userID string, sectionID *
 // are re-linked (not copied: the files are the user's, and the chat that
 // reads them is what changes). One transaction: no half-copied chat on error.
 //
-// Independent agent chats also carry the selected runs' session history.
+// Independent agent chats also carry the selected runs' session history and
+// the agent's workspace files as they are now, not as they were at messageID.
 // Legacy KB agent, library and research chats each have a different history model.
 //
 // An empty messageID copies no message: the branch before the first
@@ -735,6 +736,7 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 			}
 			oldIDs = ids
 		}
+		workspaceOmitted := false
 		newIDs := make([]string, len(oldIDs))
 		for i := range oldIDs {
 			newIDs[i] = uuid.NewString()
@@ -787,8 +789,13 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 			if err := copyAgentSession(ctx, tx, userID, chatID, row.ID, oldIDs, newIDs); err != nil {
 				return err
 			}
+			copied, err := copyAgentWorkspace(ctx, tx, userID, chatID, row.ID)
+			if err != nil {
+				return err
+			}
+			workspaceOmitted = !copied
 		}
-		out = &BranchResult{ChatRow: toChatRow(*row)}
+		out = &BranchResult{ChatRow: toChatRow(*row), WorkspaceOmitted: workspaceOmitted}
 		if len(newIDs) > 0 {
 			out.CopiedMessageID = newIDs[0]
 		}

@@ -23,7 +23,12 @@ import (
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
-var pluginCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
+// gitCommit is what a Git fetch must return.
+var gitCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
+
+// pluginCommit matches a revision: a Git commit SHA (40 hex) or the content
+// hash of an uploaded zip (64 hex, agentplugin.ContentHash).
+var pluginCommit = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 
 func pluginPayload(w http.ResponseWriter, r *http.Request, dst any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -96,7 +101,7 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 	}
 	if action == "read" {
 		if id == "" {
-			rows, err := h.d.Store.pool.Query(ctx, pluginSummarySQL+" ORDER BY lower(p.name),p.id")
+			rows, err := h.d.Store.pool.Query(ctx, pluginSummarySQL+" WHERE p.platform_key IS NULL OR p.live_commit IS NOT NULL ORDER BY lower(p.name),p.id")
 			if err != nil {
 				pluginReply(w, r, 0, nil, err)
 				return
@@ -134,9 +139,15 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 			status = 201
 			result = map[string]string{"id": id}
 		} else {
-			var src, branch string
-			if err := tx.QueryRow(ctx, `SELECT repository_url,branch FROM harness_plugins WHERE id=$1 FOR UPDATE`, id).Scan(&src, &branch); err != nil {
+			// A nil source is an uploaded plugin: no allowlist, no Git settings.
+			var src *string
+			var platform bool
+			if err := tx.QueryRow(ctx, `SELECT repository_url,platform_key IS NOT NULL FROM harness_plugins WHERE id=$1 FOR UPDATE`, id).Scan(&src, &platform); err != nil {
 				return err
+			}
+			if platform && action != "update" {
+				// Its content comes with the release: switch it off instead of deleting it.
+				return errPluginInput
 			}
 			switch action {
 			case "delete":
@@ -144,10 +155,13 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 					return err
 				}
 			case "update":
-				if err := updatePlugin(ctx, tx, id, src, w, r, diff); err != nil {
+				if err := updatePlugin(ctx, tx, id, src, platform, w, r, diff); err != nil {
 					return err
 				}
 			case "rotate_webhook", "disable_webhook":
+				if src == nil {
+					return errPluginInput
+				}
 				secret, err := setPluginWebhook(ctx, tx, id, action == "rotate_webhook")
 				if err != nil {
 					return err
@@ -163,11 +177,13 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 				if pluginPayload(w, r, &in) != nil || !pluginCommit.MatchString(in.Commit) {
 					return errPluginInput
 				}
-				if err := checkPluginSource(ctx, tx, src); err != nil {
-					return err
+				if src != nil {
+					if err := checkPluginSource(ctx, tx, *src); err != nil {
+						return err
+					}
 				}
 				var invalid *string
-				if err := tx.QueryRow(ctx, `SELECT validation_error FROM harness_plugin_snapshots WHERE plugin_id=$1 AND commit=$2 AND repository_url=$3`, id, in.Commit, src).Scan(&invalid); err != nil {
+				if err := tx.QueryRow(ctx, `SELECT validation_error FROM harness_plugin_snapshots WHERE plugin_id=$1 AND commit=$2 AND repository_url IS NOT DISTINCT FROM $3`, id, in.Commit, src).Scan(&invalid); err != nil {
 					return err
 				}
 				if invalid != nil {
@@ -223,7 +239,7 @@ type connectorUpdate struct {
 	Bearer  *string `json:"bearer_token"`
 }
 
-func updatePlugin(ctx context.Context, tx pgx.Tx, id, oldURL string, w http.ResponseWriter, r *http.Request, diff map[string]any) error {
+func updatePlugin(ctx context.Context, tx pgx.Tx, id string, src *string, platform bool, w http.ResponseWriter, r *http.Request, diff map[string]any) error {
 	var in struct {
 		pluginSyncSettings
 		Repository  *string           `json:"repository_url"`
@@ -232,8 +248,21 @@ func updatePlugin(ctx context.Context, tx pgx.Tx, id, oldURL string, w http.Resp
 		AvailableTo string            `json:"available_to"`
 		Connectors  []connectorUpdate `json:"connectors"`
 	}
+	if src == nil {
+		// An explicit null decodes like an omitted field, so look at the keys.
+		if err := refuseGitKeys(w, r); err != nil {
+			return err
+		}
+	}
 	if pluginPayload(w, r, &in) != nil || in.AvailableTo != "" && in.AvailableTo != "admins" && in.AvailableTo != "all" || len(in.Connectors) > 16 {
 		return errPluginInput
+	}
+	// An uploaded plugin stays one: it has no source, credential or sync settings.
+	if src == nil && (in.Repository != nil || in.Branch != nil || in.Credential != nil || in.SyncSchedule != nil || in.AutoActivate != nil) {
+		return errPluginInput
+	}
+	if platform && len(in.Connectors) > 0 {
+		return errPluginInput // only its switch and audience are the admin's
 	}
 	if _, err := tx.Exec(ctx, `UPDATE harness_plugins SET enabled=COALESCE($2,enabled),available_to=COALESCE(NULLIF($3,''),available_to) WHERE id=$1`, id, in.Enabled, in.AvailableTo); err != nil {
 		return err
@@ -241,7 +270,7 @@ func updatePlugin(ctx context.Context, tx pgx.Tx, id, oldURL string, w http.Resp
 	if in.Branch != nil && !gitrepo.ValidPluginBranch(*in.Branch) {
 		return errPluginInput
 	}
-	if in.Repository != nil && *in.Repository != oldURL {
+	if in.Repository != nil && *in.Repository != *src {
 		if (in.Credential != nil && in.Credential.Token != nil && *in.Credential.Token != "") || !agentplugin.ValidURL(*in.Repository) {
 			return errPluginInput
 		}

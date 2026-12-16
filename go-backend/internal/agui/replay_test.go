@@ -2,6 +2,7 @@ package agui
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,4 +99,24 @@ func TestInterruptsWithoutArguments(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(terminal), "web_search")
 	require.NotContains(t, string(terminal), "geheim")
+}
+
+// Oracle: the card of a sub-agent call keeps the server's tool names and grant
+// for a reader without citations, and nothing the model wrote; another tool's
+// payload goes whole.
+func TestDelegationCardSurvivesRedaction(t *testing.T) {
+	request := map[string]any{
+		"originalFunctionCall": map[string]any{"id": "c", "name": "Agent", "args": map[string]any{"prompt": "secret"}},
+		"toolConfirmation":     map[string]any{"hint": "secret", "payload": map[string]any{"agent": "study", "plugin": "Studies", "tools": []string{"code_exec"}, "grantKey": "Agent:1:chat", "query": "secret"}},
+	}
+	for tool, keeps := range map[string]bool{"Agent": true, "delegate_x": true, "mcp_x": false} {
+		out := InterruptsWithoutArguments([]types.Interrupt{{Reason: "tool_approval", Metadata: types.Metadata{"tool": tool, "request": request}}})
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "code_exec") != keeps || strings.Contains(string(raw), "Studies") != keeps {
+			t.Errorf("%s: %s", tool, raw)
+		}
+	}
 }

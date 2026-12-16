@@ -55,11 +55,12 @@ func WithResumeLookup(ctx context.Context, interruptIDs []string) context.Contex
 	return context.WithValue(ctx, resumeLookupKey{}, interruptIDs)
 }
 
-const sessionRunMetadata = "justrag.detachedRunId"
+// SessionRunMetadata is the custom metadata key that names a saved event's run.
+const SessionRunMetadata = "justrag.detachedRunId"
 
 // EventRun returns the server-assigned detached run ID of a saved ADK event.
 func EventRun(ev *session.Event) string {
-	id, _ := ev.CustomMetadata[sessionRunMetadata].(string)
+	id, _ := ev.CustomMetadata[SessionRunMetadata].(string)
 	return id
 }
 
@@ -71,6 +72,6 @@ func tagSessionEvent(ctx context.Context, ev *session.Event) *session.Event {
 	out := *ev
 	out.CustomMetadata = make(map[string]any, len(ev.CustomMetadata)+1)
 	maps.Copy(out.CustomMetadata, ev.CustomMetadata)
-	out.CustomMetadata[sessionRunMetadata] = id
+	out.CustomMetadata[SessionRunMetadata] = id
 	return &out
 }

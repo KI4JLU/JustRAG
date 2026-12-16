@@ -192,6 +192,9 @@ type ChatListRow struct {
 type BranchResult struct {
 	ChatRow
 	CopiedMessageID string `json:"copiedMessageId,omitempty"`
+	// WorkspaceOmitted: the agent's files did not fit the user's workspace
+	// quota (copyAgentWorkspace), so the branch starts without them.
+	WorkspaceOmitted bool `json:"workspaceOmitted,omitempty"`
 }
 
 // MessageRow represents a row from the messages table.

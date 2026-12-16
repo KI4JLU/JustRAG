@@ -57,12 +57,12 @@ func (h *AgentChatHandler) UserPlugins(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if enabled != nil {
-			var src string
+			var src *string
 			err := tx.QueryRow(ctx, "SELECT p.repository_url"+availablePluginsSQL+" AND p.id=$2 FOR SHARE OF p", user.ID, id).Scan(&src)
 			if err != nil {
 				return err
 			}
-			if !agentplugin.Allowed(sources, src) {
+			if !pluginSourceAllowed(sources, src) {
 				return errPluginMissing
 			}
 			_, err = tx.Exec(ctx, `INSERT INTO harness_plugin_preferences(user_id,plugin_id,enabled) VALUES($1,$2,$3)
@@ -74,9 +74,9 @@ func (h *AgentChatHandler) UserPlugins(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var p userPlugin
-		var src string
+		var src *string
 		_, err = pgx.ForEachRow(rows, []any{&p.ID, &p.Name, &p.Description, &p.Enabled, &src}, func() error {
-			if agentplugin.Allowed(sources, src) {
+			if pluginSourceAllowed(sources, src) {
 				list = append(list, p)
 			}
 			return nil
@@ -100,8 +100,9 @@ type livePlugin struct {
 func (s *PGStore) livePlugins(ctx context.Context, user string) ([]livePlugin, error) {
 	var plugins []livePlugin
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		// Uploaded plugins need no allowlist entry, so an empty list still reads them.
 		sources, err := pluginSources(ctx, tx, false)
-		if err != nil || len(sources) == 0 {
+		if err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT p.id::text,p.live_commit,p.name,p.repository_url,s.content,COALESCE((
@@ -114,11 +115,11 @@ func (s *PGStore) livePlugins(ctx context.Context, user string) ([]livePlugin, e
 		defer rows.Close()
 		for rows.Next() {
 			var p livePlugin
-			var src string
+			var src *string
 			if err := rows.Scan(&p.ID, &p.Commit, &p.Name, &src, &p.Content, &p.Connectors); err != nil {
 				return err
 			}
-			if agentplugin.Allowed(sources, src) {
+			if pluginSourceAllowed(sources, src) {
 				plugins = append(plugins, p)
 			}
 		}

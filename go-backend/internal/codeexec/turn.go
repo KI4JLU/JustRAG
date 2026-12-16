@@ -48,7 +48,7 @@ func NewTurn(userID string, files []userfiles.UserFile) *Turn {
 // order Outputs returned them.
 func (t *Turn) Restore(files []userfiles.UserFile) {
 	for _, f := range files {
-		t.addOutput(OutputFile{ID: f.ID, Name: f.Name, Mime: f.Mime, Size: f.Size})
+		t.AddOutput(OutputFile{ID: f.ID, Name: f.Name, Mime: f.Mime, Size: f.Size})
 	}
 }
 
@@ -59,9 +59,9 @@ func (t *Turn) Outputs() []OutputFile {
 	return append([]OutputFile{}, t.outputs...)
 }
 
-// addOutput makes o the newest output. The same file written again moves up
+// AddOutput makes o the newest output. The same file written again moves up
 // instead of appearing twice.
-func (t *Turn) addOutput(o OutputFile) {
+func (t *Turn) AddOutput(o OutputFile) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.outputs = slices.DeleteFunc(t.outputs, func(p OutputFile) bool { return p.ID == o.ID && p.Name == o.Name })

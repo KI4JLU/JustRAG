@@ -225,7 +225,7 @@ func (r *Runner) Start(ctx context.Context, in Admission, work Work) (Snapshot, 
 
 func (r *Runner) runtime(ctx context.Context, kind Kind) time.Duration {
 	if kind == Agent {
-		return time.Duration(siteconfig.ReadInt(ctx, r.cfg, "chat_turn_max_runtime_agent_seconds", 1200, 60, 3600)) * time.Second
+		return time.Duration(siteconfig.ReadInt(ctx, r.cfg, "chat_turn_max_runtime_agent_seconds", 3600, 60, 3600)) * time.Second
 	}
 	return time.Duration(siteconfig.ReadInt(ctx, r.cfg, "chat_turn_max_runtime_seconds", 300, 30, 1800)) * time.Second
 }
@@ -692,10 +692,14 @@ func (r *Runner) recordAccessStop(ctx context.Context, userID string, turn Snaps
 	}
 }
 
+// maxTopicRuntime caps a topic chat's multi-step turn. It shares the agent
+// turn's setting, but has none of its checks for a stuck run.
+const maxTopicRuntime = 20 * time.Minute
+
 func (r *Runner) promote(ctx context.Context, owner lease) (time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseTimeout)
 	defer cancel()
-	return r.store.promote(ctx, owner, r.runtime(ctx, Agent))
+	return r.store.promote(ctx, owner, min(r.runtime(ctx, Agent), maxTopicRuntime))
 }
 
 func (r *Runner) completeAgent(base, workCtx context.Context, owner lease, turn Snapshot, userID string,

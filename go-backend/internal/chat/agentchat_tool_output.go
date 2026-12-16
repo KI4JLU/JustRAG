@@ -7,6 +7,8 @@ import (
 
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
+
+	"github.com/justrag/go-backend/internal/agui"
 )
 
 // Caps apply to the complete serialized function response, including chunks
@@ -17,10 +19,18 @@ func outputCap(name string) int {
 		return 8 << 10
 	case "kb_search":
 		return 16 << 10
+	case readToolName, globToolName, grepToolName, bashToolName:
+		// The file tools fit their text into fileToolBudget themselves.
+		return fileToolOutputCap
+	case agentToolName:
+		return subagentOutputCap
 	case "web_search", webFetchToolName:
 		// The web tools fit their pages into this themselves (fitWebPages,
 		// fitPage), so whole pages reach the model.
 		return webToolOutputCap
+	case agui.UserQuestionTool:
+		// Never cut: the answers are bounded where they are accepted.
+		return questionOutputCap
 	default:
 		return 8 << 10
 	}

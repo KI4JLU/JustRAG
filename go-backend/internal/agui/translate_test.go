@@ -332,3 +332,31 @@ func TestModelTextSupersedesEarlierNodeOutput(t *testing.T) {
 		t.Fatalf("trailing node output text = %q", text)
 	}
 }
+
+// Text before a tool call was a progress message: the client is told so at
+// the call, and the answer starts over. The task list moves nothing.
+func TestTextBeforeAToolCallIsInterim(t *testing.T) {
+	tr, got := record(t)
+	call := func(id, name string) *session.Event {
+		return &session.Event{LLMResponse: model.LLMResponse{Content: &genai.Content{Role: genai.RoleModel,
+			Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: id, Name: name}}}}}}
+	}
+	for _, ev := range []*session.Event{textEvent("Ich suche.", false), call("t1", TodoWriteTool), call("c1", "web_search"),
+		call("c2", "web_search"), textEvent("Antwort", false)} {
+		if err := tr.Event(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if text, _, _ := tr.Output(); text != "Antwort" {
+		t.Fatalf("text = %q", text)
+	}
+	var moved []any
+	for _, e := range *got {
+		if c, ok := e.(*events.CustomEvent); ok && c.Name == InterimTextEvent {
+			moved = append(moved, c.Value.(map[string]any)["toolCallId"])
+		}
+	}
+	if len(moved) != 1 || moved[0] != "c1" {
+		t.Fatalf("interim text moved at %v", moved)
+	}
+}

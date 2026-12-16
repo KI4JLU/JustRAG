@@ -32,6 +32,11 @@ import (
 
 const webFetchToolName = "web_fetch"
 
+// citeThisAnswer ends every citing tool's description: each answer numbers
+// its sources from [1] again and lists only those, so a number from an
+// earlier answer would point at nothing (or at the wrong page).
+const citeThisAnswer = " Numbers start again with every answer: cite only results from this answer, never a number from an earlier one."
+
 // Page budgets: the text the model gets per page. web_search reads several
 // pages per call, web_fetch one page in full.
 const (
@@ -47,6 +52,7 @@ const (
 	// webFetchPDFBytes caps a PDF download.
 	webFetchPDFBytes = 20 << 20
 	webFetchTimeout  = 30 * time.Second
+	webSearchTimeout = 90 * time.Second
 )
 
 const agentWebSearchSchema = `{"type":"object","properties":{"query":{"type":"string","description":"What to search the web for."}},"required":["query"]}`
@@ -74,14 +80,16 @@ type agentWebTurn struct {
 	// seed loads the URLs of the chat so far (user messages and earlier
 	// web sources); called once, on the first web_fetch.
 	seed func(ctx context.Context) ([]string, error)
+	// ownURLsOnly keeps web_fetch to seed and this turn's own results, not
+	// the answer's other sources (a sub-agent).
+	ownURLsOnly bool
 	// pdf downloads and extracts a PDF; a test seam.
 	pdf func(ctx context.Context, rawURL string) (string, error)
 
-	mu      sync.Mutex
-	uses    map[string]int
-	known   map[string]bool
-	seeded  bool
-	seedErr error
+	mu     sync.Mutex
+	uses   map[string]int
+	known  map[string]bool
+	seeded bool
 }
 
 // newWebTurn builds the turn's web state: the agent's options, the source
@@ -115,7 +123,7 @@ func (h *AgentChatHandler) webTools(ctx context.Context, def *AgentDefinition, w
 		out = append(out, adkbridge.NewTool(adkbridge.ToolSpec{
 			Name: "web_search",
 			Description: "Search the public web and read the top pages. Use it for current or general facts the conversation and topic do not hold; " +
-				"search again with a refined query when the first results are not enough. Results are numbered like the other sources; cite them as [n]." + location,
+				"search again with a refined query when the first results are not enough. Results are numbered like the other sources; cite them as [n]." + citeThisAnswer + location,
 			InputSchema: json.RawMessage(agentWebSearchSchema),
 			Policy:      withApproval(adkbridge.PolicyFor("web_search"), l),
 		}, w.dispatchSearch))
@@ -124,7 +132,7 @@ func (h *AgentChatHandler) webTools(ctx context.Context, def *AgentDefinition, w
 		out = append(out, adkbridge.NewTool(adkbridge.ToolSpec{
 			Name: webFetchToolName,
 			Description: "Read one web page or PDF in full. Only for a URL the user wrote or an earlier web_search or web_fetch result returned; never a URL you made up. " +
-				"The page is numbered like the other sources; cite it as [n].",
+				"The page is numbered like the other sources; cite it as [n]." + citeThisAnswer,
 			InputSchema: json.RawMessage(agentWebFetchSchema),
 			Policy:      withApproval(adkbridge.PolicyFor(webFetchToolName), l),
 		}, w.dispatchFetch))
@@ -171,7 +179,10 @@ func (w *agentWebTurn) dispatchSearch(ctx context.Context, _, _ string, raw json
 	if err := w.use("web_search"); err != nil {
 		return mcp.ToolResult{}, err
 	}
-	pages, err := w.search.SearchWith(ctx, a.Query, w.searchOptions())
+	// Out of time, the search returns the pages it has read by then.
+	searchCtx, cancel := context.WithTimeout(ctx, webSearchTimeout)
+	defer cancel()
+	pages, err := w.search.SearchWith(searchCtx, a.Query, w.searchOptions())
 	if err != nil {
 		logctx.From(ctx).Warn("agentchat: web_search failed", "error", err)
 		if websearch.IsUnavailable(err) {
@@ -466,8 +477,8 @@ func (w *agentWebTurn) mayFetch(ctx context.Context, target string) (bool, error
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.seeded {
-		w.seeded = true
+	if !w.ownURLsOnly {
+		// Every time: sub-agents add pages while the answer runs.
 		for _, s := range w.book.Sources() {
 			for _, u := range []string{s.URL, s.RedirectedFrom} {
 				if u != "" {
@@ -475,21 +486,38 @@ func (w *agentWebTurn) mayFetch(ctx context.Context, target string) (bool, error
 				}
 			}
 		}
+	}
+	if !w.seeded {
 		if w.seed != nil {
 			urls, err := w.seed(ctx)
 			if err != nil {
-				w.seedErr = err
+				// Not kept: the next call reads them again, as this one may
+				// be a sub-agent's that ran out of time.
+				logctx.From(ctx).Warn("agentchat: web_fetch url seed", "error", err)
+				return false, errors.New("web_fetch: read chat urls")
 			}
 			for _, u := range urls {
 				w.known[normalizeWebURL(u)] = true
 			}
 		}
-	}
-	if w.seedErr != nil {
-		logctx.From(ctx).Warn("agentchat: web_fetch url seed", "error", w.seedErr)
-		return false, errors.New("web_fetch: read chat urls")
+		w.seeded = true
 	}
 	return w.known[key], nil
+}
+
+// fetchable returns those of urls this turn may fetch.
+func (w *agentWebTurn) fetchable(ctx context.Context, urls []string) ([]string, error) {
+	var out []string
+	for _, u := range urls {
+		ok, err := w.mayFetch(ctx, u)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, u)
+		}
+	}
+	return out, nil
 }
 
 // webURLPattern finds http(s) URLs in message text.

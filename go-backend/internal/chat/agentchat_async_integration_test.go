@@ -475,6 +475,8 @@ func TestAsyncAgentCancelsInFlightTool(t *testing.T) {
 	require.Contains(t, wire, `"code":"stopped"`)
 	turn := f.snapshots(t, f.server)[0]
 	require.Equal(t, []any{"test-tool"}, turn.StateSnapshot.Snapshot.(map[string]any)["cancelledToolCallIds"])
+	// No text came after the call: the last message stays the answer.
+	require.Equal(t, "Before the tool. ", turn.Content)
 
 	followup := f.sendAgent(t, agentUserMsg(f.chatID, "Next question"), "after-tool")
 	require.Contains(t, readAsyncHTTP(t, followup), "RUN_FINISHED")
@@ -933,4 +935,145 @@ func TestAsyncAgentReasoningSnapshotAfterEviction(t *testing.T) {
 	require.NotContains(t, wire, `"type":"REASONING_MESSAGE_START"`)
 	require.Contains(t, wire, fmt.Sprintf(`"messageId":"%s","delta":"Second thought. "`, reasoningID))
 	require.Contains(t, wire, `"type":"RUN_FINISHED"`)
+}
+
+// The oracle is the rule of agui.InterimTextEvent: text before a tool call is
+// a step of the stored answer, whose content is the text after the last call;
+// without any, the last message stays the content and is no step. A reader
+// without citations gets the moved text's held-back tail before the event.
+func TestAsyncAgentInterimTextBecomesAStep(t *testing.T) {
+	t.Parallel()
+	for _, final := range []string{"The answer.", ""} {
+		t.Run("final="+final, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			provider := &asyncAgentProvider{stream: func(context.Context, ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+				ch := make(chan ai.StreamChunk, 2)
+				if calls.Add(1) == 1 {
+					ch <- ai.StreamChunk{Content: "I look first."}
+					ch <- ai.StreamChunk{FinishReason: "tool_calls", Done: true, ToolCallDeltas: []ai.ToolCallDelta{
+						{ID: "c1", Name: "kb_search", Type: "function", Arguments: `{"query":"budget"}`}}}
+				} else {
+					ch <- ai.StreamChunk{Content: final, FinishReason: "stop", Done: true}
+				}
+				close(ch)
+				return ch, nil
+			}}
+			f := newAsyncAgentFixture(t, provider)
+			resp := f.sendAgent(t, agentUserMsg(f.chatID, "Budget?"), "note")
+			wire := readAsyncHTTP(t, resp)
+			require.Contains(t, wire, `"name":"justrag.interim_text.v1"`)
+			require.Less(t, strings.Index(wire, "interim_text"), strings.Index(wire, "TOOL_CALL_START"))
+
+			var content string
+			var steps []TrajectoryEvent
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT content, trajectory FROM messages WHERE chat_id=$1 AND role='ai'`, f.chatID).Scan(&content, &steps))
+			i := lastNote(steps)
+			if final == "" {
+				require.Equal(t, "I look first.", content)
+				require.Equal(t, -1, i)
+				return
+			}
+			require.Equal(t, final, content)
+			require.Equal(t, TrajectoryEvent{Stage: AgentNoteStage, Text: "I look first.", ToolCallID: "c1"}, steps[i])
+			require.Equal(t, final, f.snapshots(t, f.server)[0].Content)
+		})
+	}
+}
+
+// Oracle: a model that goes silent is asked once more and the turn goes on; one
+// that stays silent, or falls silent in the middle of its answer, ends the turn
+// as timed out, long before its deadline, and the text so far stays.
+func TestAsyncAgentSilentModel(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		silent  int32
+		text    string
+		calls   int32
+		status  string
+		content string
+	}{
+		"recovers":      {1, "", 2, "finished", "The answer."},
+		"stays silent":  {9, "", 2, "timeout", ""},
+		"after a start": {9, "Half an ", 1, "timeout", "Half an "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			provider := &asyncAgentProvider{stream: func(context.Context, ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+				ch := make(chan ai.StreamChunk, 1)
+				if calls.Add(1) > tc.silent {
+					ch <- ai.StreamChunk{Content: "The answer.", FinishReason: "stop", Done: true}
+					close(ch)
+				} else if tc.text != "" {
+					ch <- ai.StreamChunk{Content: tc.text}
+				}
+				return ch, nil
+			}}
+			provider.stream = untilDone(provider.stream)
+			f := newAsyncAgentFixture(t, provider, func(d *AgentChatDeps) {
+				d.modelFor = func(context.Context, string) (*adkbridge.Model, error) {
+					return adkbridge.NewModel(provider, "model", adkbridge.WithSilence(300*time.Millisecond)), nil
+				}
+			})
+			start := time.Now()
+			readAsyncHTTP(t, f.sendAgent(t, agentUserMsg(f.chatID, "Budget?"), "silent"))
+			require.Less(t, time.Since(start), 20*time.Second)
+			var status, content string
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT COALESCE(t.reason,t.status), m.content FROM chat_turns t JOIN messages m ON m.id=t.answer_message_id WHERE t.chat_id=$1`, f.chatID).Scan(&status, &content))
+			require.Equal(t, tc.status, status)
+			require.Equal(t, tc.content, content)
+			require.Equal(t, tc.calls, calls.Load())
+		})
+	}
+}
+
+// untilDone ends a stream that is left open once its call is cancelled, as the
+// provider client does.
+func untilDone(open func(context.Context, ai.ChatRequest) (<-chan ai.StreamChunk, error)) func(context.Context, ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+	return func(ctx context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+		in, err := open(ctx, req)
+		out := make(chan ai.StreamChunk)
+		go func() {
+			defer close(out)
+			for {
+				select {
+				case c, ok := <-in:
+					if !ok {
+						return
+					}
+					select {
+					case out <- c:
+					case <-ctx.Done():
+						return
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return out, err
+	}
+}
+
+// Oracle: a model that only ever repeats one tool call ends the turn as
+// finished, and the user reads, live and after a reload, that it had to stop.
+func TestAsyncAgentLoopEndsWithAText(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	provider := &asyncAgentProvider{stream: func(context.Context, ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+		ch := make(chan ai.StreamChunk, 1)
+		ch <- ai.StreamChunk{FinishReason: "tool_calls", Done: true, ToolCallDeltas: []ai.ToolCallDelta{
+			{ID: fmt.Sprint("c", calls.Add(1)), Name: "kb_search", Type: "function", Arguments: `{"query":"budget"}`}}}
+		close(ch)
+		return ch, nil
+	}}
+	f := newAsyncAgentFixture(t, provider)
+	wire := readAsyncHTTP(t, f.sendAgent(t, agentUserMsg(f.chatID, "Budget?"), "loop"))
+	require.Less(t, calls.Load(), int32(12))
+	require.Contains(t, wire, "Ich musste hier aufhören")
+	var status, content string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT t.status, m.content FROM chat_turns t JOIN messages m ON m.id=t.answer_message_id WHERE t.chat_id=$1`, f.chatID).Scan(&status, &content))
+	require.Equal(t, "finished", status)
+	require.Equal(t, agentTextsDE.noAnswer, content)
 }
