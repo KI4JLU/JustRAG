@@ -610,9 +610,10 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// Topic agent mode for questions (chat_topic_agent_questions_enabled): a
 	// streaming question without an attached document is searched below as
 	// always, and the agent answers from the results. A policy rule that
-	// applied keeps its route, also one naming "standard".
+	// applied keeps its route, also one naming "standard", and a turn that
+	// asks for web search stays here: the agent has none.
 	agentQuestions := streamMode && ChatTopicAgentQuestionsEnabled(ctx, h.siteConfigReader) &&
-		!turnPol.gate.Applied && !h.comparisonTurn(ctx, body) && !hasTurnDocument(ctx)
+		!turnPol.gate.Applied && !h.comparisonTurn(ctx, body) && !hasTurnDocument(ctx) && !webSearchRequested(body.WebSearch)
 
 	// Deep chat: complex streaming queries get a 2-step research agent.
 	// Comparison turns also route through tryDeepChat (its switch dispatches

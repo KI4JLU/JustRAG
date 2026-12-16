@@ -70,6 +70,8 @@ type topicWiringOpts struct {
 	// follow-up question.
 	complex   bool
 	condensed string
+	// matches is the reply of the enumeration pre-pass.
+	matches string
 }
 
 type topicWiring struct {
@@ -148,6 +150,8 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 			parityReply(w, fmt.Sprintf(`{"isComplex":%v}`, o.complex))
 		case prompts.ConversationCondenseSystem("de"):
 			parityReply(w, cmp.Or(o.condensed, `{"findings":[]}`))
+		case prompts.EnumerationExtractionSystem("de"):
+			parityReply(w, cmp.Or(o.matches, `{"findings":[]}`))
 		case prompts.FollowUpQuestionsSystem("de"):
 			tw.followUps.Add(1)
 			parityReply(w, "[]")

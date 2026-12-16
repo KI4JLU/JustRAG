@@ -31,7 +31,8 @@ import (
 )
 
 // TopicAgentDeps are what a topic in agent mode (chat_topic_agent_enabled,
-// chat_topic_agent_questions_enabled) needs to answer with tools: the tool registry and the model factory.
+// chat_topic_agent_questions_enabled) needs to answer with tools: the tool
+// registry and the model factory.
 type TopicAgentDeps struct {
 	Registry *mcp.Registry
 	Models   *adkbridge.ModelFactory
@@ -74,8 +75,8 @@ type topicAgentParams struct {
 	// Files, when set, are the only files of the topic the agent may read.
 	Files *topicFileScope
 	// SourceBase is the number of sources the turn already has (inlined
-	// rules, attachments, search results); chunks kb_search or chunk_read return are
-	// numbered after them.
+	// rules, attachments, search results); chunks kb_search or chunk_read
+	// return are numbered after them.
 	SourceBase int
 	// OnSources, when set, gets every source the run numbered so far each
 	// time a tool result adds new ones, before the model reads that result.
@@ -172,7 +173,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
-	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources, offered: map[string]bool{}}
+	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources, fileIDs: p.Questions, offered: map[string]bool{}}
 	for _, t := range tools {
 		run.offered[t.Name()] = true
 	}
@@ -402,6 +403,9 @@ type topicAgentRun struct {
 	sourceBase int
 	onSources  func([]ChatSource)
 	offered    map[string]bool // names of the agent's tools
+	// fileIDs adds each retrieved chunk's file id to what the model reads.
+	// Only question turns: with a document, the results stay as they were.
+	fileIDs bool
 	// codeFirst limits the first model calls to code_exec, until a program
 	// ran, for topicAgentCodeFirstCalls at most: with a document to check,
 	// models have announced the check and stopped, or computed something
@@ -490,7 +494,11 @@ func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string
 				Index: n, FileName: c.FileName, FileID: c.FileID, Content: c.Content, Score: c.Score, ChunkID: c.ID,
 			})
 		}
-		out = append(out, map[string]any{"source": n, "id": c.ID, "file_name": c.FileName, "content": c.Content})
+		chunk := map[string]any{"source": n, "id": c.ID, "file_name": c.FileName, "content": c.Content}
+		if r.fileIDs && c.FileID != "" {
+			chunk["file_id"] = c.FileID
+		}
+		out = append(out, chunk)
 	}
 	if len(r.sources) > before {
 		all = append([]ChatSource(nil), r.sources...)
@@ -763,7 +771,7 @@ func (r *topicAgentRun) modelResult(result map[string]any, target string) (shown
 		if id, err := uuid.Parse(target); err == nil {
 			at = max(0, slices.IndexFunc(chunks, func(c mcp.ResultChunk) bool { return c.ID == id.String() }))
 		}
-		kept, used, less := fitChunks(chunks, at, left)
+		kept, used, less := fitChunks(chunks, at, left, r.fileIDs)
 		left -= used
 		cut = cut || less
 		found = len(kept)
@@ -794,10 +802,14 @@ func (r *topicAgentRun) modelResult(result map[string]any, target string) (shown
 // fitChunks returns chunks[at] with as many of its neighbours, the closest
 // first and without a gap, as fit room, the bytes they take and whether
 // anything is missing. chunks[at] is always kept, with its text cut if it is
-// too large alone.
-func fitChunks(chunks []mcp.ResultChunk, at, room int) (kept []mcp.ResultChunk, used int, cut bool) {
+// too large alone. fileIDs: the model also gets each chunk's file id.
+func fitChunks(chunks []mcp.ResultChunk, at, room int, fileIDs bool) (kept []mcp.ResultChunk, used int, cut bool) {
 	label := func(c mcp.ResultChunk) int {
-		return mcp.JSONSize(c.ID) + mcp.JSONSize(c.FileName) + topicAgentChunkFrame
+		size := mcp.JSONSize(c.ID) + mcp.JSONSize(c.FileName) + topicAgentChunkFrame
+		if fileIDs && c.FileID != "" {
+			size += mcp.JSONSize(c.FileID) + len(`"file_id":,`)
+		}
+		return size
 	}
 	fits := func(i int) bool {
 		if i < 0 || i >= len(chunks) {

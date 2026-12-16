@@ -19,6 +19,7 @@ import (
 	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/prompts"
@@ -285,34 +286,40 @@ func TestTopicAgentQuestionsFollowUp(t *testing.T) {
 	}
 }
 
-// Review focus 2: when the search finds too little, the agent is told to
-// search again and not to refuse; the normal answer after a failed start still
-// gets the original notice.
+// What the agent reads in place of the normal answer's notices.
+const (
+	searchAgainDE = "\n\nWICHTIG: Die erste Suche hat zu dieser Frage nichts ausreichend Passendes gefunden. Suche mit anderen Begriffen erneut, bevor du antwortest. Findest du auch dann nichts, sage kurz und klar, dass die vorhandenen Quellen nicht passen."
+	fewResultsDE  = "\n\nHINWEIS: Die erste Suche hat nur wenige Textstellen gefunden. Beantworten sie die Frage vollständig, antworte direkt. Sonst suche mit anderen Begriffen weiter, bevor du antwortest."
+	fewResultsEN  = "\n\nNOTE: The first search found only a few passages. If they answer the question completely, answer now. Otherwise search again with other words before you answer."
+)
+
+// Review focus 2: when the search finds too little, the agent is told that it
+// can search again and not to refuse; the normal answer after a failed start
+// still gets the original notice.
 func TestTopicAgentQuestionsNothingFound(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		chunks []vector.SearchChunk
-		notice string
+		name, want, not string
+		chunks          []vector.SearchChunk
+		notice          string
 	}{
-		{"abstain", foundChunks(3, ai.GradeIrrelevant), prompts.ChatAbstainNotice("de")},
-		{"low confidence", foundChunks(1, ai.GradeRelevant), prompts.ChatLowConfidenceNotice("de")},
+		{"abstain", searchAgainDE, fewResultsDE, foundChunks(3, ai.GradeIrrelevant), prompts.ChatAbstainNotice("de")},
+		{"low confidence", fewResultsDE, searchAgainDE, foundChunks(1, ai.GradeRelevant), prompts.ChatLowConfidenceNotice("de")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			again := prompts.TopicAgentSearchAgainNotice("de")
 			crag := map[string]*string{"crag_enabled": strPtr("true")}
 			tw, fc, search := questionWiring(t, topicWiringOpts{settings: crag})
 			search.chunks = c.chunks
 			tw.send(t, sendMessageRequest{Message: simpleQuestion})
 			sys := systemMessage(t, firstAgentRequest(t, fc))
-			if strings.Count(sys, again) != 1 || strings.Contains(sys, c.notice) {
-				t.Errorf("want the search-again notice in place of the other:\n%s", sys)
+			if strings.Count(sys, c.want) != 1 || strings.Contains(sys, c.not) || strings.Contains(sys, c.notice) {
+				t.Errorf("want %q in place of the other notices:\n%s", c.want, sys)
 			}
 
 			tw, _, search = questionWiring(t, topicWiringOpts{settings: crag, modelErr: errors.New("no model")})
 			search.chunks = c.chunks
 			tw.send(t, sendMessageRequest{Message: simpleQuestion})
 			system := answerRequest(t, tw).Messages[0].Content
-			if strings.Contains(system, again) || strings.Count(system, c.notice) != 1 {
+			if strings.Contains(system, c.want) || strings.Count(system, c.notice) != 1 {
 				t.Errorf("the normal answer does not have its own notice:\n%s", system)
 			}
 		})
@@ -320,29 +327,245 @@ func TestTopicAgentQuestionsNothingFound(t *testing.T) {
 	tw, fc, _ := questionWiring(t, topicWiringOpts{})
 	tw.send(t, sendMessageRequest{Message: simpleQuestion})
 	if strings.Contains(requestJSON(firstAgentRequest(t, fc)), "Die erste Suche hat") {
-		t.Error("search-again notice although enough was found")
+		t.Error("a notice although enough was found")
+	}
+	en := questionContext(&ChatContext{SystemPrompt: "Rules." + prompts.ChatLowConfidenceNotice("en")}, "en").SystemPrompt
+	if en != "Rules."+fewResultsEN {
+		t.Errorf("English notice = %q", en)
 	}
 }
 
-// answerRequest is the one streaming request of the standard-path model.
-func answerRequest(t *testing.T, tw *topicWiring) parityModelRequest {
+// An enumeration question carries the matches the first search's passages
+// hold. The agent may find more: an empty list sends it searching, a filled
+// one does not bound the answer. The normal answer keeps its own text.
+func TestTopicAgentQuestionsEnumeration(t *testing.T) {
+	const (
+		question  = "Welche Fristen gibt es?"
+		heading   = "VORAB-VERIFIZIERTE TREFFER"
+		moreLater = "\n- Die Liste deckt nur die erste Suche ab. Weitere passende Treffer, die du später findest, gehören ebenfalls in die Antwort."
+		oneMatch  = `{"matches":[{"source_idx":1,"entity":"Frist A","role_or_detail":"Einreichung","quote":"Fundstelle 1"}]}`
+	)
+	for _, c := range []struct {
+		name, matches string
+		chunks        int
+		again, few    int // how often each notice appears
+		list          bool
+	}{
+		{"nothing matches", `{"matches":[]}`, 3, 1, 0, false},
+		{"nothing matches in few passages", `{"matches":[]}`, 1, 1, 0, false},
+		{"pre-pass failed", `kaputt`, 3, 1, 0, false},
+		{"one match", oneMatch, 3, 0, 0, true},
+		{"one match in few passages", oneMatch, 1, 0, 1, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := func(value string, modelErr error) (*topicWiring, *agentFakeClient) {
+				tw, fc, search := questionWiring(t, topicWiringOpts{matches: c.matches, modelErr: modelErr, settings: map[string]*string{questionsKey: &value}})
+				search.chunks = foundChunks(c.chunks, ai.GradeRelevant)
+				tw.send(t, sendMessageRequest{Message: question})
+				return tw, fc
+			}
+			off, _ := run("false", nil)
+			normal := answerRequest(t, off).Messages[0].Content
+			if !strings.Contains(normal, heading) || strings.Contains(normal, moreLater) {
+				t.Fatalf("the normal answer's prompt:\n%s", normal)
+			}
+			_, fc := run("true", nil)
+			sys := systemMessage(t, firstAgentRequest(t, fc))
+			if a, f := strings.Count(sys, searchAgainDE), strings.Count(sys, fewResultsDE); a != c.again || f != c.few {
+				t.Errorf("search-again notice %d times, few-results notice %d times, want %d and %d:\n%s", a, f, c.again, c.few, sys)
+			}
+			wantNote := 0
+			if c.list {
+				wantNote = 1
+			}
+			if strings.Contains(sys, heading) != c.list || strings.Contains(sys, `"entity": "Frist A"`) != c.list || strings.Count(sys, moreLater) != wantNote {
+				t.Errorf("want the list and its note: %v:\n%s", c.list, sys)
+			}
+			fallback, _ := run("true", errors.New("no model"))
+			if got, want := answerBody(t, fallback), answerBody(t, off); got != want {
+				t.Errorf("the fallback's request differs\n got: %s\nwant: %s", got, want)
+			}
+		})
+	}
+}
+
+// answerBody is the one streaming request of the standard-path model, as sent.
+func answerBody(t *testing.T, tw *topicWiring) string {
 	t.Helper()
 	tw.mu.Lock()
 	defer tw.mu.Unlock()
-	var found []parityModelRequest
+	var found []string
 	for _, raw := range tw.requests {
 		var req parityModelRequest
 		if err := json.Unmarshal([]byte(raw), &req); err != nil {
 			t.Fatal(err)
 		}
 		if req.Stream {
-			found = append(found, req)
+			found = append(found, raw)
 		}
 	}
 	if len(found) != 1 {
 		t.Fatalf("%d answer requests, want 1", len(found))
 	}
 	return found[0]
+}
+
+func answerRequest(t *testing.T, tw *topicWiring) (req parityModelRequest) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(answerBody(t, tw)), &req); err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+// messagesJSON is req without its tool declarations, whose schemas name
+// chunk_id and file_id themselves.
+func messagesJSON(req ai.ChatRequest) string {
+	raw, _ := json.Marshal(req.Messages)
+	return string(raw)
+}
+
+// The agent can read on from every hit: chunk_read takes a chunk's id and
+// document_outline a file's, so both are there for the first search's sources
+// and for later ones. Document mode, where the rules are inlined, has neither.
+func TestTopicAgentQuestionsCanReadOn(t *testing.T) {
+	secondSearch := [][]ai.StreamChunk{topicToolTurn("call-1", "kb_search", `{"query":"Satz 2024"}`), agentTextTurn("Neu [4].")}
+	tw, fc, search := questionWiring(t, topicWiringOpts{reg: kbSearchRegistry("anhang.pdf", "Satz ab 2024")}, secondSearch...)
+	search.chunks = foundChunks(3, ai.GradeRelevant)
+	// The search puts its second hit last: source 3.
+	search.chunks[1].ID = ""                              // only its file can be opened
+	search.chunks[2].ID, search.chunks[2].FileID = "", "" // nothing to read on
+	tw.send(t, sendMessageRequest{Message: simpleQuestion})
+
+	reqs := fc.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("%d model calls, want 2", len(reqs))
+	}
+	const ids = "\n\nIDs of these sources, for tool calls only: chunk_read takes a chunk_id, document_outline a file_id. Never write an ID in the answer.\n" +
+		"[1] chunk_id=c1 file_id=f1\n[3] file_id=f1\n\n"
+	sys := systemMessage(t, reqs[0])
+	if strings.Count(sys, ids) != 1 || strings.Index(sys, ids) < strings.Index(sys, "Fundstelle 3") {
+		t.Errorf("want the ids after the sources:\n%s", sys)
+	}
+	if got := reqs[1].Messages[len(reqs[1].Messages)-1]; !strings.Contains(messagesJSON(ai.ChatRequest{Messages: []ai.ChatMessage{got}}), `\"file_id\":\"f7\"`) {
+		t.Errorf("the second search's result has no file id: %+v", got)
+	}
+
+	files, chunks := smallTopic()
+	doc := &agentFakeClient{turns: secondSearch}
+	tw = newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: doc, seeCitation: true,
+		reg: kbSearchRegistry("anhang.pdf", "Satz ab 2024"), settings: map[string]*string{questionsKey: strPtr("true")}})
+	tw.send(t, sendMessageRequest{Message: simpleQuestion})
+	reqs = doc.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("document mode: %d model calls, want 2", len(reqs))
+	}
+	for i, req := range reqs {
+		if raw := messagesJSON(req); strings.Contains(raw, "file_id") || strings.Contains(raw, "chunk_id") {
+			t.Errorf("document mode, call %d names ids:\n%s", i+1, raw)
+		}
+	}
+	const result = `{"chunks":[{"content":"Satz ab 2024","file_name":"anhang.pdf","id":"k1","source":3}],"cite":"Cite a chunk by its source number in square brackets, e.g. [3].","result":""}`
+	if got := reqs[1].Messages[len(reqs[1].Messages)-1].Content; got != result {
+		t.Errorf("document mode, tool result = %v, want %s", got, result)
+	}
+}
+
+// A chunk's file id counts towards the size of a tool result.
+func TestTopicAgentQuestionsResultStaysInCap(t *testing.T) {
+	var chunks []mcp.ResultChunk
+	for i := range 400 {
+		chunks = append(chunks, mcp.ResultChunk{ID: strings.Repeat("c", 33) + string(rune('0'+i/100)) + string(rune('0'+i/10%10)) + string(rune('0'+i%10)),
+			FileID: strings.Repeat("f", 36), FileName: "a.pdf", Content: "kurz"})
+	}
+	run := &topicAgentRun{fileIDs: true}
+	shown, _ := run.modelResult(map[string]any{"chunks": chunks}, "")
+	if raw, _ := json.Marshal(shown); len(raw) > topicAgentResultCap {
+		t.Errorf("result of %d bytes, cap is %d", len(raw), topicAgentResultCap)
+	}
+}
+
+// A turn that asks for the web stays with the normal chat, which has the web
+// search; the topic agent has none.
+func TestTopicAgentQuestionsWebSearch(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		name  string
+		web   *bool
+		agent bool
+	}{{"asked for", &yes, false}, {"switched off", &no, true}, {"absent", nil, true}} {
+		for _, complex := range []bool{false, true} {
+			tw, fc, _ := questionWiring(t, topicWiringOpts{complex: complex, settings: map[string]*string{"chat_supervisor_enabled": strPtr("true")}})
+			message := simpleQuestion
+			if complex {
+				message = complexQuestion
+			}
+			// Past SendMessage, which would want a configured search engine.
+			out := runKBChat(t, tw, message, nil, func(in *kbChatInput) { in.body.WebSearch = c.web })
+			if got := len(fc.requests()) > 0; got != c.agent {
+				t.Errorf("%s, complex %v: agent ran = %v, want %v:\n%s", c.name, complex, got, c.agent, out)
+			}
+			if got, want := strings.Contains(out, "supervisor.dispatch"), complex && !c.agent; got != want {
+				t.Errorf("%s, complex %v: supervisor ran = %v, want %v", c.name, complex, got, want)
+			}
+		}
+	}
+}
+
+// A reader who may not see sources gets none of what the agent found: not the
+// first search's sources, a later search, what it searched for, or an id.
+func TestTopicAgentQuestionsHidesSources(t *testing.T) {
+	secrets := []string{"ordnung.pdf", "Fundstelle", "chunk-eins", "datei-eins", "anhang.pdf", "Satz ab", `"k1"`, `"f7"`, "Geheimer Begriff", "chunk_id", "file_id", "[1]", "[4]"}
+	for _, sees := range []bool{true, false} {
+		tw, fc, search := questionWiring(t, topicWiringOpts{reg: kbSearchRegistry("anhang.pdf", "Satz ab 2024")},
+			topicToolTurn("call-1", "kb_search", `{"query":"Geheimer Begriff"}`), agentTextTurn("Alt [1], neu [4]."))
+		search.chunks[0].ID, search.chunks[0].FileID = "chunk-eins", "datei-eins"
+		tw.seeCitations = sees
+		out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+
+		if len(fc.requests()) != 2 || !strings.Contains(messagesJSON(fc.requests()[0]), "chunk_id=chunk-eins file_id=datei-eins") {
+			t.Fatalf("sees %v: the agent did not search with the ids at hand", sees)
+		}
+		stored := storedAnswer(t, tw.h.store)
+		sources, _ := json.Marshal(stored.Sources)
+		rows := []MessageRow{{Role: "ai", Content: stored.Content, Sources: sources, Reasoning: stored.Reasoning,
+			Conflicts: stored.Conflicts, Trajectory: stored.Trajectory}}
+		if !sees {
+			RedactMessagesForReader(rows)
+		}
+		row, _ := json.Marshal(rows)
+		for where, text := range map[string]string{"frames": out, "stored row": string(row)} {
+			if !strings.Contains(text, "agent_tool_call_result") || !strings.Contains(text, "Alt") {
+				t.Errorf("sees %v: no second search or answer in the %s:\n%s", sees, where, text)
+			}
+			for _, s := range secrets {
+				// The list of ids is for the model alone.
+				want := sees && s != "chunk_id" && s != "file_id" && s != "chunk-eins" && s != `"k1"`
+				if strings.Contains(text, s) != want {
+					t.Errorf("sees %v: %q in the %s = %v, want %v:\n%s", sees, s, where, !want, want, text)
+				}
+			}
+		}
+	}
+}
+
+// The graph step is shown once, whichever path answers.
+func TestTopicAgentQuestionsShowsGraphStepOnce(t *testing.T) {
+	for _, c := range []struct {
+		name, message string
+		drift         bool
+	}{{"agent", complexQuestion, false}, {"drift", "Fasse alle Dokumente zu den Regeln der Abteilungen zusammen", true}} {
+		tw, fc, _ := questionWiring(t, topicWiringOpts{complex: true, settings: map[string]*string{
+			"chat_graph_routing_enabled": strPtr("true"), "chat_drift_enabled": strPtr("true")}})
+		tw.h.kgStore = &fakeKGStore{matches: []kg.Entity{{ID: 1, CanonicalName: "Regeln"}}}
+		out := tw.send(t, sendMessageRequest{Message: c.message})
+		if got := strings.Count(out, `"decision":"graph_traversal"`); got != 1 {
+			t.Errorf("%s: graph step shown %d times, want once:\n%s", c.name, got, out)
+		}
+		if drift, agent := strings.Contains(out, `"stage":"drift_followups"`), len(fc.requests()) > 0; drift != c.drift || agent == c.drift {
+			t.Errorf("%s: drift ran = %v, agent ran = %v:\n%s", c.name, drift, agent, out)
+		}
+	}
 }
 
 // What a later search finds is numbered after the sources of the first one.
@@ -493,8 +716,8 @@ func TestTopicAgentQuestionsFallback(t *testing.T) {
 	if out != offOut {
 		t.Errorf("frames differ\n got: %s\nwant: %s", out, offOut)
 	}
-	if got, want := answerRequest(t, tw), answerRequest(t, off); got.Messages[0] != want.Messages[0] || len(got.Messages) != len(want.Messages) {
-		t.Errorf("answer requests differ\n got: %+v\nwant: %+v", got, want)
+	if got, want := answerBody(t, tw), answerBody(t, off); got != want {
+		t.Errorf("answer requests differ\n got: %s\nwant: %s", got, want)
 	}
 	if n := len(search.searched()); n != 1 || storedQuestions(tw) != 1 {
 		t.Errorf("%d searches, %d questions, want one each", n, storedQuestions(tw))

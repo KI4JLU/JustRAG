@@ -61,8 +61,8 @@ type OrchestratorInputs struct {
 	LongContextEnabled bool
 
 	// TopicAgentQuestions: the topic agent may answer this turn
-	// (chat_topic_agent_questions_enabled, no document, no comparison, no
-	// applied policy rule).
+	// (chat_topic_agent_questions_enabled, no document, no comparison, no web
+	// search asked for, no applied policy rule).
 	TopicAgentQuestions bool
 
 	SupervisorEnabled  bool
@@ -190,9 +190,9 @@ func orchestratorForPolicyName(name string) (orch Orchestrator, forceDAG bool) {
 }
 
 // ladder is the flag-driven precedence chain, byte-identical to the tail of
-// the pre-W6-R6 SelectOrchestrator unless TopicAgentQuestions is set. It takes no confirmCorpus callback: the
-// only arm that needed one (corpus-table) runs before the policy hook and
-// stays in SelectOrchestratorWithPolicy.
+// the pre-W6-R6 SelectOrchestrator unless TopicAgentQuestions is set. It takes
+// no confirmCorpus callback: the only arm that needed one (corpus-table) runs
+// before the policy hook and stays in SelectOrchestratorWithPolicy.
 func (in OrchestratorInputs) ladder() Orchestrator {
 	if in.DriftEnabled && in.complexAndUnenhanced() && in.IsGlobalSynthesis {
 		return OrchDrift

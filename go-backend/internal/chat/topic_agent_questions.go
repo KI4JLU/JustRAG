@@ -2,10 +2,12 @@ package chat
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/prompts"
 )
 
@@ -35,15 +37,56 @@ func (h *Handler) answerQuestionWithTopicAgent(ctx context.Context, stream *chat
 	return h.runTopicAgentTurn(ctx, stream, p, ap, 0, started)
 }
 
-// questionContext is cc for the agent: a copy, in which a notice that too
-// little was found asks for another search instead of a refusal.
+// questionContext is cc for the agent, which can search again: a copy whose
+// notices ask for that instead of a refusal, and which ends with the ids the
+// agent needs to read on from a source.
 func questionContext(cc *ChatContext, lang string) *ChatContext {
 	out := *cc
 	out.Sources = slices.Clone(cc.Sources)
-	for _, notice := range []string{prompts.ChatAbstainNotice(lang), prompts.ChatLowConfidenceNotice(lang)} {
-		out.SystemPrompt = strings.Replace(out.SystemPrompt, notice, prompts.TopicAgentSearchAgainNotice(lang), 1)
-	}
+	out.SystemPrompt = agentNotices(cc.SystemPrompt, lang) + sourceIDs(cc.Sources)
 	return &out
+}
+
+// agentNotices replaces what the normal answer is told about a thin search
+// result, each found by the exact text its prompt function produces. At most
+// one notice says that nothing was found.
+func agentNotices(system, lang string) string {
+	again := prompts.TopicAgentSearchAgainNotice(lang)
+	lowConfidence := prompts.ChatLowConfidenceNotice(lang)
+	system = strings.Replace(system, prompts.ChatAbstainNotice(lang), again, 1)
+
+	noMatches := prompts.EnumerationVerifiedMatchesAddendum(lang, ai.FormatEnumerationMatchesJSON(nil))
+	if strings.Contains(system, noMatches) {
+		system = strings.Replace(system, lowConfidence, "", 1)
+		return strings.Replace(system, noMatches, again, 1)
+	}
+	system = strings.Replace(system, lowConfidence, prompts.TopicAgentFewResultsNotice(lang), 1)
+	// The text after a list that is not empty.
+	const list = "\x00"
+	_, requirements, _ := strings.Cut(prompts.EnumerationVerifiedMatchesAddendum(lang, list), list)
+	return strings.Replace(system, requirements, requirements+prompts.TopicAgentMatchesNote(lang), 1)
+}
+
+// sourceIDs lists the chunk and file id of each source that has one; "" when
+// none does.
+func sourceIDs(sources []ChatSource) string {
+	var b strings.Builder
+	for _, s := range sources {
+		if s.ChunkID == "" && s.FileID == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "\n[%d]", s.Index)
+		if s.ChunkID != "" {
+			b.WriteString(" chunk_id=" + s.ChunkID)
+		}
+		if s.FileID != "" {
+			b.WriteString(" file_id=" + s.FileID)
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "\n\n" + prompts.TopicAgentSourceIDsHeading + b.String()
 }
 
 // selectedFileScope keeps the agent to the files the user selected; nil
