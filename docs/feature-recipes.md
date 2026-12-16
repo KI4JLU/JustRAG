@@ -49,7 +49,7 @@ chat_code_exec_enabled                = true   # GLOBAL-ONLY; optional, without 
 chat_topic_agent_questions_enabled    = true   # global (admin Agent panel, "Anhänge") or per topic; default false
 ```
 
-No migration; independent of `chat_topic_agent_enabled` (a turn with an attached document follows that one). The agent answers streaming questions without an attached document, after the normal search, and replaces Supervisor, Plan-and-Execute and Agentic for them; DRIFT, long-context, comparison, the overview table, reformat follow-ups, policy-fixed routes and `webSearch: true` turns stay as they are. To try it in one topic, leave the global switch off and turn it on in that topic's RAG settings; to leave one topic out, turn it off there. Mechanism: `docs/agent-orchestration.md` § Topic agent mode, "Agent mode for questions".
+No migration; independent of `chat_topic_agent_enabled` (a turn with an attached document follows that one). The agent answers streaming questions without an attached document, after the normal search, and replaces Supervisor, Plan-and-Execute and Agentic for them; Comparison, reformat follow-ups, policy-fixed routes and `webSearch: true` turns stay as they are, and DRIFT, long-context and the overview table keep the turns they take today. To try it in one topic, leave the global switch off and turn it on in that topic's RAG settings; to leave one topic out, turn it off there. Mechanism: `docs/agent-orchestration.md` § Topic agent mode, "Agent mode for questions".
 
 ## Answer-time tool calling
 
