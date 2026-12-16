@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -60,6 +61,9 @@ type topicWiringOpts struct {
 	// modelErr makes the agent's model resolution fail: the agent cannot
 	// be built.
 	modelErr error
+	// noDocument leaves the conversation of an agentOn turn without the
+	// attached document that the agent needs to answer at all.
+	noDocument bool
 }
 
 type topicWiring struct {
@@ -71,7 +75,15 @@ type topicWiring struct {
 	followUps  atomic.Int32
 	// seeCitations is the reader's seeCitations (and seeSources) flag.
 	seeCitations bool
+	// docs are the conversation's documents send puts on the context.
+	docs *turnDocuments
+
+	mu       sync.Mutex
+	requests []string // what the standard-path model was asked
 }
+
+// topicWiringDoc is the document attached to the conversation by default.
+const topicWiringDoc = "auszug.pdf"
 
 // topicWiringConfig serves the standard-path model and an embedder (the
 // embedder has no admin-set size, as in production: the topic rules find
@@ -109,10 +121,14 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 	tw := &topicWiring{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req parityModelRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		tw.mu.Lock()
+		tw.requests = append(tw.requests, string(raw))
+		tw.mu.Unlock()
 		if req.Stream {
 			tw.answers.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -188,6 +204,9 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 		return len(text), nil
 	}
 	tw.seeCitations = o.seeCitation
+	if o.agentOn && !o.noDocument {
+		tw.docs = testTurnDocs(100_000, 200_000, doc("A1", topicWiringDoc, "Auszug", 6))
+	}
 	return tw
 }
 
@@ -203,6 +222,7 @@ func (tw *topicWiring) send(t *testing.T, body sendMessageRequest) string {
 	r := withKBAccess(injectUser(httptest.NewRequest(http.MethodPost, "/api/kb/kb1/chat?stream=true", strings.NewReader(string(payload))), "user1"),
 		"kb1", kbaccess.RoleView, kbaccess.SourcePermissions{ViewerSeeCitations: tw.seeCitations, ViewerSeeSources: tw.seeCitations})
 	r.SetPathValue("id", "kb1")
+	r = r.WithContext(withTurnDocuments(r.Context(), tw.docs))
 	w := httptest.NewRecorder()
 	tw.h.SendMessage(w, r)
 	if w.Code != http.StatusOK {
@@ -329,7 +349,7 @@ func TestTopicAgentOffIsUnchanged(t *testing.T) {
 }
 
 // A small topic is answered from its inlined rules: no search, no
-// classifier, the opening sources are the rule files, and the agent's
+// classifier, the opening sources are the rule files and the attached document, and the agent's
 // instruction carries the rule text.
 func TestTopicAgentOnSkipsRetrieval(t *testing.T) {
 	files, chunks := smallTopic()
@@ -340,8 +360,8 @@ func TestTopicAgentOnSkipsRetrieval(t *testing.T) {
 	if tw.searches.Load() != 0 || tw.classifier.Load() != 0 || tw.answers.Load() != 0 {
 		t.Fatalf("standard path ran: searches=%d classifier=%d answers=%d", tw.searches.Load(), tw.classifier.Load(), tw.answers.Load())
 	}
-	if got := sourceNames(firstSourcesFrame(t, out)); !slices.Equal(got, []string{"regeln.pdf"}) {
-		t.Fatalf("opening sources = %v, want [regeln.pdf]", got)
+	if got := sourceNames(firstSourcesFrame(t, out)); !slices.Equal(got, []string{"regeln.pdf", topicWiringDoc}) {
+		t.Fatalf("opening sources = %v, want the rules and the document", got)
 	}
 	reqs := fc.requests()
 	if len(reqs) == 0 || !strings.Contains(requestJSON(reqs[0]), topicWiringRules) {
@@ -369,7 +389,7 @@ func TestTopicAgentCapsInlineSources(t *testing.T) {
 	out := tw.send(t, sendMessageRequest{Message: "Was gilt?"})
 
 	src := firstSourcesFrame(t, out)
-	if len(src) != 1 {
+	if len(src) != 2 {
 		t.Fatalf("sources = %v", src)
 	}
 	content, _ := src[0].(map[string]any)["content"].(string)
@@ -377,7 +397,7 @@ func TestTopicAgentCapsInlineSources(t *testing.T) {
 		t.Fatalf("streamed source content has %d runes, want ≤ %d", n, librarySourceSnippetRunes+1)
 	}
 	stored := storedAnswer(t, tw.h.store).Sources
-	if len(stored) != 1 || utf8.RuneCountInString(stored[0].Content) > librarySourceSnippetRunes+1 {
+	if len(stored) != 2 || utf8.RuneCountInString(stored[0].Content) > librarySourceSnippetRunes+1 {
 		t.Fatalf("stored source not capped: %d sources", len(stored))
 	}
 	if !strings.Contains(requestJSON(firstAgentRequest(t, fc)), long) {
@@ -393,7 +413,8 @@ func TestTopicAgentHidesSourcesWithoutSeeCitations(t *testing.T) {
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: false})
 	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
 
-	if got := firstSourcesFrame(t, out); len(got) != 0 {
+	// The reader's own attachment is no topic source; it stays visible.
+	if got := sourceNames(firstSourcesFrame(t, out)); !slices.Equal(got, []string{topicWiringDoc}) {
 		t.Fatalf("restricted reader got sources %v", got)
 	}
 	if strings.Contains(out, "regeln.pdf") || strings.Contains(out, "[1]") || strings.Contains(out, topicWiringRules) {
@@ -404,8 +425,8 @@ func TestTopicAgentHidesSourcesWithoutSeeCitations(t *testing.T) {
 	}
 }
 
-// A topic over the inline limit inlines nothing: no sources in the opening
-// frame, kb_search offered. The chunks kb_search returned become numbered
+// A topic over the inline limit inlines nothing: only the attached document in
+// the opening frame, kb_search offered. The chunks kb_search returned become numbered
 // sources after the turn's own, streamed and stored.
 func TestTopicAgentLargeTopicNoInline(t *testing.T) {
 	files, chunks := smallTopic()
@@ -417,13 +438,13 @@ func TestTopicAgentLargeTopicNoInline(t *testing.T) {
 		})})
 	fc := &agentFakeClient{turns: [][]ai.StreamChunk{
 		topicToolTurn("call-1", "kb_search", `{"query":"Belege"}`),
-		agentTextTurn("Monatlich [1]."),
+		agentTextTurn("Monatlich [2]."),
 	}}
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, inlineLimit: "5", files: files, chunks: chunks, agent: fc, reg: reg, seeCitation: true})
 	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
 
-	if got := firstSourcesFrame(t, out); len(got) != 0 {
-		t.Fatalf("opening sources = %v, want none", got)
+	if got := sourceNames(firstSourcesFrame(t, out)); !slices.Equal(got, []string{topicWiringDoc}) {
+		t.Fatalf("opening sources = %v, want only the document", got)
 	}
 	reqs := fc.requests()
 	if len(reqs) < 2 || !slices.Contains(toolNames(reqs[0]), "kb_search") {
@@ -432,7 +453,7 @@ func TestTopicAgentLargeTopicNoInline(t *testing.T) {
 	if strings.Contains(requestJSON(reqs[0]), topicWiringRules) {
 		t.Fatal("a topic over the limit was inlined")
 	}
-	if !strings.Contains(requestJSON(reqs[1]), `\"source\":1`) {
+	if !strings.Contains(requestJSON(reqs[1]), `\"source\":2`) {
 		t.Fatalf("kb_search result carries no source number: %s", requestJSON(reqs[1]))
 	}
 	var last []any
@@ -441,11 +462,11 @@ func TestTopicAgentLargeTopicNoInline(t *testing.T) {
 			last = s
 		}
 	}
-	if got := sourceNames(last); !slices.Equal(got, []string{"regeln.pdf"}) {
-		t.Fatalf("final sources = %v, want the searched chunk", got)
+	if got := sourceNames(last); !slices.Equal(got, []string{topicWiringDoc, "regeln.pdf"}) {
+		t.Fatalf("final sources = %v, want the document and the searched chunk", got)
 	}
 	stored := storedAnswer(t, tw.h.store).Sources
-	if len(stored) != 1 || stored[0].Index != 1 || stored[0].Content != "Belege monatlich" {
+	if len(stored) != 2 || stored[1].Index != 2 || stored[1].Content != "Belege monatlich" {
 		t.Fatalf("stored sources = %+v", stored)
 	}
 	if tw.searches.Load() != 0 {
@@ -799,7 +820,7 @@ func mixedTopicTurn(t *testing.T) (*topicWiring, string, string) {
 	chunkText := strings.Repeat("Handbuch ", 100) // 900 runes, over the inline cap
 	fc := &agentFakeClient{turns: [][]ai.StreamChunk{
 		topicToolTurn("call-1", "kb_search", `{"query":"Belege"}`),
-		agentTextTurn("Monatlich [2]."),
+		agentTextTurn("Monatlich [3]."),
 	}}
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
 		reg: kbSearchRegistry("handbuch.pdf", chunkText)})
@@ -813,7 +834,7 @@ func TestTopicAgentSourcesFrameBeforeCitingText(t *testing.T) {
 	_, out, _ := mixedTopicTurn(t)
 	sawFull := false
 	for _, f := range topicSSEFrames(t, out) {
-		if s, ok := f["sources"].([]any); ok && slices.Equal(sourceNames(s), []string{"regeln.pdf", "handbuch.pdf"}) {
+		if s, ok := f["sources"].([]any); ok && slices.Equal(sourceNames(s), []string{"regeln.pdf", topicWiringDoc, "handbuch.pdf"}) {
 			sawFull = true
 		}
 		if _, ok := f["content"]; ok {
@@ -826,19 +847,19 @@ func TestTopicAgentSourcesFrameBeforeCitingText(t *testing.T) {
 	t.Fatalf("no content frame:\n%s", out)
 }
 
-// Mixed sources: rules are 1 (capped), the retrieved chunk is 2 with its
+// Mixed sources: rules are 1 (capped), the document 2, the retrieved chunk is 3 with its
 // content as the standard path keeps a KB chunk (uncapped).
 func TestTopicAgentMixedSources(t *testing.T) {
 	tw, _, chunkText := mixedTopicTurn(t)
 	stored := storedAnswer(t, tw.h.store).Sources
-	if len(stored) != 2 {
+	if len(stored) != 3 {
 		t.Fatalf("stored sources = %+v", stored)
 	}
 	if stored[0].Index != 1 || stored[0].FileName != "regeln.pdf" || utf8.RuneCountInString(stored[0].Content) > librarySourceSnippetRunes+1 {
 		t.Fatalf("rules source = %+v", stored[0])
 	}
-	if stored[1].Index != 2 || stored[1].FileName != "handbuch.pdf" || stored[1].Content != chunkText {
-		t.Fatalf("retrieved source = %+v", stored[1])
+	if stored[2].Index != 3 || stored[2].FileName != "handbuch.pdf" || stored[2].Content != chunkText {
+		t.Fatalf("retrieved source = %+v", stored[2])
 	}
 }
 
@@ -948,7 +969,7 @@ func TestTopicAgentCancelledBeforeFirstTokenDoesNotFallBack(t *testing.T) {
 	before := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback"))
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
 	w := httptest.NewRecorder()
-	_ = tw.h.executeKBChat(tw.h.withTurnRecorders(ctx), w, kbChatInput{
+	_ = tw.h.executeKBChat(tw.h.withTurnRecorders(withTurnDocuments(ctx, tw.docs)), w, kbChatInput{
 		body: sendMessageRequest{Message: "Was gilt?", Language: "de"}, chatID: "chat1", kbID: "kb1", userID: "user1",
 	}, &chatStream{w: w})
 	out := w.Body.String()

@@ -100,6 +100,13 @@ func turnDocumentsFrom(ctx context.Context) *turnDocuments {
 	return td
 }
 
+// hasTurnDocument reports whether the conversation has an attached document
+// with readable text, whether or not the context budget has room for it.
+func hasTurnDocument(ctx context.Context) bool {
+	td := turnDocumentsFrom(ctx)
+	return td != nil && len(td.all) > 0
+}
+
 // attachmentTurn reports whether the answer of this turn reads attached
 // documents. Post-response checks that read only the KB context (factcheck,
 // verifier, refine, RAGAS) are skipped on such a turn: they would judge an

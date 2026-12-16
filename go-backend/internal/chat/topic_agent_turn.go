@@ -24,7 +24,9 @@ import (
 // ---------------------------------------------------------------------------
 // Topic agent mode in the topic chat (chat_topic_agent_enabled).
 //
-// executeKBChat hands a streaming turn of such a topic to answerWithTopicAgent:
+// executeKBChat hands a streaming turn of such a topic to answerWithTopicAgent
+// when the conversation has an attached document; without one the turn is the
+// standard path's, as with the mode off. The agent's turn has
 // no condense, classifier, graph routing, policy or deep chat; the topic's
 // rules are inlined when they fit (topicRulesContext), else the agent searches
 // with kb_search. executeStreamingAnswer runs the agent in place of the answer

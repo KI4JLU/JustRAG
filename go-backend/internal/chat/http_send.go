@@ -474,12 +474,25 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	}
 	answerHistory := h.answerHistory(ctx, convRows)
 
-	// Topic agent mode (chat_topic_agent_enabled): the agent answers every
-	// streaming turn of the topic, reformat follow-ups included — except a
-	// turn limited to a subset of the topic's files, running a document
-	// comparison or asking about one, which the standard path serves (R12b).
+	// Attached documents of the conversation (and of this question), loaded at
+	// most once: here when topic agent mode has to know them, else below.
+	var regenQuestion []string
+	if anchor.Regenerate != nil {
+		regenQuestion = []string{anchor.Regenerate.UserMsg.ID}
+	}
+	turnDocs := sync.OnceValue(func() *turnDocuments {
+		return h.prepareTurnDocuments(ctx, kbID, lang, in.attachLimits, convRows, regenQuestion, in.attachments)
+	})
+
+	// Topic agent mode (chat_topic_agent_enabled): the agent answers the
+	// streaming turns of a conversation with an attached document, reformat
+	// follow-ups included — except a turn limited to a subset of the topic's
+	// files, running a document comparison or asking about one, which the
+	// standard path serves (R12b). A turn without a document is answered as
+	// with the mode off.
 	topicAgent := streamMode && ChatTopicAgentEnabled(ctx, h.siteConfigReader) &&
 		!h.comparisonTurn(ctx, body) &&
+		hasTurnDocument(withTurnDocuments(ctx, turnDocs())) &&
 		!h.selectionNarrowsTopic(ctx, kbID, body.SelectedFileIDs)
 
 	// Transform follow-up: "kannst du das als Tabelle erstellen?" asks to
@@ -497,13 +510,9 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 		}
 	}
 
-	// Attached documents of the conversation (and of this question) ride on
-	// ctx, so every answer path below reads the same set (attachments.go).
-	var regenQuestion []string
-	if anchor.Regenerate != nil {
-		regenQuestion = []string{anchor.Regenerate.UserMsg.ID}
-	}
-	ctx = withTurnDocuments(ctx, h.prepareTurnDocuments(ctx, kbID, lang, in.attachLimits, convRows, regenQuestion, in.attachments))
+	// The documents ride on ctx, so every answer path below reads the same
+	// set (attachments.go).
+	ctx = withTurnDocuments(ctx, turnDocs())
 
 	// chat_sse_early_open_enabled: headers + the `: open` comment go out
 	// now, so the client sees bytes during condense/classify/retrieval, and

@@ -772,9 +772,10 @@ func ChatAgentChatEnabled(ctx context.Context, r SiteConfigReader) bool {
 	return readBool(ctx, r, "chat_agent_chat_enabled", false)
 }
 
-// ChatTopicAgentEnabled switches the document-check agent for one KB
-// ("chat_topic_agent_enabled", per-KB, default off). Off leaves the chat
-// path byte-identical.
+// ChatTopicAgentEnabled switches the document-check agent
+// ("chat_topic_agent_enabled", global with a per-KB override, default off).
+// It answers only turns of a conversation with an attached document; off, and
+// without a document, the chat path is byte-identical.
 func ChatTopicAgentEnabled(ctx context.Context, r SiteConfigReader) bool {
 	return readBool(ctx, r, "chat_topic_agent_enabled", false)
 }
