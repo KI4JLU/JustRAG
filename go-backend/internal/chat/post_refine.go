@@ -9,15 +9,6 @@ import (
 	"github.com/justrag/go-backend/internal/prompts"
 )
 
-// noRefineKey on the context of runPostResponseTasks keeps the gate from
-// rewriting the answer (chatResponseParams.noRefine).
-type noRefineKey struct{}
-
-func refineForbidden(ctx context.Context) bool {
-	on, _ := ctx.Value(noRefineKey{}).(bool)
-	return on
-}
-
 // runRefineGate executes the AP-A1/A2 refine round in the main
 // goroutine. Returns (refinedAnswer, refineStatus, finalClaims). On
 // any fail-open path, refinedAnswer stays empty and finalClaims
@@ -66,10 +57,15 @@ func (h *Handler) runRefineGate(
 			"mode", string(mode), "triggering", len(triggering))
 		return "", nil, v1Claims
 	}
-	if strings.TrimSpace(refined) == strings.TrimSpace(aiResponse) {
-		// Identical text: skip persist + v2 verifier (would re-spend
-		// the same LLM call on the same input). Still emit complete
-		// with an empty diff so the frontend can clear its
+	rejected := answerChecksFrom(ctx).rejects(refined)
+	if rejected {
+		logctx.From(ctx).Warn("factuality refine: unsupported amount in the rewrite; keeping original answer",
+			"mode", string(mode), "triggering", len(triggering), "messageId", aiMsgID)
+	}
+	if rejected || strings.TrimSpace(refined) == strings.TrimSpace(aiResponse) {
+		// The original stays: skip persist + v2 verifier (on identical text
+		// it would re-spend the same LLM call on the same input). Still emit
+		// complete with an empty diff so the frontend can clear its
 		// "korrigiert" indicator instead of leaving it spinning.
 		status := &RefineStatus{
 			Mode:         string(mode),

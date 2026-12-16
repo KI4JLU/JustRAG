@@ -65,6 +65,15 @@ func agentNotices(system, lang string) string {
 	// The text after a list that is not empty.
 	const list = "\x00"
 	_, requirements, _ := strings.Cut(prompts.EnumerationVerifiedMatchesAddendum(lang, list), list)
+	return addMatchesNote(system, requirements, lang)
+}
+
+// addMatchesNote puts TopicAgentMatchesNote after requirements, the text that
+// follows a list of matches in system; without such a text it adds nothing.
+func addMatchesNote(system, requirements, lang string) string {
+	if requirements == "" {
+		return system
+	}
 	return strings.Replace(system, requirements, requirements+prompts.TopicAgentMatchesNote(lang), 1)
 }
 
@@ -99,6 +108,53 @@ func selectedFileScope(selected []string) *topicFileScope {
 	}
 	return &topicFileScope{ids: slices.Clone(selected)}
 }
+
+// answerChecks is what the post-response tasks of a question turn work with.
+type answerChecks struct {
+	// answer is the answer without the ⚠ note that may follow it: the note is
+	// no claim of the answer.
+	answer string
+	// noted: it got such a note, which a rewrite could drop.
+	noted bool
+	// evidence takes the place of ChatContext.Context (answerEvidence).
+	evidence string
+	// amountNote runs the amount check, as on the streamed answer, on a
+	// rewrite; "" when every amount is supported.
+	amountNote func(rewrite string) string
+}
+
+// newAnswerChecks is called with the sources the agent found in p.chatCtx, so
+// a rewrite is checked against what the streamed answer was checked against.
+func newAnswerChecks(ctx context.Context, p chatResponseParams, answer string, res topicAgentResult, noted bool) *answerChecks {
+	table := ""
+	if r := p.chatCtx.TabularResult; r != nil {
+		table = r.Addendum
+	}
+	computed, sources, docs := amountEvidence(ctx, p, res)
+	return &answerChecks{
+		answer: answer,
+		noted:  noted,
+		evidence: answerEvidence(p.chatCtx.Context, answer, res.Sources, table,
+			slices.Concat(res.CodeOutputs, p.topicAgent.EarlierOutputs)),
+		amountNote: func(rewrite string) string {
+			note, _ := numberNote(ctx, p.lang, rewrite, computed, sources, docs)
+			return note
+		},
+	}
+}
+
+type answerChecksKey struct{}
+
+func answerChecksFrom(ctx context.Context) *answerChecks {
+	c, _ := ctx.Value(answerChecksKey{}).(*answerChecks)
+	return c
+}
+
+// keepsAnswer reports that the answer must not be rewritten at all.
+func (c *answerChecks) keepsAnswer() bool { return c != nil && c.noted }
+
+// rejects reports that rewrite states an amount nothing supports.
+func (c *answerChecks) rejects(rewrite string) bool { return c != nil && c.amountNote(rewrite) != "" }
 
 // answerEvidenceMaxTokens caps what answerEvidence adds to the search context.
 const answerEvidenceMaxTokens = 24_000

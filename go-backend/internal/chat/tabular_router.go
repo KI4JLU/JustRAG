@@ -13,6 +13,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -104,9 +105,9 @@ type TabularRouterResult struct {
 type TabularResult struct {
 	// Addendum is the query with its rows, as the answer prompt shows it.
 	Addendum string
-	// Values are the cells alone, one per line: the figures the query
-	// computed, without the numbers its SQL names.
-	Values string
+	// Numbers are the numeric cells: the figures the query computed, without
+	// the numbers its SQL names. Texts are the other cells (dates, texts).
+	Numbers, Texts []string
 }
 
 // TabularTrace is persisted post-response (query log) and surfaced to eval.
@@ -378,7 +379,7 @@ func (r *TabularRouter) Run(ctx context.Context, in TabularRouterInput) TabularR
 					out.RowCount, capped, false,
 					tabularSources(in.Language, info.Tables, entries),
 				)
-				res.Result = &TabularResult{Addendum: res.Addendum, Values: tabularValues(out)}
+				res.Result = newTabularResult(res.Addendum, out)
 				return res
 			}
 		}
@@ -415,16 +416,31 @@ func (r *TabularRouter) Run(ctx context.Context, in TabularRouterInput) TabularR
 	return res
 }
 
-func tabularValues(out *sqlexec.Result) string {
-	var b strings.Builder
+// plainDecimal is a NUMERIC cell: sqlexec returns it as such a string.
+var plainDecimal = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
+
+func newTabularResult(addendum string, out *sqlexec.Result) *TabularResult {
+	res := &TabularResult{Addendum: addendum}
 	for _, row := range out.Rows {
 		for _, col := range out.Columns {
-			if v := row[col]; v != nil {
-				fmt.Fprintln(&b, v)
+			v := row[col]
+			if v == nil {
+				continue
+			}
+			text := fmt.Sprint(v)
+			numeric := plainDecimal.MatchString(text)
+			switch v.(type) {
+			case int, int16, int32, int64, float32, float64:
+				numeric = true
+			}
+			if numeric {
+				res.Numbers = append(res.Numbers, text)
+			} else {
+				res.Texts = append(res.Texts, text)
 			}
 		}
 	}
-	return b.String()
+	return res
 }
 
 // skip records a non-fired outcome, emits the skipped event and returns the

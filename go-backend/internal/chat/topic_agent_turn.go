@@ -351,6 +351,32 @@ func topicAgentStartReason(lang string, questions bool) string {
 // file names.
 const topicAgentFilesReason = "code_exec_files"
 
+// amountEvidence is what the number check of p's answer accepts as evidence,
+// the arguments of numberNote: what was computed, the source texts and the
+// attached documents.
+func amountEvidence(ctx context.Context, p chatResponseParams, res topicAgentResult) (computed, sources, docs []string) {
+	sources = make([]string, 0, len(p.chatCtx.Sources))
+	for _, s := range p.chatCtx.Sources {
+		sources = append(sources, s.Content)
+	}
+	sources = append(sources, p.topicAgent.EarlierSources...)
+	computed = slices.Concat(res.CodeOutputs, p.topicAgent.EarlierOutputs)
+	if table := p.chatCtx.TabularResult; table != nil {
+		computed = append(computed, table.Numbers...)
+		sources = append(sources, table.Texts...)
+	}
+	// The line-true texts first: the cut-off note quotes the first match.
+	docs = slices.Clone(p.topicAgent.Layouts)
+	if td := turnDocumentsFrom(ctx); td != nil {
+		// Every document of the conversation: the sandbox mounts those the
+		// context budget left out, too.
+		for _, d := range td.all {
+			docs = append(docs, d.Text)
+		}
+	}
+	return computed, sources, docs
+}
+
 // finishTopicAgentAnswer runs the number check, marks an answer for which no
 // program evaluated the document (one with a figure, or any when the endpoint
 // refused to have the model open it) and lists the files the code wrote, after
@@ -361,24 +387,7 @@ const topicAgentFilesReason = "code_exec_files"
 // the client agree (an appended content frame, as the guard's non-async
 // notice; the async snapshot appends it the same way).
 func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream, p chatResponseParams, answer string, res topicAgentResult) (string, []string) {
-	sources := make([]string, 0, len(p.chatCtx.Sources))
-	for _, s := range p.chatCtx.Sources {
-		sources = append(sources, s.Content)
-	}
-	sources = append(sources, p.topicAgent.EarlierSources...)
-	computed := slices.Concat(res.CodeOutputs, p.topicAgent.EarlierOutputs)
-	if table := p.chatCtx.TabularResult; table != nil {
-		computed = append(computed, table.Values)
-	}
-	// The line-true texts first: the cut-off note quotes the first match.
-	docs := slices.Clone(p.topicAgent.Layouts)
-	if td := turnDocumentsFrom(ctx); td != nil {
-		// Every document of the conversation: the sandbox mounts those the
-		// context budget left out, too.
-		for _, d := range td.all {
-			docs = append(docs, d.Text)
-		}
-	}
+	computed, sources, docs := amountEvidence(ctx, p, res)
 	note, check := topicAgentNumberNote(ctx, p.lang, answer, computed, sources, docs)
 	if res.DocumentUnread && (res.FirstCallRefused || hasFigure(answer)) {
 		note = documentUnreadNote(p.lang) + note

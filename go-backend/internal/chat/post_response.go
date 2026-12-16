@@ -240,7 +240,7 @@ func (h *Handler) runPostResponseTasks(
 	validatorEnabled := CitationValidationEnabled(ctx, h.siteConfigReader)
 	verifierEnabled := ChatFactualityVerifierEnabled(ctx, h.siteConfigReader) && !attTurn
 	verifierAlwaysRun := ChatFactualityVerifierAlwaysRun(ctx, h.siteConfigReader)
-	gateEnabled := ChatFactualityGateEnabled(ctx, h.siteConfigReader) && !attTurn && !refineForbidden(ctx)
+	gateEnabled := ChatFactualityGateEnabled(ctx, h.siteConfigReader) && !attTurn && !answerChecksFrom(ctx).keepsAnswer()
 	gateMaxRefines := ChatFactualityGateMaxRefines(ctx, h.siteConfigReader)
 	// AP-D2: when chat_self_rag_enabled is on, Self-RAG REPLACES the
 	// legacy factuality verifier in the goroutine below. Mutually

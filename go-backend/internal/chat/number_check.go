@@ -509,14 +509,21 @@ func documentUnreadNote(lang string) string {
 	return "\n\n⚠ The attached document was not evaluated by code. Please check the details."
 }
 
-// topicAgentNumberNote runs the number check of a topic-agent answer. It
-// returns the note to append ("" = nothing) and the outcome it recorded: pass,
-// flagged, cut_off (wins over flagged) or no_amounts. codeOutputs are what this
-// turn and the earlier answers of its branch computed, sources the rule and
-// source contents (on a question turn also those of the earlier answers), docs the attached documents' texts. Earlier answer text is
-// never evidence.
+// topicAgentNumberNote runs the number check of a topic-agent answer and
+// records its outcome. See numberNote for the arguments and results.
 func topicAgentNumberNote(ctx context.Context, lang, answer string, codeOutputs, sources, docs []string) (note, outcome string) {
-	defer func() { observability.RecordTopicAgentNumberCheck(outcome) }()
+	note, outcome = numberNote(ctx, lang, answer, codeOutputs, sources, docs)
+	observability.RecordTopicAgentNumberCheck(outcome)
+	return note, outcome
+}
+
+// numberNote checks the amounts of answer. It returns the note to append
+// ("" = nothing) and the outcome: pass, flagged, cut_off (wins over flagged)
+// or no_amounts. codeOutputs are what this turn and the earlier answers of its
+// branch computed, sources the rule and source contents (on a question turn
+// also those of the earlier answers), docs the attached documents' texts.
+// Earlier answer text is never evidence.
+func numberNote(ctx context.Context, lang, answer string, codeOutputs, sources, docs []string) (note, outcome string) {
 	if len(ParseAmountCents(answer)) == 0 {
 		return "", "no_amounts"
 	}

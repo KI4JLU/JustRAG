@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -684,12 +683,9 @@ type chatResponseParams struct {
 	topicInline int
 	// topicAgentOut receives the agent's result for the turn log; may be nil.
 	topicAgentOut *topicAgentTurn
-	// evidence replaces chatCtx.Context in the post-response tasks of a
-	// topic-agent question turn (answerEvidence); "" elsewhere.
-	evidence string
-	// noRefine keeps the refine gate from rewriting the answer: it ends with a
-	// ⚠ note that the rewrite could drop.
-	noRefine bool
+	// checks is what the post-response tasks of a topic-agent question turn
+	// judge and judge by; nil elsewhere.
+	checks *answerChecks
 }
 
 // handleTransformFollowUp answers a transform follow-up ("kannst du das als
@@ -850,12 +846,11 @@ func (h *Handler) runResponsePostTasks(ctx context.Context, p chatResponseParams
 		return followUps, verification, ""
 	}
 	contextText := p.chatCtx.Context
-	if p.evidence != "" {
-		contextText = p.evidence
-	}
-	if p.noRefine {
-		// runPostResponseTasks keeps the values of ctx, sync and async.
-		ctx = context.WithValue(ctx, noRefineKey{}, true)
+	if p.checks != nil {
+		answer, contextText = p.checks.answer, p.checks.evidence
+		// For the refine gate; runPostResponseTasks keeps the values of ctx,
+		// sync and async.
+		ctx = context.WithValue(ctx, answerChecksKey{}, p.checks)
 	}
 	return h.runPostResponseTasks(ctx, p.userMessage, answer, contextText, p.kbID, p.lang, aiMsgID, p.chatCtx.Sources, emit, p.chatCtx.TabularTrace)
 }
@@ -1069,13 +1064,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		answer := fullResponse
 		fullResponse, answerFiles = h.finishTopicAgentAnswer(ctx, stream, p, answer, agentRes)
 		if p.topicAgent.Questions {
-			table := ""
-			if r := p.chatCtx.TabularResult; r != nil {
-				table = r.Addendum
-			}
-			p.evidence = answerEvidence(p.chatCtx.Context, answer, agentRes.Sources, table,
-				slices.Concat(agentRes.CodeOutputs, p.topicAgent.EarlierOutputs))
-			p.noRefine = fullResponse != answer
+			p.checks = newAnswerChecks(ctx, p, answer, agentRes, fullResponse != answer)
 		}
 	}
 

@@ -4,13 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/hibiken/asynq"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/mcp"
+	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/prompts"
 	"github.com/justrag/go-backend/internal/splitter"
 	"github.com/justrag/go-backend/internal/tabular"
@@ -284,13 +293,162 @@ func TestAsyncPostTasksGetEvidence(t *testing.T) {
 		deadline, stop := context.WithTimeout(context.Background(), time.Minute)
 		defer stop()
 		tw.h.runResponsePostTasks(withPostResponseContext(turn, deadline), chatResponseParams{kbID: "kb1", lang: "de", userMessage: "q",
-			chatCtx: &ChatContext{Context: "nur die erste Suche"}, evidence: "alle Belege", noRefine: noRefine}, "Antwort.", "a1", nil)
+			chatCtx: &ChatContext{Context: "nur die erste Suche"}, checks: &answerChecks{answer: "Antwort.", evidence: "alle Belege", noted: noRefine, amountNote: func(string) string { return "" }}}, "Antwort.", "a1", nil)
 		asked := tw.askedOf(t, prompts.FactCheckSystemPrompt("de"))
 		if len(asked) != 1 || !strings.Contains(asked[0], "alle Belege") || strings.Contains(asked[0], "nur die erste Suche") {
 			t.Errorf("fact check = %q", asked)
 		}
 		if got := len(tw.askedOf(t, refine)); (got == 0) != noRefine {
 			t.Errorf("noRefine %v: %d rewrites", noRefine, got)
+		}
+	}
+}
+
+// rewriteStore also records the texts a rewrite was stored with.
+type rewriteStore struct {
+	*parityStore
+	mu       sync.Mutex
+	rewrites []string
+}
+
+func (s *rewriteStore) UpdateMessageContent(_ context.Context, _, content string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rewrites = append(s.rewrites, content)
+	return nil
+}
+
+// rewriteSettings switch the verifier and the refine gate on; rewriteReplies
+// make the former flag a claim and the latter answer rewrite.
+func rewriteSettings() map[string]*string {
+	return map[string]*string{"chat_factuality_verifier_enabled": strPtr("true"),
+		"chat_factuality_verifier_always_run": strPtr("true"), "chat_factuality_gate_enabled": strPtr("true")}
+}
+
+func rewriteReplies(rewrite string) map[string]string {
+	return map[string]string{
+		prompts.FactualityVerifierSystemPrompt("de"):                           `{"flagged_claims":[{"claim_text":"Der Satz","reason":"unsupported"}]}`,
+		prompts.FactualityRefineSystemPrompt("de", prompts.RefineModeSurgical): rewrite,
+	}
+}
+
+// A rewrite is held to the amount check, too: one with an amount nothing
+// supports never reaches the reader or the store. Normal turns have no such
+// check.
+func TestRewriteWithInventedAmountIsDropped(t *testing.T) {
+	const invented, supported = "Zusammen sind es 8.888,88 € [4].", "Der Satz beträgt 77,50 € [4], doppelt 155,00 €."
+	for _, c := range []struct {
+		name, agent, rewrite string
+		kept                 bool // the streamed answer stays
+	}{
+		{"invented", "true", invented, true},
+		{"supported", "true", supported, false},
+		{"normal turn", "false", invented, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			settings := rewriteSettings()
+			settings[questionsKey] = &c.agent
+			reg := laterChunks()
+			tool, _ := toolRegistry("calculator", mcp.ToolResult{Text: "155"}, nil).Get("kb1", "calculator")
+			reg.RegisterBuiltin(tool)
+			tw, _, _ := questionWiring(t, topicWiringOpts{reg: reg, replies: rewriteReplies(c.rewrite), settings: settings},
+				searchTurn(), topicToolTurn("call-2", "calculator", `{"expression":"2*77.5"}`), agentTextTurn("Der Satz ist neu [4]."))
+			store := &rewriteStore{parityStore: &parityStore{}}
+			tw.h.store = store
+			checked := func() (n float64) {
+				for _, o := range []string{"pass", "flagged", "cut_off", "no_amounts"} {
+					n += testutil.ToFloat64(observability.TopicAgentNumberCheckTotalForTest().WithLabelValues(o))
+				}
+				return n
+			}
+			before := checked()
+			out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+
+			if len(tw.askedOf(t, prompts.FactualityRefineSystemPrompt("de", prompts.RefineModeSurgical))) != 1 {
+				t.Fatalf("no rewrite was asked for:\n%s", out)
+			}
+			if c.kept && (strings.Contains(out, "8.888,88") || len(store.rewrites) != 0) {
+				t.Errorf("the rewrite went out; stored %q:\n%s", store.rewrites, out)
+			}
+			if !c.kept && (!strings.Contains(out, `"refined_text":"`+c.rewrite) || !slices.Equal(store.rewrites, []string{c.rewrite})) {
+				t.Errorf("the rewrite is missing; stored %q:\n%s", store.rewrites, out)
+			}
+			if got := strings.Contains(out, `"reason":"unchanged"`); got != c.kept || strings.Count(out, `"stage":"refine_complete"`) != 1 {
+				t.Errorf("closing step says unchanged = %v, want %v:\n%s", got, c.kept, out)
+			}
+			if !strings.Contains(out, `"refine":{"mode":"surgical","claims_before":1,"claims_after":1}`) {
+				t.Errorf("no refine status:\n%s", out)
+			}
+			want := 1.0
+			if c.agent == "false" {
+				want = 0
+			}
+			if got := checked() - before; got != want {
+				t.Errorf("number checks counted = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// An async turn's refined text reaches its message through the closing step's
+// refined_text: without it the message keeps the streamed answer.
+func TestRewriteWithInventedAmountIsDroppedAsync(t *testing.T) {
+	for _, note := range []string{"", "⚠ 8.888,88 €"} {
+		tw, _, _ := questionWiring(t, topicWiringOpts{replies: rewriteReplies("Zusammen 8.888,88 €."), settings: rewriteSettings()})
+		var frames []map[string]any
+		var asked string
+		_, _, refined := tw.h.runResponsePostTasks(withPostResponseContext(context.Background(), context.Background()), chatResponseParams{kbID: "kb1", lang: "de",
+			chatCtx: &ChatContext{}, checks: &answerChecks{answer: "Antwort.", amountNote: func(s string) string { asked = s; return note }}},
+			"Antwort.", "a1", func(f map[string]any) { frames = append(frames, f) })
+		raw, _ := json.Marshal(frames)
+		if asked != "Zusammen 8.888,88 €." || (refined == "") != (note != "") || strings.Contains(string(raw), "8.888,88") != (note == "") {
+			t.Errorf("note %q: checked %q, refined %q, frames %s", note, asked, refined, raw)
+		}
+	}
+}
+
+// What reads the answer after it streamed gets it without the ⚠ note, which is
+// ours and no claim of the answer. The reader and the store get both. With a
+// document the note stays in.
+func TestPostTasksReadAnswerWithoutNote(t *testing.T) {
+	for _, document := range []bool{false, true} {
+		settings := map[string]*string{factcheckKey: strPtr("true"), "chat_factuality_verifier_enabled": strPtr("true"),
+			"chat_factuality_verifier_always_run": strPtr("true"), "chat_longmem_enabled": strPtr("true"),
+			"ragas_sampling_enabled": strPtr("true"), "ragas_sampling_rate": strPtr("1")}
+		o := topicWiringOpts{settings: settings}
+		turn := agentTextTurn("Es sind 999,99 € [1].")
+		tw, _, _ := questionWiring(t, o, turn)
+		if document {
+			files, chunks := smallTopic()
+			tw = newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, seeCitation: true, settings: settings,
+				agent: &agentFakeClient{turns: [][]ai.StreamChunk{turn}}})
+		}
+		queue := asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()}
+		client, inspector := asynq.NewClient(queue), asynq.NewInspector(queue)
+		defer func() { _, _ = client.Close(), inspector.Close() }()
+		tw.h.asynqClient, tw.h.longmemStore = client, &spyLongmem{}
+		out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+		if !strings.Contains(out, numberNoteDE) || !strings.Contains(storedAnswer(t, tw.h.store).Content, numberNoteDE) {
+			t.Fatalf("document %v: no note:\n%s", document, out)
+		}
+		readers := []string{prompts.FollowUpQuestionsSystem("de"), prompts.ExtractSalientFactsSystemPrompt("de")}
+		samples, _ := inspector.ListPendingTasks(jobs.QueueBatch)
+		if (len(samples) == 1) == document {
+			t.Errorf("document %v: %d RAGAS samples", document, len(samples))
+		}
+		for _, s := range samples {
+			if raw := string(s.Payload); !strings.Contains(raw, "999,99 €") || strings.Contains(raw, "Nicht per Code berechnet") {
+				t.Errorf("RAGAS sample = %s", raw)
+			}
+		}
+		if !document {
+			readers = append(readers, prompts.FactCheckSystemPrompt("de"), prompts.FactualityVerifierSystemPrompt("de"))
+		}
+		for _, system := range readers {
+			asked := tw.askedOf(t, system)
+			if len(asked) != 1 || !strings.Contains(asked[0], "999,99 €") || strings.Contains(asked[0], "Nicht per Code berechnet") != document {
+				t.Errorf("document %v: %.40q reads %q", document, system, asked)
+			}
 		}
 	}
 }
@@ -343,6 +501,88 @@ func TestSpreadsheetResultIsEvidence(t *testing.T) {
 	asked := tw.askedOf(t, prompts.FactCheckSystemPrompt("de"))
 	if len(asked) != 1 || strings.Count(asked[0], "## TABELLENABFRAGE") != 1 || !strings.Contains(asked[0], "- summe: 41267.420000000006") {
 		t.Errorf("the judges lack the spreadsheet result: %q\n%s", asked, out)
+	}
+}
+
+// Only numeric cells are computed figures: a year in a date or an account
+// number in a text supports no amount, an amount written in a text does.
+func TestSpreadsheetCellTypes(t *testing.T) {
+	for _, c := range []struct {
+		cell   any
+		amount string
+		ok     bool
+	}{
+		{int64(1500), "1.500,00 €", true},
+		{float64(12.5), "12,50 €", true},
+		{"-1234.5", "1.234,50 €", true},
+		{"2024-01-31", "2.024,00 €", false},
+		{"2024-01-31T00:00:00Z", "2.024,00 €", false},
+		{"Konto 4711", "4.711,00 €", false},
+		{"Miete 4.711,00 €", "4.711,00 €", true},
+		{true, "1,00 €", false},
+		{nil, "0,00 €", false},
+	} {
+		tw, _, _ := questionWiring(t, topicWiringOpts{settings: map[string]*string{"chat_tabular_query_enabled": strPtr("true")}}, agentTextTurn("Es sind "+c.amount+"."))
+		gen := &fakeGen{steps: []genStep{{prop: sqlProp(`SELECT a, b FROM tabular.gebaeude LIMIT 5`)}}}
+		ex := &fakeExec{results: []execStep{{res: &sqlexec.Result{
+			Columns: []string{"a", "b"}, Rows: []map[string]any{{"a": c.cell, "b": "x"}}, RowCount: 1}}}}
+		tw.h.tabularRouter = newTestRouter(&fakeCat{has: true, entries: []tabular.CatalogEntry{testTabularEntry()}}, ex, gen.fn, testTabularCfg(), nil)
+		out := tw.send(t, sendMessageRequest{Message: tabTestQuery})
+		if len(ex.calls) != 1 {
+			t.Fatal("the query did not run")
+		}
+		if got := !strings.Contains(out, numberNoteDE); got != c.ok {
+			t.Errorf("cell %v supports %s = %v, want %v", c.cell, c.amount, got, c.ok)
+		}
+	}
+}
+
+// Tools of one response run at the same time: hits they share become one
+// source, and the numbers have no gap.
+func TestRepeatedHitsFromConcurrentCalls(t *testing.T) {
+	const calls = 40
+	r := &topicAgentRun{questions: true, sourceBase: 1, firstSources: []ChatSource{{Index: 1, ChunkID: "c0", Content: "Text 0"}}}
+	got := make([]map[string]int, calls)
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Go(func() {
+			var hits []mcp.ResultChunk
+			for j := range 4 {
+				n := strconv.Itoa((i + j) % 4)
+				hits = append(hits, mcp.ResultChunk{ID: "c" + n, Content: "Text " + n})
+			}
+			got[i] = map[string]int{}
+			for _, s := range r.numberChunks(hits) {
+				got[i][s["id"].(string)] = s["source"].(int)
+			}
+		})
+	}
+	wg.Wait()
+	for i := range got {
+		if !maps.Equal(got[i], got[0]) || got[i]["c0"] != 1 {
+			t.Errorf("call %d numbers %v, call 0 %v", i, got[i], got[0])
+		}
+	}
+	sources := r.result().Sources
+	if len(sources) != 3 {
+		t.Fatalf("%d sources, want 3", len(sources))
+	}
+	for i, s := range sources {
+		if s.Index != i+2 || got[0][s.ChunkID] != s.Index {
+			t.Errorf("source %d = %+v", i, s)
+		}
+	}
+}
+
+// A matches prompt that ends with its list leaves nothing to put the note
+// after; it must not land at the start of the prompt.
+func TestMatchesNoteNeedsRequirements(t *testing.T) {
+	note := prompts.TopicAgentMatchesNote("de")
+	if got := addMatchesNote("Regeln. Liste.", "", "de"); got != "Regeln. Liste." {
+		t.Errorf("without requirements: %q", got)
+	}
+	if got := addMatchesNote("Regeln. Liste. Alle nennen. Ende", " Alle nennen.", "de"); got != "Regeln. Liste. Alle nennen."+note+" Ende" {
+		t.Errorf("with requirements: %q", got)
 	}
 }
 

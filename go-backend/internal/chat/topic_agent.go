@@ -436,7 +436,7 @@ type topicAgentRun struct {
 	codeRuns    int  // code_exec runs that ended without an error
 	refused     bool // see firstCallRefused
 	sources     []ChatSource
-	sourceNum   map[string]int             // chunkKey → source number, with a document
+	sourceNum   map[string]int             // chunkKey → source number; only with a document
 	stdout      map[string][]codeRunOutput // function call id → see keepStdout
 }
 
@@ -469,8 +469,8 @@ func (r *topicAgentRun) result() topicAgentResult {
 }
 
 // numberChunks gives every chunk a source number (a chunk seen before keeps
-// its number, see knownSource) and returns the chunks as the model sees them, with
-// that number. When the call added a source, onSources gets all of them;
+// its number, see knownSource) and returns the chunks as the model sees them,
+// with that number. When the call added a source, onSources gets all of them;
 // emitMu spans both steps, so a shorter list never follows a longer one.
 func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any {
 	r.emitMu.Lock()
@@ -487,13 +487,18 @@ func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any 
 func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string]any, all []ChatSource) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sourceNum == nil && !r.questions {
+		r.sourceNum = map[string]int{}
+	}
 	before := len(r.sources)
 	out := make([]map[string]any, 0, len(chunks))
 	for _, c := range chunks {
 		n, ok := r.knownSource(c)
 		if !ok {
 			n = r.sourceBase + len(r.sources) + 1
-			r.sourceNum[chunkKey(c)] = n
+			if !r.questions {
+				r.sourceNum[chunkKey(c)] = n
+			}
 			r.sources = append(r.sources, ChatSource{
 				Index: n, FileName: c.FileName, FileID: c.FileID, Content: c.Content, Score: c.Score, ChunkID: c.ID,
 			})
@@ -523,9 +528,6 @@ func chunkKey(c mcp.ResultChunk) string {
 // it: the first search may have shortened a chunk), and the first search's
 // sources count, too. r.mu is held.
 func (r *topicAgentRun) knownSource(c mcp.ResultChunk) (int, bool) {
-	if r.sourceNum == nil {
-		r.sourceNum = map[string]int{}
-	}
 	if !r.questions {
 		n, ok := r.sourceNum[chunkKey(c)]
 		return n, ok
@@ -576,8 +578,8 @@ func (r *topicAgentRun) finalBlock() string {
 }
 
 // withoutTools is cfg for a call that has to answer: no tools, and the system
-// instruction says so with finalBlock. cfg itself is not changed. The instruction exists in
-// this request only, never in the conversation.
+// instruction says so with finalBlock. cfg itself is not changed. The
+// instruction exists in this request only, never in the conversation.
 func withoutTools(cfg *genai.GenerateContentConfig, finalBlock string) *genai.GenerateContentConfig {
 	var out genai.GenerateContentConfig
 	if cfg != nil {
