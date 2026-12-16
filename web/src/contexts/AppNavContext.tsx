@@ -83,8 +83,13 @@ export interface AppNavContextValue {
   onViewNotifications?: () => void;
   /** „Transkription" — audio files to text; the entry shows only while the extension is switched on. */
   onViewTranscription?: () => void;
-  /** One completed transcription, in one of its views (the preview when left out). */
-  onOpenTranscriptionResult?: (transcriptId: string, tab?: TranscriptionTab) => void;
+  /**
+   * One completed transcription, in one of its views (the preview when left out). `replace` swaps the
+   * history entry (a page that stands in for another, so „back" does not lead into it again).
+   */
+  onOpenTranscriptionResult?: (transcriptId: string, tab?: TranscriptionTab, opts?: { replace?: boolean }) => void;
+  /** „Export" before there is a transcript: the export on an example (`/transcription/export`). */
+  onViewTranscriptionExport?: () => void;
   /** Open a chat by its id alone (a notification's „Chat öffnen"); the chat knows its topic. */
   onOpenChatById?: (chatId: string) => void;
 }

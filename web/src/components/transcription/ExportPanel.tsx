@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { Braces, Captions, ChevronDown, Copy, Download, MessageSquareText, Sparkles } from 'lucide-react';
 import {
+  Alert,
+  AlertAction,
+  AlertDescription,
   Button,
   ButtonGroup,
   Card,
@@ -85,7 +88,23 @@ export interface ExportPanelProps {
   speakerName: (block: SpeakerBlock) => string;
   /** The summary of this result: its templates and what the model wrote. */
   summary: SummaryController;
+  /**
+   * The example before the user has a transcript (`/transcription/export`, the Atlas proposal): a notice
+   * over the preview, „(Beispiel)" in its title, the summary offered but not written, and no download
+   * or copy — the example is never handed out as a file.
+   */
+  sample?: boolean;
+  /** „Audio hinzufügen" in the example's notice: back to the recording page. */
+  onAddAudio?: () => void;
 }
+
+/** A document's name in the list and in the example's preview title. */
+const DOCUMENT_KEYS: Record<DocumentId, string> = {
+  summary: 'transcriptionExportSummary',
+  full: 'transcriptionExportFull',
+  subtitles: 'transcriptionExportSubtitles',
+  raw: 'transcriptionExportRaw',
+};
 
 /**
  * The Export tab: what to export on the left, its preview and the download on the right. The
@@ -94,7 +113,7 @@ export interface ExportPanelProps {
  * summary, which starts the tab, is written by a model from a template (`SummaryPane`) and saved
  * like the full text.
  */
-export function ExportPanel({ filename, language, duration, segments, blocks, speakerName, summary }: ExportPanelProps) {
+export function ExportPanel({ filename, language, duration, segments, blocks, speakerName, summary, sample = false, onAddAudio }: ExportPanelProps) {
   const { t, language: uiLanguage } = useTheme();
   const toast = useToast();
   const [document, setDocument] = useState<DocumentId>('summary');
@@ -148,7 +167,8 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
   };
 
   const choice = (id: DocumentId, icon: React.ReactNode, name: string, description: string) => (
-    <Item asChild variant={document === id ? 'selected' : 'outline'}>
+    // DS `compact`: a 14px title and a 12px description in the 300px column.
+    <Item asChild size="compact" variant={document === id ? 'selected' : 'outline'}>
       {/* eslint-disable-next-line design-system/no-raw-ui-elements -- the DS Item as a button (its `asChild`) */}
       <button
         type="button"
@@ -205,21 +225,22 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
   }
 
   return (
-    // The list of what to export is the fixed column, the preview takes the rest.
-    <Grid cols="aside-start" gap="lg">
+    // The list of what to export is the fixed column (300px, DS `--grid-aside-width`; 18rem by
+    // default), the preview takes the rest.
+    <Grid cols="aside-start" gap="lg" style={{ '--grid-aside-width': '300px' } as React.CSSProperties}>
       <Card>
         {/* What to export, in titled groups (the DS section), not hand-made small labels. */}
         <div className="flex flex-col gap-stack-md p-4">
           <h2 className="sr-only">{t('transcriptionExportChoose')}</h2>
           <PanelSection title={t('transcriptionExportDocuments')}>
-            {choice('summary', <Sparkles aria-hidden="true" />, t('transcriptionExportSummary'), t('transcriptionExportSummaryHint'))}
-            {choice('full', <MessageSquareText aria-hidden="true" />, t('transcriptionExportFull'), t('transcriptionExportFullHint'))}
+            {choice('summary', <Sparkles aria-hidden="true" />, t(DOCUMENT_KEYS.summary), t('transcriptionExportSummaryHint'))}
+            {choice('full', <MessageSquareText aria-hidden="true" />, t(DOCUMENT_KEYS.full), t('transcriptionExportFullHint'))}
           </PanelSection>
           <PanelSection title={t('transcriptionExportVideo')}>
-            {choice('subtitles', <Captions aria-hidden="true" />, t('transcriptionExportSubtitles'), t('transcriptionExportSubtitlesHint'))}
+            {choice('subtitles', <Captions aria-hidden="true" />, t(DOCUMENT_KEYS.subtitles), t('transcriptionExportSubtitlesHint'))}
           </PanelSection>
           <PanelSection title={t('transcriptionExportData')}>
-            {choice('raw', <Braces aria-hidden="true" />, t('transcriptionExportRaw'), t('transcriptionExportRawHint'))}
+            {choice('raw', <Braces aria-hidden="true" />, t(DOCUMENT_KEYS.raw), t('transcriptionExportRawHint'))}
           </PanelSection>
         </div>
       </Card>
@@ -248,11 +269,29 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
           />
         ) : (
           <>
+        {sample && (
+          // What the user looks at is an example: said first, as a band across the card's top (DS Alert
+          // `strip`, the Atlas proposal), with the way to their own audio at its end.
+          <Alert tone="info" layout="strip">
+            <AlertDescription>
+              <strong>{t('transcriptionSampleTitle')}</strong> {t('transcriptionSampleNotice')}
+            </AlertDescription>
+            {onAddAudio && (
+              <AlertAction>
+                <Button type="button" variant="link" onClick={onAddAudio}>
+                  {t('transcriptionSampleAddAudio')}
+                </Button>
+              </AlertAction>
+            )}
+          </Alert>
+        )}
         <CardStrip>
-          <Eyebrow>{t('transcriptionExportPreview')}</Eyebrow>
+          <Eyebrow>
+            {sample ? t('transcriptionSamplePreview').replace('{document}', t(DOCUMENT_KEYS[document])) : t('transcriptionExportPreview')}
+          </Eyebrow>
         </CardStrip>
         {document === 'summary' ? (
-          <SummaryPane controller={summary} onChangeTemplate={() => setChoosingTemplate(true)} />
+          <SummaryPane controller={summary} onChangeTemplate={() => setChoosingTemplate(true)} sample={sample} />
         ) : (
           <pre
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region must take the keyboard focus to be scrolled by it
@@ -266,19 +305,23 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
         <CardStrip divider="top" tone="muted" className="mt-auto flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Eyebrow tone="muted">{t('transcriptionExportDownloadAs')}</Eyebrow>
-            {document === 'summary' && summary.summary === null && (
-              <span className="text-sm text-on-surface-variant">{t('transcriptionSummaryNotCreated')}</span>
+            {sample ? (
+              <span className="text-sm text-on-surface-variant">{t('transcriptionSampleDownloadLater')}</span>
+            ) : (
+              document === 'summary' &&
+              summary.summary === null && <span className="text-sm text-on-surface-variant">{t('transcriptionSummaryNotCreated')}</span>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <ButtonGroup className="min-w-0 flex-1">
-              <Button type="button" className="flex-1" disabled={preview === '' || busy} onClick={() => void download()}>
+              <Button type="button" className="flex-1" disabled={sample || preview === '' || busy} onClick={() => void download()}>
                 <Download aria-hidden="true" className="size-4" />
                 {t('transcriptionExportDownload').replace('{format}', FORMAT_LABELS[format])}
               </Button>
               {options.length > 1 && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
+                    {/* The format can be chosen on the example too: its preview follows it. */}
                     <Button type="button" size="icon" aria-label={t('transcriptionExportChooseFormat')}>
                       <ChevronDown aria-hidden="true" className="size-4" />
                     </Button>
@@ -298,7 +341,7 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
                 </DropdownMenu>
               )}
             </ButtonGroup>
-            <Button type="button" variant="outline" disabled={preview === ''} onClick={() => void copy()}>
+            <Button type="button" variant="outline" disabled={sample || preview === ''} onClick={() => void copy()}>
               <Copy aria-hidden="true" className="size-4" />
               {t('transcriptionExportCopy')}
             </Button>

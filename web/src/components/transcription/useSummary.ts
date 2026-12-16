@@ -44,10 +44,11 @@ export interface SummaryController {
 
 /**
  * The summary of one finished transcript (all its files): the templates to choose from, the chosen one (remembered in the
- * browser) and the summaries written so far, one per template. It lives in the result view, so it
+ * browser) and the summaries written so far, one per template. Without a transcript (`null`, the Export tab's
+ * example) the templates work as ever and nothing is written. It lives in the result view, so it
  * stays when the tab changes.
  */
-export function useSummary(api: TranscriptionApi, transcriptId: string): SummaryController {
+export function useSummary(api: TranscriptionApi, transcriptId: string | null): SummaryController {
   const [templates, setTemplates] = useState<SummaryController['templates']>({ status: 'loading', list: [] });
   const [chosen, setChosen] = useState<string | null>(readStoredTemplate);
   const [summaries, setSummaries] = useState<Record<string, Summary>>({});
@@ -125,7 +126,8 @@ export function useSummary(api: TranscriptionApi, transcriptId: string): Summary
   );
 
   const generate = useCallback(() => {
-    if (!template) return;
+    // No transcript of the user's (the Export tab's example): the server has nothing to summarise.
+    if (!template || transcriptId === null) return;
     const templateId = template.id;
     setWorking({ templateId, failed: false });
     api

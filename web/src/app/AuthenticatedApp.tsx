@@ -51,6 +51,7 @@ import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
 import { TranscriptionView } from '../pages/TranscriptionView';
 import { TranscriptionResultView } from '../pages/TranscriptionResultView';
+import { TranscriptionSampleExportView } from '../pages/TranscriptionSampleExportView';
 import { ChatCopyRoute } from '../components/publication/ChatCopyRoute';
 import { ChatTurnSession } from '../chatTurns/ChatTurnSession';
 import { useChatTurns } from '../chatTurns/context';
@@ -467,7 +468,8 @@ function AuthenticatedAppInner() {
     onViewTranslator: () => navigateTo({ view: 'translator' }),
     onViewNotifications: () => navigateTo({ view: 'notifications' }),
     onViewTranscription: () => navigateTo({ view: 'transcription' }),
-    onOpenTranscriptionResult: (transcriptId, tab) => navigateTo({ view: 'transcription-result', transcriptId, tab }),
+    onOpenTranscriptionResult: (transcriptId, tab, opts) => navigateTo({ view: 'transcription-result', transcriptId, tab }, opts),
+    onViewTranscriptionExport: () => navigateTo({ view: 'transcription-export' }),
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
@@ -664,6 +666,9 @@ function AuthenticatedAppInner() {
   } else if (view === 'transcription') {
     active = 'transcription';
     main = <TranscriptionView />;
+  } else if (view === 'transcription-export') {
+    active = 'transcription';
+    main = <TranscriptionSampleExportView />;
   } else if (route.view === 'transcription-result') {
     active = 'transcription';
     // `/edit` has no editor yet: it shows the preview (its URL is replaced below).

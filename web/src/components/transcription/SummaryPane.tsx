@@ -46,7 +46,19 @@ function WillContain({ headings }: { headings: readonly string[] }) {
  * place of the preview, see `ExportPanel`), then what stands there: nothing yet
  * with what will be written, the wait, the failure, or the finished summary formatted as Markdown.
  */
-export function SummaryPane({ controller, onChangeTemplate }: { controller: SummaryController; onChangeTemplate: () => void }) {
+export function SummaryPane({
+  controller,
+  onChangeTemplate,
+  sample = false,
+}: {
+  controller: SummaryController;
+  onChangeTemplate: () => void;
+  /**
+   * The Export tab's example (no transcript of the user's): the template can be chosen and edited, the
+   * example summary is offered but not yet written (it needs the server), and says so.
+   */
+  sample?: boolean;
+}) {
   const { t } = useTheme();
   const { templates, template, summary, status } = controller;
 
@@ -100,11 +112,24 @@ export function SummaryPane({ controller, onChangeTemplate }: { controller: Summ
                   </EmptyMedia>
                   <EmptyTitle>{t('transcriptionSummaryEmptyTitle')}</EmptyTitle>
                   <EmptyDescription>
-                    {template ? t('transcriptionSummaryEmptyHint').replace('{name}', template.name) : t('transcriptionTemplateNone')}
+                    {template
+                      ? t(sample ? 'transcriptionSampleSummaryHint' : 'transcriptionSummaryEmptyHint').replace('{name}', template.name)
+                      : t('transcriptionTemplateNone')}
                   </EmptyDescription>
                 </EmptyHeader>
                 <EmptyContent>
-                  {status === 'generating' ? (
+                  {sample ? (
+                    // Offered as in the Atlas proposal, but off until the server can summarise the example.
+                    <>
+                      <Button type="button" disabled aria-describedby="transcription-sample-summary-soon">
+                        <Sparkles aria-hidden="true" className="size-4" />
+                        {t('transcriptionSampleSummaryCreate')}
+                      </Button>
+                      <p id="transcription-sample-summary-soon" className="m-0 text-sm text-on-surface-variant">
+                        {t('transcriptionSampleSummarySoon')}
+                      </p>
+                    </>
+                  ) : status === 'generating' ? (
                     <Spinner label={t('transcriptionSummaryWorking')} />
                   ) : (
                     <Button type="button" disabled={!template} onClick={controller.generate}>

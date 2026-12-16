@@ -40,6 +40,8 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const notifications = createRoute({ getParentRoute: () => rootRoute, path: '/notifications' });
   // „Transkription": audio files to text (only while the extension is switched on).
   const transcription = createRoute({ getParentRoute: () => rootRoute, path: '/transcription' });
+  // „Export" before there is a transcript: the export on an example. A fixed segment, so it is matched before a transcript's id.
+  const transcriptionSampleExport = createRoute({ getParentRoute: () => rootRoute, path: '/transcription/export' });
   // One finished transcript (a group of files): its joined text and audio.
   const transcriptionResult = createRoute({ getParentRoute: () => rootRoute, path: '/transcription/$transcriptId' });
   // Its other views (Atlas proposal): the editor, and the export with the summary. The plain path is the preview.
@@ -61,7 +63,7 @@ function buildRouteTree(rootComponent: RouteComponent) {
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
-    changelog, kb, chat, notifications, transcription, transcriptionResult, transcriptionEdit, transcriptionExport,
+    changelog, kb, chat, notifications, transcription, transcriptionSampleExport, transcriptionResult, transcriptionEdit, transcriptionExport,
     feedbackCopy, techReportCopy,
   ]);
 }

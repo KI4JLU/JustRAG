@@ -31,7 +31,8 @@ vi.mock('../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 const toastMock = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
 vi.mock('../contexts/ToastContext', () => ({ useToast: () => toastMock }));
 const onOpenTranscriptionResult = vi.fn();
-vi.mock('../contexts/AppNavContext', () => ({ useAppNav: () => ({ onOpenTranscriptionResult }) }));
+const onViewTranscriptionExport = vi.fn();
+vi.mock('../contexts/AppNavContext', () => ({ useAppNav: () => ({ onOpenTranscriptionResult, onViewTranscriptionExport }) }));
 const showConfirm = vi.fn(async () => true);
 vi.mock('../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm }) }));
 
@@ -131,8 +132,9 @@ describe('TranscriptionView: the views', () => {
     history.transcripts = [];
   });
 
-  // ORACLE: the Atlas proposal's four views; without any transcript only „Aufnahme" can be chosen.
-  it('shows the four views as tabs, „Aufnahme" chosen and the others disabled while „Verlauf" is empty', async () => {
+  // ORACLE: the Atlas proposal's four views; without any transcript „Bearbeiten" and „Vorschau" are off,
+  // and „Export" shows the export on an example (the proposal's „Beispielinhalt").
+  it('shows the four views as tabs, „Aufnahme" chosen, „Export" on the example while „Verlauf" is empty', async () => {
     renderView();
     const list = await screen.findByRole('tablist', { name: 'transcriptionViews' });
     const tabs = within(list).getAllByRole('tab');
@@ -143,9 +145,16 @@ describe('TranscriptionView: the views', () => {
       'transcriptionViewExport',
     ]);
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
-    for (const tab of tabs.slice(1)) expect(tab).toBeDisabled();
+    expect(tabs[1]).toBeDisabled();
+    expect(tabs[2]).toBeDisabled();
+    expect(tabs[3]).toBeEnabled();
     // The recording and the files are the chosen tab's panel.
     expect(screen.getByRole('tabpanel', { name: 'transcriptionViewRecord' })).toHaveTextContent('transcriptionFilesTitle');
+    // Manual activation: the focus moves with the arrows, Enter opens the view.
+    tabs[0]!.focus();
+    await user().keyboard('{End}{Enter}');
+    expect(onViewTranscriptionExport).toHaveBeenCalledTimes(1);
+    expect(onOpenTranscriptionResult).not.toHaveBeenCalled();
   });
 
   // ORACLE: the Atlas proposal: „Vorschau" without an open file opens the newest transcript of „Verlauf"

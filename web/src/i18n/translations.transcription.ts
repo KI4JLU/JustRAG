@@ -364,6 +364,31 @@ export const transcriptionTranslations = {
         en: 'The summary could not be made. Please try again.',
     },
     transcriptionSummaryNotCreated: { de: 'Zusammenfassung noch nicht erstellt', en: 'Summary not created yet' },
+    // The Export tab before the user has a transcript (`/transcription/export`): an example, as in the Atlas proposal.
+    transcriptionExportDescription: {
+        de: 'Exportiere das Transkript als Zusammenfassung, Volltext, Untertitel oder Rohdaten.',
+        en: 'Export the transcript as a summary, full text, subtitles or raw data.',
+    },
+    transcriptionSampleTitle: { de: 'Beispielinhalt.', en: 'Example content.' },
+    transcriptionSampleNotice: {
+        de: 'Du hast noch keine Audiodatei, darum zeigt die Vorschau ein Beispieltranskript. Vorlagen und Formatierungen, die du jetzt anlegst, gelten für alle künftigen Transkripte.',
+        en: 'You have no audio file yet, so the preview shows an example transcript. Templates and formatting you set up now apply to all future transcripts.',
+    },
+    transcriptionSampleAddAudio: { de: 'Audio hinzufügen', en: 'Add audio' },
+    transcriptionSamplePreview: { de: 'Vorschau · {document} (Beispiel)', en: 'Preview · {document} (example)' },
+    transcriptionSampleDownloadLater: {
+        de: 'Herunterladen ist möglich, sobald ein Transkript existiert',
+        en: 'You can download once a transcript exists',
+    },
+    transcriptionSampleSummaryHint: {
+        de: 'Mit dem Beispieltranskript nach deiner Vorlage „{name}“ – so siehst du, was die Vorlage erzeugt.',
+        en: 'From the example transcript with your template “{name}” – so you see what the template makes.',
+    },
+    transcriptionSampleSummaryCreate: { de: 'Beispiel-Zusammenfassung erstellen', en: 'Create example summary' },
+    transcriptionSampleSummarySoon: {
+        de: 'Die Beispiel-Zusammenfassung ist bald verfügbar.',
+        en: 'The example summary will be available soon.',
+    },
     transcriptionExportFull: { de: 'Volltext-Transkript', en: 'Full transcript' },
     transcriptionExportFullHint: { de: 'Wort für Wort, mit Sprechern', en: 'Word for word, with speakers' },
     transcriptionExportSubtitles: { de: 'Untertitel', en: 'Subtitles' },

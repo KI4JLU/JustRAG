@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { TranscriptionSampleExportView } from './TranscriptionSampleExportView';
+import { resetTranscriptionConfig } from '../components/transcription/transcriptionConfig';
+import { createFakeApi } from '../components/transcription/fakeApi';
+import { translations } from '../i18n/translations';
+
+vi.mock('../api', () => ({ API_BASE_URL: '' }));
+// What „Verlauf" holds decides whether the example shows at all: a test sets it.
+const history: { transcripts: { id: string; name: string; updatedAt: string; pinned: boolean; unread: boolean }[] } = { transcripts: [] };
+vi.mock('../components/transcription/transcriptionHistory', () => ({
+  useTranscriptionHistorySource: vi.fn(),
+  useTranscriptionHistory: () => ({ state: { status: 'ready', transcripts: history.transcripts }, retry: () => {} }),
+  markTranscriptRead: vi.fn(),
+}));
+// The shell is the subject of its own tests; here the page is.
+vi.mock('../components/shell/AppChrome', () => ({
+  AppChrome: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+const german = (key: string): string => (translations as Record<string, { de: string }>)[key]?.de ?? key;
+vi.mock('../contexts/ThemeContext', () => ({ useTheme: () => ({ t: german, language: 'de' }) }));
+vi.mock('../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }) }));
+vi.mock('../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm: vi.fn(async () => true) }) }));
+const onViewTranscription = vi.fn();
+const onOpenTranscriptionResult = vi.fn();
+vi.mock('../contexts/AppNavContext', () => ({ useAppNav: () => ({ onViewTranscription, onOpenTranscriptionResult }) }));
+
+/*
+ * „Export" before the user has a transcript. ORACLE: the Atlas proposal's export with „Beispielinhalt"
+ * (screenshot of 16.12.2026): the page's description, the notice with „Audio hinzufügen", „Vorschau ·
+ * Zusammenfassung (Beispiel)", the template, „Noch keine Zusammenfassung" with „Beispiel-Zusammenfassung
+ * erstellen", and „Herunterladen ist möglich, sobald ein Transkript existiert" beside a download that is off.
+ */
+
+function renderView() {
+  return render(<TranscriptionSampleExportView api={createFakeApi({ stepMs: 10 })} />);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  resetTranscriptionConfig();
+  history.transcripts = [];
+});
+
+describe('TranscriptionSampleExportView', () => {
+  it('shows the export on the example, said as such, with the way to the own audio', async () => {
+    renderView();
+    expect(await screen.findByText('Exportiere das Transkript als Zusammenfassung, Volltext, Untertitel oder Rohdaten.')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Export' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Vorschau' })).toBeDisabled();
+    expect(screen.getByText('Beispielinhalt.')).toBeInTheDocument();
+    expect(screen.getByText(/Du hast noch keine Audiodatei, darum zeigt die Vorschau ein Beispieltranskript\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Audio hinzufügen' }));
+    expect(onViewTranscription).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts with the summary: the template, the example summary offered but not yet made, and no download', async () => {
+    renderView();
+    expect(await screen.findByText('Vorschau · Zusammenfassung (Beispiel)')).toBeInTheDocument();
+    expect(await screen.findByText('Noch keine Zusammenfassung')).toBeInTheDocument();
+    expect(screen.getByText(/^Mit dem Beispieltranskript nach deiner Vorlage „/)).toBeInTheDocument();
+    const create = screen.getByRole('button', { name: 'Beispiel-Zusammenfassung erstellen' });
+    expect(create).toBeDisabled();
+    expect(create).toHaveAccessibleDescription('Die Beispiel-Zusammenfassung ist bald verfügbar.');
+    expect(screen.getByText('Herunterladen ist möglich, sobald ein Transkript existiert')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Kopieren' })).toBeDisabled();
+  });
+
+  it('previews the other documents on the example transcript, still without a download', async () => {
+    renderView();
+    await userEvent.click(await screen.findByRole('button', { name: /Untertitel/ }));
+    expect(screen.getByText('Vorschau · Untertitel (Beispiel)')).toBeInTheDocument();
+    const preview = screen.getByLabelText('Vorschau', { selector: 'pre' });
+    expect(within(preview).getByText(/Guten Morgen und herzlich willkommen zur Sitzung des Studienausschusses\./)).toBeInTheDocument();
+    expect(preview).toHaveTextContent('00:00:00,000 --> 00:00:06,500');
+    expect(screen.getByRole('button', { name: 'Als SRT herunterladen' })).toBeDisabled();
+  });
+
+  it('opens the export of the newest transcript instead, in place of this URL, once „Verlauf" has one', async () => {
+    history.transcripts = [{ id: 'newest', name: 'Neu', updatedAt: '2026-12-14T10:00:00Z', pinned: false, unread: false }];
+    renderView();
+    expect(onOpenTranscriptionResult).toHaveBeenCalledWith('newest', 'export', { replace: true });
+    expect(screen.queryByText('Beispielinhalt.')).toBeNull();
+  });
+});
