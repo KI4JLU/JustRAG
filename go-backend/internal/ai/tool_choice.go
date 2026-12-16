@@ -9,6 +9,14 @@ import (
 // mustCallTool reports whether req makes the model call some tool.
 func mustCallTool(req ChatRequest) bool { return req.ToolChoice == "required" }
 
+type toolChoiceRejectedKey struct{}
+
+// WithToolChoiceRejected has fn called when the endpoint refuses a request of
+// ctx because it must call a tool, and is asked again without that demand.
+func WithToolChoiceRejected(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, toolChoiceRejectedKey{}, fn)
+}
+
 // openToolStream opens the stream of req. An endpoint that answers 400/422 to
 // a request that must call a tool is asked once more without tool_choice: the
 // answer may then lack the tool call, but there is one. It returns the request
@@ -26,6 +34,9 @@ func openToolStream(ctx context.Context, client *Client, req ChatRequest) (<-cha
 	}
 	_, status := FailureClass(err)
 	logctx.From(ctx).Info("ai.tool_choice_rejected_retrying_without", "model", req.Model, "upstream_status", status)
+	if fn, ok := ctx.Value(toolChoiceRejectedKey{}).(func()); ok {
+		fn()
+	}
 	req.ToolChoice = nil
 	ch, err = client.StreamChatCompletion(ctx, req)
 	return ch, req, err

@@ -539,7 +539,7 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.doStream(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("ai: do stream request: %w", err)
 	}

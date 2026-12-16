@@ -8,6 +8,7 @@ import (
 	"iter"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/adk/v2/model"
@@ -39,6 +40,8 @@ type Model struct {
 	// thinking is bounded by the answer thinking budget). Unary calls go
 	// through ai.CompleteAnswer (same retry, no budget).
 	answer *ai.ResolvedConfig
+	// idle bounds the silence of a stream (StreamIdleLimit); 0 = no limit.
+	idle time.Duration
 }
 
 // Option configures a Model.
@@ -51,6 +54,14 @@ func WithReasoning(effort string) Option { return func(m *Model) { m.reasoningEf
 // endpoint (see Model.answer). The streaming calls then go to cfg's endpoint
 // through ai.StreamAnswer instead of the model's client.
 func WithAnswerThinking(cfg *ai.ResolvedConfig) Option { return func(m *Model) { m.answer = cfg } }
+
+// StreamIdleLimit returns m with a limit on the silence of its streams: one in
+// which the provider sends nothing for d ends with an error.
+func (m *Model) StreamIdleLimit(d time.Duration) *Model {
+	out := *m
+	out.idle = d
+	return &out
+}
 
 // NewModel returns an ADK model backed by client, calling modelName.
 func NewModel(client ChatClient, modelName string, opts ...Option) *Model {
@@ -102,6 +113,9 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 	// Stopping early (yield false) must release the producer goroutine.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if m.idle > 0 {
+		ctx = ai.WithStreamIdleLimit(ctx, m.idle)
+	}
 	var ch <-chan ai.StreamChunk
 	var err error
 	if m.answer != nil {
