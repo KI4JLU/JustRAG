@@ -164,6 +164,11 @@ const (
 // for membership: the link still invites them, and redeeming it makes the
 // grant permanent. Whether the link changes nothing is judged on the
 // standing the caller keeps without it.
+//
+// Shared is not loaded, so a system admin's rung on a shared KB plays no
+// part (kbaccess.ReachableWithoutMembership): it makes them no participant,
+// so the link invites them like anyone else, and access leaves the rung out
+// too.
 func decide(t LinkTarget, sysRole string) (status, access string) {
 	kb := &kbaccess.KnowledgeBase{ID: t.KBID, IsGlobal: t.IsGlobal, IsPublished: t.IsPublished}
 	access = kbaccess.EffectiveRole(kb, sysRole, t.MemberRole)
@@ -234,6 +239,7 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 		res.IsFavorite = t.IsFavorite
 		res.InOverview = t.InOverview
 		// Whoever must join to use the topic may join it — system admins too.
+		// RequiresJoin reads IsGlobal and IsPublished only.
 		res.CanJoin = kbaccess.RequiresJoin(&kbaccess.KnowledgeBase{IsGlobal: t.IsGlobal, IsPublished: t.IsPublished}, t.MemberRole)
 		res.Description = t.Description
 		// Decoration for the dialog: without it the dialog still works, so a

@@ -2,8 +2,7 @@ import { useId } from 'react';
 import { Save } from 'lucide-react';
 import { Button, PanelSection, SettingsRow } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
-import { CheckboxFieldRow, SelectFieldRow } from '../form/SettingsFieldRow';
-import { defaultTarget, languageOptions } from '../translator/languages';
+import { CheckboxFieldRow } from '../form/SettingsFieldRow';
 import { useTranslatorConfig } from '../translator/translatorConfig';
 import { FooterActions } from './FooterActions';
 
@@ -21,8 +20,7 @@ interface AdminExtensionsTabProps {
  * path as the other site settings. A new extension adds its own section here (and its keys to
  * `ADMIN_SEARCH_KEYS.extensions`); there is nothing to register.
  *
- * Translation is the first one: on/off (`translator_enabled`), the target language users start
- * with (`translator_default_target_lang`) and, read-only, the model it runs on — the Fast Tier
+ * Translation is the first one: on/off (`translator_enabled`) and, read-only, the model it runs on — the Fast Tier
  * model, which is set under „KI-Modelle" where `model_tier_fast` is, not here.
  */
 export default function AdminExtensionsTab({ siteConfigs, setSiteConfigs, onSubmit, footerSlot }: AdminExtensionsTabProps) {
@@ -30,7 +28,6 @@ export default function AdminExtensionsTab({ siteConfigs, setSiteConfigs, onSubm
     const formId = useId();
     const { config } = useTranslatorConfig();
     const set = (key: string, value: string) => setSiteConfigs(prev => ({ ...prev, [key]: value }));
-    const languages = languageOptions(t, config?.languages);
 
     return (
         <form id={formId} onSubmit={onSubmit} className="flex flex-col gap-6">
@@ -44,13 +41,6 @@ export default function AdminExtensionsTab({ siteConfigs, setSiteConfigs, onSubm
                         help={t('translatorEnabledHelp')}
                         checked={siteConfigs.translator_enabled === 'true'}
                         onCheckedChange={checked => set('translator_enabled', checked ? 'true' : 'false')}
-                    />
-                    <SelectFieldRow
-                        label={t('translatorDefaultTargetLanguage')}
-                        help={t('translatorDefaultTargetLanguageHelp')}
-                        value={defaultTarget({ defaultTargetLanguage: siteConfigs.translator_default_target_lang })}
-                        onValueChange={value => set('translator_default_target_lang', value)}
-                        options={languages.map(language => ({ value: language.code, label: language.name }))}
                     />
                     <SettingsRow
                         label={t('translatorModel')}

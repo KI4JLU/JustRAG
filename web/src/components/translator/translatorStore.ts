@@ -1,4 +1,14 @@
-import { alternativeTarget, TEXT_ERROR_MS, TextLimitError, type SourceLanguage } from './languages';
+import {
+  alternativeTarget,
+  automaticTarget,
+  sameLanguage,
+  TEXT_ERROR_MS,
+  TextLimitError,
+  type SourceLanguage,
+  type UiLanguage,
+} from './languages';
+import { languageSample } from './languageSample';
+import { detectFormat, requestFormat, type TextFormat } from './textFormat';
 import {
   completeSentenceCount,
   sentenceMapping,
@@ -34,8 +44,11 @@ export type TranslatorMode = TextMode;
 
 /** How long typing has to pause before detection, or live editing, looks at the text. */
 export const TYPING_PAUSE_MS = 800;
-/** Characters detection samples while typing; the detection before a request takes more. */
-const DETECT_TYPING_SAMPLE = 50;
+/**
+ * Characters detection samples while typing (the detection before a request takes more): enough
+ * that a heading in another language at the start does not make up the sample.
+ */
+const DETECT_TYPING_SAMPLE = 200;
 /** Below this many characters a text is too short to tell its language. */
 const DETECT_MIN_LENGTH = 20;
 
@@ -91,7 +104,15 @@ export interface TranslatorSession {
   showChanges: boolean;
   /** The result is shown as formatted markdown, read-only, instead of the editable sentence board. */
   formatted: boolean;
+  /** Scrolling one side scrolls the other along. */
+  scrollLock: boolean;
   userSetSourceLang: boolean;
+  /**
+   * The user chose the target by hand: it stays while the source language changes, unless it
+   * becomes the source's own language. Otherwise the target follows the source
+   * (`automaticTarget`). A new text hands the target back to the automatic choice.
+   */
+  userSetTargetLang: boolean;
 }
 
 /** The stored session's format; older ones have no record of what was processed. */
@@ -163,7 +184,9 @@ export function parseSession(stored: string | null, defaultTarget: TranslatorLan
     live: true,
     showChanges: false,
     formatted: true,
+    scrollLock: false,
     userSetSourceLang: false,
+    userSetTargetLang: false,
   };
   if (!stored) return fresh;
   try {
@@ -184,7 +207,9 @@ export function parseSession(stored: string | null, defaultTarget: TranslatorLan
       live: raw.live !== false,
       showChanges: raw.showChanges === true,
       formatted: raw.formatted !== false,
+      scrollLock: raw.scrollLock === true,
       userSetSourceLang: raw.userSetSourceLang === true,
+      userSetTargetLang: raw.userSetTargetLang === true,
     };
     return session;
   } catch {
@@ -215,6 +240,12 @@ export interface TranslatorApi {
   rephrase: (request: RephraseRequest, signal?: AbortSignal) => Promise<RephraseResponse>;
   detect: (request: DetectRequest, signal?: AbortSignal) => Promise<TranslatorLanguage | null>;
   suggest: (request: SuggestRequest, signal?: AbortSignal) => Promise<string[]>;
+}
+
+/** The user's preferred target and the UI language, which the automatic target follows. */
+export interface TargetPreferences {
+  preferred: TranslatorLanguage;
+  ui: UiLanguage;
 }
 
 /** What the store needs from the page around it. */
@@ -260,6 +291,7 @@ export class TranslatorStore {
   private state: TranslatorState;
   private readonly listeners = new Set<Listener>();
   private context: TranslatorContext = { glossaryIds: null, limits: DEFAULT_LIMITS };
+  private preferences: TargetPreferences = { preferred: 'en-gb', ui: 'de' };
   private detectTimer: unknown = null;
   private liveTimer: unknown = null;
   private detectPending: { sample: string; answer: Promise<TranslatorLanguage | null> } | null = null;
@@ -331,6 +363,28 @@ export class TranslatorStore {
     }
   }
 
+  /**
+   * The preferred target and the UI language. A changed preference takes over the target unless
+   * the user chose one by hand for this text.
+   */
+  setPreferences(preferences: TargetPreferences): void {
+    const changed =
+      preferences.preferred !== this.preferences.preferred || preferences.ui !== this.preferences.ui;
+    this.preferences = preferences;
+    if (changed && !this.state.userSetTargetLang) this.retarget();
+  }
+
+  /**
+   * The preferred target chosen in the target menu: it becomes the target of the text at hand
+   * too, or its alternative when the text is in that language.
+   */
+  preferTarget(preferences: TargetPreferences): void {
+    this.preferences = preferences;
+    this.set({ userSetTargetLang: false });
+    this.retarget();
+    this.runLiveNow(true);
+  }
+
   /** Takes up the store again after `dispose` (React runs an effect's cleanup and setup twice in development). */
   activate(): void {
     this.disposed = false;
@@ -391,6 +445,19 @@ export class TranslatorStore {
     if (!processed) return true;
     const now = this.snapshot(text, buffer.sourceLang, this.currentTarget());
     return (Object.keys(now) as Array<keyof Processed>).some((key) => now[key] !== processed[key]);
+  }
+
+  /**
+   * Whether the boards show the text formatted: prose as markdown, markup (HTML, LaTeX) rendered,
+   * code coloured. Off, they show the raw text as it is.
+   */
+  get showsFormatted(): boolean {
+    return this.state.formatted;
+  }
+
+  /** What the source is written in: prose, markdown, HTML, LaTeX or code. */
+  get sourceFormat(): TextFormat {
+    return detectFormat(this.buffer.source);
   }
 
   get targetText(): string {
@@ -460,10 +527,12 @@ export class TranslatorStore {
   setSource(value: string, replacedAll = false): void {
     this.patchBuffer({ source: value });
     if (!value.trim() || replacedAll) {
-      // Starting over: the language is detected again, even after the user had chosen one.
-      this.set({ userSetSourceLang: false });
+      // Starting over: the languages are chosen again, even after the user had chosen them. The
+      // translation's target is its own: a rewrite starting over leaves it alone.
+      this.set(this.textMode === 'translate' ? { userSetSourceLang: false, userSetTargetLang: false } : { userSetSourceLang: false });
       if (this.buffer.sourceLang !== 'auto') this.setSourceLang('auto', true);
       this.clearResult();
+      if (this.textMode === 'translate') this.retarget();
       if (!value.trim()) return;
     }
     this.scheduleDetection();
@@ -473,9 +542,10 @@ export class TranslatorStore {
   /** The source cleared with its button: text, result and language start over. */
   clearSource(): void {
     this.patchBuffer({ source: '' });
-    this.set({ userSetSourceLang: false });
+    this.set(this.textMode === 'translate' ? { userSetSourceLang: false, userSetTargetLang: false } : { userSetSourceLang: false });
     if (this.buffer.sourceLang !== 'auto') this.setSourceLang('auto', true);
     this.clearResult();
+    if (this.textMode === 'translate') this.retarget();
   }
 
   /** The result as the user edited it. */
@@ -499,25 +569,57 @@ export class TranslatorStore {
     if (!programmatic) this.set({ userSetSourceLang: language !== 'auto' });
     this.patchBuffer({ sourceLang: language });
     this.preventSameLanguage('source');
-    if (!programmatic) this.runLiveNow();
+    if (!programmatic) this.runLiveNow(true);
   }
 
   setTargetLang(language: TranslatorLanguage): void {
-    this.patchBuffer({ targetLang: language });
+    this.set({ userSetTargetLang: true });
+    this.patchBuffer({ targetLang: language }, 'translate');
     this.preventSameLanguage('target');
-    this.runLiveNow();
+    this.runLiveNow(true);
   }
 
   /**
-   * Source and target never match while translating: a source like the target gets another
-   * target, a target like the source sets the source back to `auto`.
+   * The language the translation's source is in: the one chosen or detected, `null` while it is
+   * not known.
+   */
+  private knownSource(): TranslatorLanguage | null {
+    const { sourceLang, detectedSource } = this.state.translate;
+    return sourceLang === 'auto' ? detectedSource : sourceLang;
+  }
+
+  /**
+   * The target for a source in `source`: the automatic one (the preferred target, or its
+   * alternative for a text in that language), or the user's own unless it is the source's
+   * language. Source and target are never the same language.
+   */
+  private retarget(source: TranslatorLanguage | null = this.knownSource()): void {
+    const { preferred, ui } = this.preferences;
+    const current = this.state.translate.targetLang;
+    let target = current;
+    if (!this.state.userSetTargetLang) target = automaticTarget(source, preferred, ui);
+    else if (source && sameLanguage(source, current)) {
+      target = alternativeTarget(source, ui);
+      this.set({ userSetTargetLang: false });
+    }
+    if (target !== current) this.patchBuffer({ targetLang: target }, 'translate');
+  }
+
+  /**
+   * Source and target never match while translating: a source in the target's language moves
+   * the target (`retarget`), a target chosen in the source's language sets the source back to
+   * `auto`.
    */
   private preventSameLanguage(side: 'source' | 'target', mode: TextMode = this.textMode): void {
     if (mode === 'rephrase') return;
     const { sourceLang, targetLang } = this.state.translate;
-    if (sourceLang === 'auto' || sourceLang !== targetLang) return;
-    if (side === 'source') this.patchBuffer({ targetLang: alternativeTarget(sourceLang) }, 'translate');
-    else this.patchBuffer({ sourceLang: 'auto' }, 'translate');
+    if (side === 'source') {
+      this.retarget();
+      return;
+    }
+    if (sourceLang !== 'auto' && sameLanguage(sourceLang, targetLang)) {
+      this.patchBuffer({ sourceLang: 'auto', detectedSource: null }, 'translate');
+    }
   }
 
   /**
@@ -531,11 +633,14 @@ export class TranslatorStore {
     if (this.state.loading) return;
     const buffer = this.state.translate;
     const source = buffer.targetLang;
-    const target = buffer.sourceLang === 'auto' ? alternativeTarget(buffer.targetLang) : buffer.sourceLang;
+    const target =
+      buffer.sourceLang !== 'auto'
+        ? buffer.sourceLang
+        : (buffer.detectedSource ?? alternativeTarget(buffer.targetLang, this.preferences.ui));
     const newSource = this.outputText;
     const newTarget = buffer.source;
     const shown = this.state.processed.translate !== null && buffer.targetSentences.length > 0;
-    this.set({ userSetSourceLang: true });
+    this.set({ userSetSourceLang: true, userSetTargetLang: true });
     this.invalidate('translate');
     this.patchBuffer(
       {
@@ -560,27 +665,30 @@ export class TranslatorStore {
 
   /**
    * After a pause in typing, a longer text in `auto` shows the language it is in. The answer only
-   * counts while it is still about what is shown: the same mode, the same start of the text, the
-   * source not cleared or replaced since.
+   * counts while it is still about what is shown: the same mode, the sample it was asked for still
+   * in the text (typing on only adds to it), the source not cleared or replaced since.
    */
   private async detectWhileTyping(): Promise<void> {
     const mode = this.textMode;
     const epoch = this.epoch[mode];
-    const text = this.buffer.source.trim();
-    if (text.length <= DETECT_MIN_LENGTH || this.state.userSetSourceLang) return;
+    if (this.state.userSetSourceLang) return;
     if (this.buffer.sourceLang !== 'auto' && this.state.processed[mode]) return;
-    const sample = text.slice(0, DETECT_TYPING_SAMPLE);
+    // The prose of the text: code or markup with too little of it yet has nothing to tell its
+    // language by, however long the markup around it is.
+    const sample = languageSample(this.buffer.source, DETECT_TYPING_SAMPLE);
+    if ([...sample].length <= DETECT_MIN_LENGTH) return;
     const language = await this.detect(sample);
     if (!language || this.textMode !== mode || this.epoch[mode] !== epoch || this.state.userSetSourceLang) return;
     const buffer = this.state[mode];
-    if (buffer.source.trim().slice(0, DETECT_TYPING_SAMPLE) !== sample) return;
+    // Typing on only adds to what was looked at; an edit of it makes the answer stale.
+    if (!languageSample(buffer.source, DETECT_TYPING_SAMPLE).includes(sample)) return;
     if (buffer.sourceLang !== language) this.applyDetectedLanguage(mode, language);
   }
 
   /** A detected language as the source language of `mode`, as if the text had come with it. */
   private applyDetectedLanguage(mode: TextMode, language: TranslatorLanguage): void {
     this.patchBuffer({ sourceLang: language }, mode);
-    this.preventSameLanguage('source', mode);
+    if (mode === 'translate') this.retarget(language);
   }
 
   /** The language of a sample, asked once per sample. */
@@ -625,6 +733,11 @@ export class TranslatorStore {
     if (sentences.length > limits.segmentsMax) return this.showError(new TextLimitError('sentences'));
     const processed = this.state.processed[mode];
     const settings = this.settings();
+    const format = requestFormat(detectFormat(fullText));
+    const sameFormat = (other: string): boolean => {
+      const before = requestFormat(detectFormat(other));
+      return before.format === format.format && before.codeLanguage === format.codeLanguage;
+    };
     const settingsChanged =
       !processed ||
       processed.style !== settings.style ||
@@ -632,7 +745,8 @@ export class TranslatorStore {
       processed.formality !== settings.formality ||
       processed.targetLang !== this.currentTarget() ||
       processed.sourceLang !== buffer.sourceLang ||
-      processed.glossaries !== settings.glossaries;
+      processed.glossaries !== settings.glossaries ||
+      !sameFormat(processed.text);
 
     let changed: number[] | null = null;
     if (!settingsChanged && buffer.sourceSentences.length > 0) {
@@ -659,7 +773,7 @@ export class TranslatorStore {
     }
     // The indexes of the sentences to send: the changed ones, and any the result has no sentence for.
     const changedSet = changed === null ? null : new Set(changed);
-    const toSend =
+    let toSend =
       changedSet === null
         ? null
         : sentences
@@ -676,12 +790,13 @@ export class TranslatorStore {
       let sourceLang = buffer.sourceLang;
       let targetLang = buffer.targetLang;
       let detectedSource = buffer.detectedSource;
-      const sample = fullText.slice(0, limits.detectSampleMax);
+      const sample = languageSample(fullText, limits.detectSampleMax);
       // The source still starts as it did when the language was asked for.
       const sameStart = (): boolean =>
-        this.epoch[mode] === epoch && this.state[mode].source.trim().slice(0, limits.detectSampleMax) === sample;
+        this.epoch[mode] === epoch && languageSample(this.state[mode].source, limits.detectSampleMax).includes(sample);
       if (sourceLang === 'auto') {
-        const detected = await this.detect(sample);
+        // Code or markup without prose: the model is told nothing and judges by the prose itself.
+        const detected = sample ? await this.detect(sample) : null;
         if (controller.signal.aborted) return;
         const chosen = this.state[mode].sourceLang;
         if (chosen !== 'auto') {
@@ -702,12 +817,18 @@ export class TranslatorStore {
           if (detected && !detected.startsWith('en-')) {
             sourceLang = detected;
             if (sameStart()) this.applyDetectedLanguage(mode, detected);
-            targetLang = this.state.translate.targetLang;
+          } else if (detected && sameStart()) {
+            // English stays "Automatisch", but the target follows it all the same.
+            this.patchBuffer({ detectedSource: detected }, 'translate');
+            this.retarget(detected);
           }
+          targetLang = this.state.translate.targetLang;
         }
       }
-      if (mode === 'translate' && sourceLang !== 'auto' && sourceLang === targetLang) {
-        targetLang = alternativeTarget(sourceLang);
+      // Never into the source's own language, whatever the menus say.
+      const known = sourceLang !== 'auto' ? sourceLang : mode === 'translate' ? detectedSource : null;
+      if (mode === 'translate' && known && sameLanguage(known, targetLang)) {
+        targetLang = alternativeTarget(known, this.preferences.ui);
         this.patchBuffer({ targetLang }, 'translate');
       }
 
@@ -718,6 +839,11 @@ export class TranslatorStore {
         mode === 'rephrase' ? (sourceLang === 'auto' ? null : sourceLang) : targetLang,
         settings,
       );
+      // Detection moved the source or the target: the sentences kept would be in another language.
+      if (toSend !== null && (made.targetLang !== processed?.targetLang || made.sourceLang !== processed?.sourceLang)) {
+        toSend = null;
+        this.set({ pendingSentences: null });
+      }
       const redone = toSend ?? sentences.map((_, index) => index);
       const common = {
         text: redone.map((index) => sentences[index]!),
@@ -725,6 +851,8 @@ export class TranslatorStore {
         style: settings.style,
         tone: settings.tone,
         glossaryIds: settings.glossaryIds,
+        // The whole text's format, also when only some of its sentences are sent again.
+        ...format,
       };
       let results: string[] = [];
       if (common.text.length > 0) {
@@ -793,8 +921,9 @@ export class TranslatorStore {
         this.requestMode = null;
         this.set({ loading: false, pendingSentences: null });
         if (this.liveRerun) {
+          // The change that asked for it already passed the gate of runLiveNow.
           this.liveRerun = false;
-          this.runLiveNow();
+          if (this.buffer.source.trim()) void this.run();
         }
       }
     }
@@ -823,9 +952,15 @@ export class TranslatorStore {
     }, TYPING_PAUSE_MS);
   }
 
-  /** A changed setting redoes the shown text at once while live editing is on. */
-  private runLiveNow(): void {
-    if (!this.liveActive || !this.buffer.source.trim()) return;
+  /**
+   * A changed setting redoes the shown text at once while live editing is on. A language the user
+   * chose (`languageChanged`) redoes a shown result without live editing too: the result on screen
+   * would otherwise be in, or from, a language no menu shows any more.
+   */
+  private runLiveNow(languageChanged = false): void {
+    if (!this.buffer.source.trim()) return;
+    const shown = this.state.processed[this.textMode] !== null;
+    if (!this.liveActive && !(languageChanged && shown)) return;
     // A request on its way was made with the old settings: redo once it is back.
     if (this.state.loading) this.liveRerun = true;
     else void this.run();
@@ -857,7 +992,10 @@ export class TranslatorStore {
   setLive(live: boolean): void {
     this.set({ live });
     // A sentence queued for the pause does not go out after live editing was switched off.
-    if (!live) this.clock.clearTimeout(this.liveTimer);
+    if (!live) {
+      this.clock.clearTimeout(this.liveTimer);
+      this.liveRerun = false;
+    }
     this.runLiveNow();
   }
 
@@ -867,6 +1005,10 @@ export class TranslatorStore {
 
   setFormatted(formatted: boolean): void {
     this.set({ formatted });
+  }
+
+  setScrollLock(scrollLock: boolean): void {
+    this.set({ scrollLock });
   }
 
   setGlossaries(glossaryIds: string[]): void {
@@ -1114,6 +1256,8 @@ export class TranslatorStore {
     const punctuated = (text: string): string =>
       (/[.!?]+$/.test(text.trim()) ? text.trim() : `${text.trim()}.`) + trailing;
     const insertAt = after === -1 ? 0 : after + 1;
+    // The document's format as it is before the sentence goes in (which may leave it unreadable, as JSON).
+    const format = requestFormat(detectFormat(buffer.source));
     const sources = splitIntoSentences(buffer.source);
     const leading = insertAt > 0 && sources[insertAt - 1] && !/[\s\n\r]$/.test(sources[insertAt - 1]!) ? ' ' : '';
     const insert = (text: string): string[] => {
@@ -1157,8 +1301,8 @@ export class TranslatorStore {
       const known = sourceLang !== 'auto' ? sourceLang : detectedSource;
       const response =
         known && known !== targetLang
-          ? await this.api.translate({ text: [sentence], source: targetLang, target: known })
-          : await this.api.translate({ text: [sentence], source: null, target: alternativeTarget(targetLang) });
+          ? await this.api.translate({ text: [sentence], source: targetLang, target: known, ...format })
+          : await this.api.translate({ text: [sentence], source: null, target: alternativeTarget(targetLang), ...format });
       if (unchanged()) finish(punctuated(response.text[0] ?? sentence));
     } catch {
       if (unchanged()) finish(literal);

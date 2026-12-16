@@ -11,6 +11,21 @@ migrations, changed `site_config` defaults, and re-ingest requirements.
 Those are not generated — a release whose notes list a migration has **no
 one-step rollback** (`cmd/migrate` is up-only).
 
+## Unreleased
+
+### ⚠ Upgrade notes
+
+- **Migration 0143** (#336): an index on `usage_events`, built `CONCURRENTLY` outside a transaction; it takes a while on a large table. Run a single `/app/migrate` before the new image starts. If it is interrupted, drop the invalid index first (`DROP INDEX CONCURRENTLY usage_events_user_kb_created_idx;`), then run it again.
+- **Migration 0144** (#346): `role_templates.requires_reasoning`, a new column with a constant default; no table rewrite. Run it before the new image starts: the new code reads the column. It is off for every role, and until the role editor has a switch it is set through the API (`docs/api-contracts/role-requires-reasoning.md`).
+- **Non-streaming answers with reasoning on** (#346; web chat API, `/api/v1`, `/owui`) now really ask the model to think, within the ~4096-token budget. With a model that only thinks when told to, such requests take longer than before.
+- **System admins reach shared private topics** (#350): the system role `admin` now gives the admin role on every private topic that has a member besides its owner, without joining it. System admins can open and change such topics, see and download their sources, manage their members and chat in them, and the header search finds them; their own topic lists stay as they were. Inviting a system admin as a viewer therefore makes them an admin of the topic, and their ratings and feedback no longer count there. Private topics nobody shares stay closed to them. Once a topic is no longer shared, a system admin without a membership no longer sees their chats in it; the chats stay stored. Check who holds the system role `admin` before the deploy, and tell topic owners if your privacy rules ask for it.
+- **Git sources: files disappear and others are indexed again at the next sync** (#341, #342), also when the repository has no new commit. Nightly sources do this in the first sync window after the deploy, `manual` ones when someone syncs them. No migration, no flag.
+  - **Removed from the topic:** dotfiles and dot-folders (`.github/`, `.gitlab-ci.yml`, …) and `README`, `CHANGELOG`, `LICENSE` and `CONTRIBUTING` files in any folder and letter case, including variants like `README_en.md`. Folders such as `docs/contributing/` stay. To keep such a file, add a `.atlasignore` (gitignore syntax) with e.g. `!README.md` to the repository root **before the deploy**; the same file excludes further paths. A `.atlasignore` over 64 KiB fails the sync.
+  - **Indexed again, once:** Markdown files with HTML comments (now stripped) or YAML front matter (now a readable list: `- Kategorie: …`, `- Stichwörter: …`). They go through embedding and, where enabled, contextual enrichment and KG extraction again, so plan for the model load with large repositories. They get new file ids: eval golden sets that name files of a Git source by id need an update.
+  - Tell the owners of topics with a Git source before the deploy. To see which are affected: `SELECT kb_id, repo_url, sync_schedule FROM git_repo_sources;`
+- **Usage-policy notice** (#347, #348): users who accepted an earlier version are now told that the documents changed. When you raise `policy_acceptance_version`, also set the new optional `policy_acceptance_change_note` (Admin → Einstellungen, at most 1000 characters), and replace or clear it with every further version.
+- **Translator start language** (#357): `translator_default_target_lang` no longer has an effect in the web app, and the admin setting is gone. Each user starts with the language opposite their interface language (German → English, English → German) or with a target they starred, remembered in their browser.
+
 ## v26.12.1 — 2026-12-11
 
 ### ⚠ Upgrade notes

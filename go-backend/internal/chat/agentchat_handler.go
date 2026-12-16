@@ -25,6 +25,7 @@ import (
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/sessionmem"
@@ -80,7 +81,9 @@ type AgentChatDeps struct {
 	// kbPrompt is Store.GetKBSystemPrompt; condense is CondenseFollowUp
 	// over Store.
 	kbPrompt func(ctx context.Context, kbID string) (*string, error)
-	condense func(ctx context.Context, chatID string, parent *string, q, kbID, lang string) (string, error)
+	// roleRequiresReasoning is Store.ChatRoleRequiresReasoning.
+	roleRequiresReasoning func(ctx context.Context, kbID, chatID string) (bool, error)
+	condense              func(ctx context.Context, chatID string, parent *string, q, kbID, lang string) (string, error)
 }
 
 // ConfluenceConnections is the connection lookup of confluence.PGStore.
@@ -433,7 +436,31 @@ func (h *AgentChatHandler) model(ctx context.Context, kbID, effort string) (*adk
 	if h.d.modelFor != nil {
 		return h.d.modelFor(ctx, kbID)
 	}
-	return adkbridge.NewModelFactory(h.d.AI).For(ctx, kbID, "", effort)
+	return adkbridge.NewModelFactory(h.d.AI).For(ctx, kbID, "", h.reasoningLevel(ctx, kbID, effort))
+}
+
+// reasoningLevel is the turn's reasoning level: the requested one, raised to
+// "medium" when the KB's active role, whose prompt the agent chat answers
+// with (kbSystemPrompt), requires reasoning. A failed read keeps the
+// requested level.
+func (h *AgentChatHandler) reasoningLevel(ctx context.Context, kbID, effort string) string {
+	if effort != "" {
+		return effort
+	}
+	get := h.d.roleRequiresReasoning
+	if get == nil {
+		if h.d.Store == nil {
+			return effort
+		}
+		get = h.d.Store.ChatRoleRequiresReasoning
+	}
+	required, err := get(ctx, kbID, "")
+	if err != nil {
+		logctx.From(ctx).Warn("agentchat: reading whether the role requires reasoning failed; using the requested level",
+			"kb_id", kbID, "error", err)
+		return effort
+	}
+	return kbbehavior.ReasoningLevelFor(effort, required)
 }
 
 // answerTools are the answer agent's tools: kb_search over the turn's

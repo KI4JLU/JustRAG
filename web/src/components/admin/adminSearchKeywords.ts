@@ -31,17 +31,18 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     site: [
         'namesSection', 'institutionNameLabel', 'systemNameLabel', 'assistantNameLabel',
         'confluenceSettings', 'confluenceEnabled', 'confluenceBaseUrl', 'gitRepoSettings', 'gitRepoEnabled',
-        'policyAcceptanceSection', 'policyAcceptanceVersion',
+        'policyAcceptanceSection', 'policyAcceptanceVersion', 'policyAcceptanceChangeNote',
     ],
-    extensions: ['extensionTranslation', 'translatorEnabled', 'translatorDefaultTargetLanguage', 'translatorModel'],
+    extensions: ['extensionTranslation', 'translatorEnabled', 'translatorModel'],
     notice: [
         'systemNoticeEnabled', 'systemNoticeEdit', 'systemNoticeTone', 'systemNoticePlacement', 'systemNoticeTitle',
         'systemNoticeTemplate', 'systemNoticeText', 'systemNoticeLink', 'systemNoticeLinkUrl', 'systemNoticeLinkLabel',
         'systemNoticeDismissible', 'systemNoticePreview', 'systemNoticeTemplateName',
     ],
     'kb-overview': [
-        'colName', 'colOwner', 'kbListColSources', 'colSuspicious', 'colInjectionFlagged', 'colFailed', 'colSize', 'colActivity',
-        'colLastActivity', 'colProcessing', 'colChats', 'colCreated', 'colOldestContent', 'colStaleShare', 'colLastSync', 'colRagas',
+        'kbColTopic', 'colOwner', 'kbColStatus', 'kbListColSources', 'colSize', 'kbColUsage', 'kbColLastActive', 'kbMetricsToggle',
+        'kbFilterShared', 'kbFilterGlobal', 'kbFilterProblems', 'colChats', 'colCreated', 'colOldestContent', 'colStaleShare',
+        'colLastSync', 'colRagas',
     ],
     'global-kbs': ['unpublishKb'],
     templates: ['tplTabRoles', 'categories', 'tplDefault', 'asstPrompt', 'asstName', 'asstDescription', 'tplColor', 'asstRolePromptLayer', 'tplEnabled', 'categoryColor'],

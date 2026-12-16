@@ -362,3 +362,26 @@ func TestResolveTwiceKeepsTheFirstResolution(t *testing.T) {
 		t.Errorf("resolution changed from %s to %s", first, now)
 	}
 }
+
+// Oracle: the KB usage counters (mig 0141 triggers) — every chat and every
+// message of the topic counts, whoever wrote it, and a deleted chat keeps
+// its counts. Three chats of a question and an answer each = 3 and 6.
+func TestSummaryUsageCountsEveryoneAndKeepsDeleted(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	f := newFixture(t, pool)
+
+	answer(t, pool, f.kb, f.alice, "positive", "", "", false, false, "")
+	answer(t, pool, f.kb, f.owner, "negative", "", "", false, false, "")
+	gone := answer(t, pool, f.kb, f.bob, "positive", "", "", false, false, "")
+	exec(t, pool, `DELETE FROM chats WHERE id = (SELECT chat_id FROM messages WHERE id = $1::uuid)`, gone)
+
+	sum, err := store.Summary(ctx, f.kb, kbfeedback.DefaultThresholds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Usage.Chats != 3 || sum.Usage.Messages != 6 {
+		t.Errorf("usage = %+v, want 3 chats, 6 messages", sum.Usage)
+	}
+}

@@ -95,19 +95,32 @@ func NewMiddleware(store KBStore) *Middleware {
 }
 
 // EffectiveRole implements the five-rule ladder from the design doc. Ordering
-// matters: on a public KB a system admin holds the higher of their member
-// role and the system-admin rung (rule 2), so the 'view' row a join writes
-// does not demote them; for everyone else an explicit membership row
-// (rule 3) beats the implicit view a published public KB grants (rule 4),
-// otherwise an editor on a public KB would be demoted to view.
+// matters: on a public or shared KB a system admin holds the higher of their
+// member role and the system-admin rung (rule 2), so the 'view' row a join
+// or an invite writes does not demote them; for everyone else an explicit
+// membership row (rule 3) beats the implicit view a published public KB
+// grants (rule 4), otherwise an editor on a public KB would be demoted to
+// view.
 //
 //  1. system role superadmin            -> owner
-//  2. IsGlobal and system role admin     -> the higher of admin and their
-//     kb_members role (owner with an owner row, admin otherwise)
+//  2. (IsGlobal or Shared) and system    -> the higher of admin and their
+//     role admin                            kb_members role (owner with an
+//     owner row, admin otherwise)
 //  3. a row in kb_members                -> that role (GetKBRole returns
 //     none for an expired row, see ActiveMemberSQL)
 //  4. IsGlobal and IsPublished           -> view
 //  5. otherwise                          -> "" (403)
+//
+// Shared is SharedSQL: an active membership besides the owner's. Somebody
+// else's private KB that nobody shares stays closed to a system admin — it
+// is its owner's alone. A KB built without loading Shared (false) only
+// loses the rung on a private KB, so it fails closed.
+//
+// The rungs open the route gates; they make nobody a participant. The
+// caller's own lists (home, shared-with-me, sidebar, chat router, catalog)
+// select KBs by membership (internal/kb memberKBPredicate), not through
+// this ladder, so a superadmin's owner rung and a system admin's rung list
+// no topic the caller is no member of.
 //
 // Whether the caller may use a published public KB is a second question:
 // it takes a membership whatever the system role (RequiresJoin).
@@ -152,7 +165,7 @@ func ResolveRole(kb *KnowledgeBase, sysRole, memberRole string) (role, origin st
 		return RoleOwner, OriginSuperadmin
 	}
 	member := Valid(memberRole)
-	if kb.IsGlobal && sysRole == auth.RoleAdmin {
+	if (kb.IsGlobal || kb.Shared) && sysRole == auth.RoleAdmin {
 		if member && AtLeast(memberRole, RoleAdmin) {
 			return memberRole, OriginMember
 		}
@@ -165,6 +178,22 @@ func ResolveRole(kb *KnowledgeBase, sysRole, memberRole string) (role, origin st
 		return RoleView, OriginPublic
 	}
 	return "", ""
+}
+
+// ReachableWithoutMembership reports whether a caller with system role
+// sysRole keeps a role on kb with no kb_members row of their own, counting
+// only the rungs that do not hang on other people's rows: superadmin, a
+// system admin on a public KB, the view of a published public KB. A system
+// admin's rung on a shared KB (Shared) is left out on purpose — it lasts only
+// while somebody else stays a member, and it makes them no participant. So
+// leaving or losing a shared topic is the same for a system admin as for
+// anyone else: their chats cannot be kept and their stars and categories on
+// it go (internal/kbmembers), and an invite link still invites them
+// (internal/kbinvites).
+func ReachableWithoutMembership(kb *KnowledgeBase, sysRole string) bool {
+	stable := *kb
+	stable.Shared = false
+	return EffectiveRole(&stable, sysRole, "") != ""
 }
 
 // JoinRequiredCode is the error code of a refusal that joining the KB would
@@ -319,7 +348,8 @@ func (c Capabilities) Has(capability Capability) bool {
 //
 //   - admin, owner: every capability, whatever the flags say. This covers a
 //     KB admin (kb_members role admin), the owner, a superadmin (resolves to
-//     owner) and a system admin on a public KB (resolves to admin). An
+//     owner) and a system admin on a public or shared KB (resolves to
+//     admin). An
 //     api-user system role resolves through the same ladder and has no
 //     admin rung of its own, so it never gains admin capability from it.
 //   - edit: seeSources and seeCitations follow their editor_* flags;
@@ -434,7 +464,9 @@ const SharedSQL = `EXISTS (SELECT 1 FROM kb_members sm WHERE sm.kb_id = kb.id AN
 // SystemAdminMayOperate reports whether a system admin whose kb_members role
 // on kb is memberRole ("" for none) may operate its advanced settings (RAG
 // settings, evals, workflow): on a global KB, a shared one,
-// or their own. Somebody else's private KB nobody shares stays its owner's
+// or their own. The first two are exactly where a system admin holds the
+// admin rung of EffectiveRole (rule 2); this gate keeps its own rule because
+// it also admits a superadmin only there, not on every KB. Somebody else's private KB nobody shares stays its owner's
 // alone — evals read its content. memberRole is the raw row, not the
 // effective role, which makes a superadmin the owner of every KB.
 func SystemAdminMayOperate(kb *KnowledgeBase, memberRole string) bool {

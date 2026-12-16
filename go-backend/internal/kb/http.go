@@ -68,6 +68,11 @@ type KBRow struct {
 	ProcessingFileCount int        `json:"processingFileCount"`
 	TurnCount           int        `json:"turnCount"`
 	LastActivityAt      *time.Time `json:"lastActivityAt,omitempty"`
+	// MyLastActivityAt is the caller's own last turn in the KB (any surface),
+	// what the card's „Genutzt" line shows: LastActivityAt is everyone's, which
+	// tells a reader of a shared topic nothing about their own use. Only on
+	// session reads (the per-user columns); nil when the caller never used it.
+	MyLastActivityAt *time.Time `json:"myLastActivityAt,omitempty"`
 	// OldestFileAt is MIN(COALESCE(published_at, created_at)) over the KB's
 	// files — how far back the corpus reaches, so a card can say "covers
 	// documents since 2019" next to the file count. Nil for an empty KB and
@@ -126,6 +131,10 @@ type KBRow struct {
 	// joinedPublic is kb_members.joined_public of MyRole's row, read by
 	// resolveRole for ChatReadOnly.
 	joinedPublic bool
+	// shared is kbaccess.SharedSQL over the row (kbMembershipCols), read by
+	// accessKB: it gives a system admin their rung on a shared KB. False on
+	// a row read without kbMembershipCols, which fails closed.
+	shared bool
 	// PreviewRole is the role GET /api/kb/{id} was previewed as
 	// (kbaccess.PreviewRoleHeader); EffectiveRole and Capabilities are then
 	// that role's. Absent outside a preview.
@@ -158,13 +167,14 @@ type KBRow struct {
 
 // accessKB is the kbaccess view of the row: the fields EffectiveRole and
 // CapabilitiesFor read, taken from the same columns kbaccess.PGStore.GetKBByID
-// selects (IsGlobal is visibility = 'public' in both).
+// selects (IsGlobal is visibility = 'public' in both, Shared is SharedSQL).
 func (r *KBRow) accessKB() *kbaccess.KnowledgeBase {
 	return &kbaccess.KnowledgeBase{
 		ID:          r.ID,
 		UserID:      r.UserID,
 		IsGlobal:    r.IsGlobal,
 		IsPublished: r.IsPublished,
+		Shared:      r.shared,
 		Sources: kbaccess.SourcePermissions{
 			ViewerSeeSources:      r.ViewerSeeSources,
 			ViewerPreviewSources:  r.ViewerPreviewSources,

@@ -116,6 +116,7 @@ export const notificationsTranslations = {
     notifAnnouncementTitle: { de: 'Ankündigung', en: 'Announcement' },
     notifReleaseTitle: { de: 'Neu in {app}: Version {version}', en: 'New in {app}: version {version}' },
     notifReleaseBody: { de: 'Die App wurde aktualisiert.', en: 'The app was updated.' },
+    notifActionWhatsNew: { de: 'Neuigkeiten ansehen', en: "See what's new" },
     notifUnknownTitle: { de: 'Neue Benachrichtigung', en: 'New notification' },
 
     // Preferences (user settings → Benachrichtigungen)

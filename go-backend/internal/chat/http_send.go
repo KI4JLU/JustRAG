@@ -521,7 +521,7 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	var kbSystemPrompt string
 	ctx, kbSystemPrompt = h.assembleSystemPrompt(ctx, chatID, kbID, userID, lang, searchQuery)
 
-	reasoningLevel := resolveReasoningLevel(body)
+	reasoningLevel := h.turnReasoningLevel(ctx, body, kbID, chatID)
 
 	// AP-C4 graph-routing decision shared across all dispatch paths —
 	// the resolved subgraph chunks thread through whichever orchestrator

@@ -345,6 +345,7 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 func chatListRows(rows []allChatsDBRow, sysRole string) []ChatListRow {
 	result := make([]ChatListRow, len(rows))
 	for i, r := range rows {
+		// Shared is not loaded: StagedReadOnly holds only on a public KB.
 		kb := &kbaccess.KnowledgeBase{IsGlobal: r.KBVisibility == "public", IsPublished: r.KBPublished}
 		result[i] = ChatListRow{
 			ChatRow:      r.chatRow(),
@@ -1248,6 +1249,12 @@ func (s *PGStore) GetKBSystemPrompt(ctx context.Context, kbID string) (*string, 
 // GetChatSystemPrompt is GetKBSystemPrompt in the role chatID was started in.
 func (s *PGStore) GetChatSystemPrompt(ctx context.Context, kbID, chatID string) (*string, error) {
 	return kbbehavior.SystemPrompt(ctx, s.pool, kbID, chatID)
+}
+
+// ChatRoleRequiresReasoning reports whether the role chatID answers in ("" =
+// the KB's active role) requires reasoning.
+func (s *PGStore) ChatRoleRequiresReasoning(ctx context.Context, kbID, chatID string) (bool, error) {
+	return kbbehavior.RoleRequiresReasoning(ctx, s.pool, kbID, chatID)
 }
 
 // KBHasRole reports whether the KB can answer in roleID.

@@ -317,6 +317,7 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 				return fmt.Errorf("JoinPublicKB: read existing role: %w", err)
 			}
 		}
+		// Shared plays no part on a public KB (its rung is IsGlobal's).
 		joined.Role = kbaccess.EffectiveRole(&kbaccess.KnowledgeBase{IsGlobal: true, IsPublished: true}, sysRole, member)
 		return nil
 	})
@@ -414,8 +415,9 @@ func forgetFiltersIfUnreachable(ctx context.Context, tx pgx.Tx, kbID, userID str
 
 // reachableWithoutMembership reports whether userID resolves to a role on
 // kbID without a kb_members row. The decision is the real ladder —
-// kbaccess.EffectiveRole with an empty member role — fed from the KB and user
-// rows read inside tx, not a SQL copy of it. No row for the pair (KB or user
+// kbaccess.ReachableWithoutMembership, which leaves out a system admin's
+// rung on a shared KB — fed from the KB and user rows read inside tx, not a
+// SQL copy of it. Shared is therefore not loaded. No row for the pair (KB or user
 // vanished concurrently) means there is nothing left to see: false.
 func reachableWithoutMembership(ctx context.Context, tx pgx.Tx, kbID, userID string) (bool, error) {
 	var (
@@ -433,7 +435,7 @@ func reachableWithoutMembership(ctx context.Context, tx pgx.Tx, kbID, userID str
 	case err != nil:
 		return false, fmt.Errorf("read KB and user: %w", err)
 	}
-	return kbaccess.EffectiveRole(&kb, sysRole, "") != "", nil
+	return kbaccess.ReachableWithoutMembership(&kb, sysRole), nil
 }
 
 // CountOwnChats backs the leave-confirmation dialog, which names how many chats

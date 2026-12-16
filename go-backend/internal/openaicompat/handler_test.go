@@ -34,6 +34,8 @@ type mockStore struct {
 	selfJoined   bool
 	systemPrompt *string
 	err          error
+	// requiresReasoning is what KBRoleRequiresReasoning answers.
+	requiresReasoning bool
 }
 
 func (m *mockStore) ListKnowledgeBases(_ context.Context, _ string, _, _ int) ([]kb.KBRow, error) {
@@ -58,6 +60,10 @@ func (m *mockStore) IsSelfJoined(context.Context, string, string) (bool, error) 
 
 func (m *mockStore) GetKBSystemPrompt(_ context.Context, _ string) (*string, error) {
 	return m.systemPrompt, m.err
+}
+
+func (m *mockStore) KBRoleRequiresReasoning(_ context.Context, _ string) (bool, error) {
+	return m.requiresReasoning, nil
 }
 
 // ---------------------------------------------------------------------------

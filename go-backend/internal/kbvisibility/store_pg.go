@@ -184,7 +184,9 @@ func (s *PGStore) Unpublish(ctx context.Context, kbID, newOwnerID string) error 
 
 		// Per-user topic filters (migration 0086) of everyone who loses view:
 		// a private KB is reachable only through a kb_members row or the
-		// superadmin rule of kbaccess.EffectiveRole. Without this, a former
+		// superadmin rule of kbaccess.EffectiveRole (a system admin's rung on
+		// a shared KB does not count, kbaccess.ReachableWithoutMembership).
+		// Without this, a former
 		// reader's star and category chips would come back on a re-publish.
 		for _, table := range []string{"kb_favorites", "kb_user_category_links"} {
 			if _, err := tx.Exec(ctx, `
