@@ -110,3 +110,30 @@ func TestTranslatorClosedSets(t *testing.T) {
 		t.Error("formality set")
 	}
 }
+
+// Code and markup are English by their keywords and tag names: every prompt
+// that names a language judges it by the prose.
+func TestTranslatorPromptsJudgeLanguageByProse(t *testing.T) {
+	for name, got := range map[string]string{
+		"detect":    TranslatorDetectSystem(),
+		"translate": TranslatorTranslateSystem("", "de", Adjustments{}, false),
+		"rephrase":  TranslatorRephraseSystem("", Adjustments{}, false),
+	} {
+		if !strings.Contains(got, "human-readable prose") || !strings.Contains(got, "programming keywords") || !strings.Contains(got, "most of the prose") {
+			t.Errorf("%s prompt does not judge the language by the prose: %s", name, got)
+		}
+	}
+}
+
+// HTML or code comes back as the same code with only its text changed, never
+// as Markdown.
+func TestTranslatorPromptsKeepMarkup(t *testing.T) {
+	for name, got := range map[string]string{
+		"translate": TranslatorTranslateSystem("de", "en-gb", Adjustments{}, false),
+		"rephrase":  TranslatorRephraseSystem("de", Adjustments{}, false),
+	} {
+		if !strings.Contains(got, "change only its human-readable text") || !strings.Contains(got, "Never convert it to Markdown") {
+			t.Errorf("%s prompt does not keep markup: %s", name, got)
+		}
+	}
+}
