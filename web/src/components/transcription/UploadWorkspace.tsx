@@ -11,6 +11,7 @@ import {
   CardTitle,
   Eyebrow,
   FileDropzone,
+  InlineHint,
   IconAction,
   Sortable,
   SortableDropZone,
@@ -151,22 +152,41 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
     />
   );
 
-  /** The drop area: roomy and alone on an empty page, compact beside the list once files are chosen. */
-  const dropzone = (
+  const browse = (
+    <Button type="button" size={hasQueue ? 'sm' : 'default'} onClick={() => input.current?.click()}>
+      {t('transcriptionBrowse')}
+    </Button>
+  );
+  /**
+   * The drop area. Alone on an empty page (DS `size="lg"`), as in the Atlas proposal: the title, what
+   * else to do, the accepted files, then the button (`actionPlacement="end"`). Compact beside the list
+   * once files are chosen.
+   */
+  const dropzone = hasQueue ? (
     <FileDropzone
-      size={hasQueue ? 'compact' : 'default'}
-      title={t(hasQueue ? 'transcriptionDropTitle' : 'transcriptionFilesEmpty')}
+      size="compact"
+      title={t('transcriptionDropTitle')}
       hint={
         <>
           <span className="block">{t('transcriptionDropHint')}</span>
           <span className="block">{t('transcriptionDropLimit').replace('{size}', String(limitMb))}</span>
         </>
       }
-      action={
-        <Button type="button" size={hasQueue ? 'sm' : 'default'} onClick={() => input.current?.click()}>
-          {t('transcriptionBrowse')}
-        </Button>
-      }
+      action={browse}
+      onFiles={addFiles}
+      onBrowse={() => input.current?.click()}
+    />
+  ) : (
+    <FileDropzone
+      size="lg"
+      // 224px high instead of lg's 284: 20px inset top and bottom (lg: 40px) and 10px between icon,
+      // text and button (lg: 20px); the 6px between the lines of text stay.
+      className="gap-2.5 py-5"
+      title={t('transcriptionFilesEmpty')}
+      description={t('transcriptionFilesEmptyDescription')}
+      hint={t('transcriptionFilesEmptyFormats').replace('{size}', String(limitMb))}
+      action={browse}
+      actionPlacement="end"
       onFiles={addFiles}
       onBrowse={() => input.current?.click()}
     />
@@ -209,7 +229,11 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
               </CardTitle>
               <CardDescription>{t('transcriptionFilesHint')}</CardDescription>
             </CardHeader>
-            <CardContent>{dropzone}</CardContent>
+            {/* The drop area, then a quiet DS InlineHint under it (the Atlas proposal). */}
+            <CardContent className="flex flex-col gap-4">
+              {dropzone}
+              <InlineHint>{t('transcriptionFilesElsewhere')}</InlineHint>
+            </CardContent>
           </Card>
         </div>
       ) : (

@@ -101,11 +101,28 @@ describe('TranscriptionView: availability', () => {
   });
 
   // ORACLE: the text asked for (ki-chat's): the types on one line, the limit on the next, 25 MB from the config.
-  it('names the accepted types and the size limit from the config in the drop area, on two lines', async () => {
+  // ORACLE: the Atlas proposal's empty drop area — title, what else to do, the files, then the button.
+  it('reads title, description and the accepted types with the configured limit, the button last, on the empty page', async () => {
     themeMock.t = german;
     renderView({ limits: { maxFileBytes: 25 * MB } });
-    expect(await screen.findByText('Wir unterstützen .mp3, .wav, .m4a und .ogg.')).toBeInTheDocument();
-    expect(screen.getByText('Maximal 25MB pro Datei.')).toBeInTheDocument();
+    const title = await screen.findByText('Audiodatei hierher ziehen');
+    const description = screen.getByText('oder klicke, um eine Datei auszuwählen. Du kannst auch oben direkt aufnehmen.');
+    const formats = screen.getByText('MP3, WAV, M4A, MP4, OGG und WEBM, maximal 25 MB pro Datei');
+    const button = screen.getByRole('button', { name: 'Vom Computer auswählen' });
+    const follows = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(title, description)).toBe(true);
+    expect(follows(description, formats)).toBe(true);
+    expect(follows(formats, button)).toBe(true);
+  });
+
+  it('says under the empty drop area that files uploaded elsewhere show up here too', async () => {
+    themeMock.t = german;
+    renderView();
+    const hint = await screen.findByText(
+      'Audiodateien, die du als Chat-Anhang, als Quelle in einem Thema oder in der Dateibibliothek hochlädst, erscheinen hier ebenfalls automatisch.',
+    );
+    const button = screen.getByRole('button', { name: 'Vom Computer auswählen' });
+    expect(Boolean(button.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 });
 
@@ -314,7 +331,7 @@ describe('TranscriptionView: the queue', () => {
   it('counts the files and their size in the list header', async () => {
     themeMock.t = german;
     const { input } = renderView();
-    await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+    await screen.findByText('Audiodatei hierher ziehen');
     await user().upload(input(), [audio('a.mp3', 2 * MB), audio('b.mp3', 3 * MB, 2)]);
     // ORACLE: two files, 2 MB and 3 MB, the sum written out.
     expect(await screen.findByText('Dateiliste (2)')).toBeInTheDocument();
@@ -351,7 +368,7 @@ describe('TranscriptionView: the queue', () => {
     it('analyses a chosen file, then offers the button with the number of voices without a name', async () => {
       themeMock.t = german;
       const { input } = renderView({ speakerAnalysis: true });
-      await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       expect(await screen.findByText('Analysiere Sprecher …')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Sprecher anpassen/ })).toBeNull();
@@ -364,7 +381,7 @@ describe('TranscriptionView: the queue', () => {
     // ORACLE: ki-chat's dialog (the developer's screenshot, 3.12.2026): a card per voice with its name (the default
     // „Stimme n“ to start with), a button to take it out, „Beispiel 1“ … and a plus; „Stimme hinzufügen“ below.
     const openDialog = async (input: () => HTMLInputElement) => {
-      await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       await act(() => vi.advanceTimersByTimeAsync(100));
       // A sortable row swallows a click in the first 300 ms of the clock (the DS starts its „last drop“ at 0).
@@ -647,7 +664,7 @@ describe('TranscriptionView: the queue', () => {
     it('has no button where the server offers no analysis, and none on a started file', async () => {
       themeMock.t = german;
       const { input } = renderView({ speakerAnalysis: false });
-      await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       expect(await screen.findByText('Bereit für Transkription')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Sprecher anpassen/ })).toBeNull();
@@ -699,7 +716,7 @@ describe('TranscriptionView: the queue', () => {
     it('starts with one transcript, and keeps it, saying it is empty, when its last file is removed', async () => {
       themeMock.t = german;
       const { input } = renderView();
-      await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       expect(await screen.findByRole('region', { name: 'Transkript 1' })).toBeInTheDocument();
       expect(groupOf('Transkript 1').getByText(named('a.mp3'))).toBeInTheDocument();
@@ -714,7 +731,7 @@ describe('TranscriptionView: the queue', () => {
     it('makes a new empty transcript with the plus, and the next files go to the last one', async () => {
       themeMock.t = german;
       const { input } = renderView();
-      await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       await user().click(await screen.findByRole('button', { name: 'Neues Transkript hinzufügen' }));
       expect(screen.getByRole('region', { name: 'Transkript 2' })).toBeInTheDocument();
@@ -777,7 +794,7 @@ describe('TranscriptionView: the queue', () => {
     it('asks before it deletes a transcript of files not yet started too, and names every file', async () => {
       themeMock.t = german;
       const { input } = renderView();
-      await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), [audio('huckfinn_01.mp3'), audio('huckfinn_02.mp3')]);
       showConfirm.mockResolvedValueOnce(false);
       await user().click(await screen.findByRole('button', { name: 'Transkript 1 löschen' }));
@@ -794,7 +811,7 @@ describe('TranscriptionView: the queue', () => {
       themeMock.t = german;
       const { input, api } = renderView();
       const deleteJob = vi.spyOn(api, 'deleteJob');
-      await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       await user().click(await screen.findByRole('button', { name: 'Transkription starten' }));
       await act(() => vi.advanceTimersByTimeAsync(50));
@@ -861,7 +878,7 @@ describe('TranscriptionView: the queue', () => {
   it('asks before it removes a file that is not started yet too, in the words of ki-chat', async () => {
     themeMock.t = german;
     const { input } = renderView();
-    await screen.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
+    await screen.findByText('Audiodatei hierher ziehen');
     await user().upload(input(), audio('a.mp3'));
     showConfirm.mockResolvedValueOnce(false);
     await user().click(await screen.findByRole('button', { name: 'Datei a.mp3 entfernen' }));

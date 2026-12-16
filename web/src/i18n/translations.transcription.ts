@@ -70,9 +70,21 @@ export const transcriptionTranslations = {
         de: 'Alle deine Audiodateien erscheinen hier automatisch, egal wo du sie hochgeladen hast.',
         en: 'All your audio files show up here automatically, wherever you uploaded them.',
     },
-    transcriptionFilesEmpty: {
-        de: 'Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder',
-        en: 'No audio files yet. Record one above or drop a file here, or',
+    // The empty page's drop area, as in the Atlas proposal: title, what else to do, the files, the button.
+    transcriptionFilesEmpty: { de: 'Audiodatei hierher ziehen', en: 'Drop an audio file here' },
+    transcriptionFilesEmptyDescription: {
+        de: 'oder klicke, um eine Datei auszuwählen. Du kannst auch oben direkt aufnehmen.',
+        en: 'or click to choose a file. You can also record directly above.',
+    },
+    // The formats the upload takes (TRANSCRIPTION_EXTENSIONS), not the proposal's „und weitere":
+    // no other audio or video format is accepted.
+    transcriptionFilesElsewhere: {
+        de: 'Audiodateien, die du als Chat-Anhang, als Quelle in einem Thema oder in der Dateibibliothek hochlädst, erscheinen hier ebenfalls automatisch.',
+        en: 'Audio files you upload as a chat attachment, as a source in a topic or in the file library show up here automatically too.',
+    },
+    transcriptionFilesEmptyFormats: {
+        de: 'MP3, WAV, M4A, MP4, OGG und WEBM, maximal {size} MB pro Datei',
+        en: 'MP3, WAV, M4A, MP4, OGG and WEBM, at most {size} MB per file',
     },
 
     // Choosing files
