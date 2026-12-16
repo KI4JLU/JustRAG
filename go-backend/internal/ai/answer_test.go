@@ -267,3 +267,20 @@ func TestGenerateAnswer_InlineThinkingBudget(t *testing.T) {
 		}
 	}
 }
+
+// Oracle: inline thinking that arrives closed in one delta is over, whatever
+// its length: the answer that follows is not cut.
+func TestGenerateAnswer_InlineThinkingInOneDelta(t *testing.T) {
+	withBudget(t, 5)
+	s := &answerServer{reply: func(_ int, w http.ResponseWriter, r *http.Request) {
+		writeSSE(w, r, map[string]string{"content": "<think>ein langer Gedanke über die Frage</think>"},
+			map[string]string{"content": "Antwort."})
+	}}
+	res, err := GenerateAnswer(context.Background(), answerResolver(t, s), nil, "q", "s", "", "medium")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(s.requests()); res.Content != "Antwort." || n != 1 {
+		t.Errorf("content %q after %d requests, want the answer after 1", res.Content, n)
+	}
+}

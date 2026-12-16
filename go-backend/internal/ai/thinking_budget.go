@@ -141,6 +141,7 @@ func runBudgetedStream(ctx context.Context, cancelFirst context.CancelFunc, clie
 			answer := len(chunk.ToolCallDeltas) > 0
 			for _, seg := range tags.Process(chunk.Content) {
 				thought += seg.Reasoning
+				inline = inline || seg.Reasoning != ""
 				answer = answer || strings.TrimSpace(seg.Content) != ""
 			}
 			inline = inline || tags.insideTag
