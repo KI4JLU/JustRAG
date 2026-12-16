@@ -80,16 +80,12 @@ func splitRow(l string, limit int) []string {
 	return cells
 }
 
-// captionLines bounds the backward caption scan.
-const captionLines = 5
-
 // caption is the nearest non-blank line directly above start. The scan never
 // passes lower (the end of the previous table) and stops at a table line, so
 // a table right after another one has no caption and the total work stays
 // linear in the text.
 func caption(lines []string, lower, start int) string {
-	seen := 0
-	for i := start - 1; i >= lower && seen < captionLines; i-- {
+	for i := start - 1; i >= lower; i-- {
 		t := strings.TrimSpace(lines[i])
 		if t == "" {
 			continue
@@ -97,7 +93,6 @@ func caption(lines []string, lower, start int) string {
 		if isTableLine(t) {
 			return ""
 		}
-		seen++
 		if r := []rune(t); len(r) > maxCaptionRunes {
 			t = string(r[:maxCaptionRunes])
 		}

@@ -533,6 +533,7 @@ func docTurn() *codeexec.Turn {
 // strictCodeRegistry is topicAgentRegistry with a code_exec that refuses an
 // empty program, as the real one does.
 func strictCodeRegistry(t *testing.T) *mcp.Registry {
+	t.Helper()
 	reg := topicAgentRegistry(t, "code_exec")
 	reg.RegisterBuiltin(mcp.Tool{Name: "code_exec", Description: "code_exec", InputSchema: json.RawMessage(`{"type":"object"}`), Origin: "builtin",
 		Handler: mcp.ToolHandlerFunc(func(_ context.Context, raw json.RawMessage) (mcp.ToolResult, error) {

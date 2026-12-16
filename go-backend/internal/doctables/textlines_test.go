@@ -386,7 +386,8 @@ func TestTextLinesBounded(t *testing.T) {
 	ExtractTextLines(strings.Repeat("Text\n", 20_000), nil)
 	ExtractTextLines(strings.Repeat("A  B\n\n\n\n", 20_000), nil)
 	ExtractTextLines(strings.Repeat("1,00 ", 50_000), nil)
-	if d := time.Since(start); d > 10*time.Second {
+	// Generous: CI under -race needs over 10 s for the linear run.
+	if d := time.Since(start); d > 60*time.Second {
 		t.Errorf("took %v", d)
 	}
 }

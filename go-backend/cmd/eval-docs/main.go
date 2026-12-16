@@ -11,6 +11,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -147,7 +148,7 @@ func (c *client) ask(cs Case, dir string) (string, error) {
 		"attachmentIds": []string{attID},
 		"language":      "de",
 	})
-	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/kb/%s/chat?stream=true", c.base, c.kbID), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fmt.Sprintf("%s/api/kb/%s/chat?stream=true", c.base, c.kbID), bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -217,7 +218,7 @@ func (c *client) upload(path string) (string, error) {
 	if err := mw.Close(); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/kb/%s/chat/attachments", c.base, c.kbID), &buf)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fmt.Sprintf("%s/api/kb/%s/chat/attachments", c.base, c.kbID), &buf)
 	if err != nil {
 		return "", err
 	}
