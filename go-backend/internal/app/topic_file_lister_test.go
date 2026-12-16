@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/justrag/go-backend/internal/chat"
@@ -44,5 +45,26 @@ func TestTopicFileListerFiltersSortsAndPages(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("got %+v, want %+v", got, want)
 		}
+	}
+}
+
+// shrinkingStore loses its newest file after every query.
+type shrinkingStore struct{ rows []kb.FileRow }
+
+func (s *shrinkingStore) ListFiles(ctx context.Context, kbID string, limit, offset int) ([]kb.FileRow, int, error) {
+	rows, total, err := fakeTopicFileStore{rows: s.rows}.ListFiles(ctx, kbID, limit, offset)
+	s.rows = s.rows[1:]
+	return rows, total, err
+}
+
+// A file deleted while the list is read does not hide another one.
+func TestTopicFileListerReadsOneSnapshot(t *testing.T) {
+	s := &shrinkingStore{}
+	for i := range 501 {
+		s.rows = append(s.rows, kb.FileRow{ID: fmt.Sprint(i), Name: "f", Status: "completed"})
+	}
+	got, err := topicFileLister{store: s}.ListReadyFiles(context.Background(), "kb")
+	if err != nil || len(got) != 501 {
+		t.Errorf("%d files, err %v, want 501", len(got), err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -867,20 +868,16 @@ type topicFileStore interface {
 type topicFileLister struct{ store topicFileStore }
 
 func (l topicFileLister) ListReadyFiles(ctx context.Context, kbID string) ([]chat.TopicFile, error) {
-	const page = 500
+	// One query, so one snapshot: between two pages a deleted file would move
+	// another one over the page break, and the list would miss it.
+	rows, _, err := l.store.ListFiles(ctx, kbID, math.MaxInt32, 0)
+	if err != nil {
+		return nil, err
+	}
 	var out []chat.TopicFile
-	for offset := 0; ; offset += page {
-		rows, total, err := l.store.ListFiles(ctx, kbID, page, offset)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			if r.Status == "completed" || r.Status == "partial" {
-				out = append(out, chat.TopicFile{ID: r.ID, Name: r.Name, Partial: r.Status == "partial"})
-			}
-		}
-		if offset+page >= total {
-			break
+	for _, r := range rows {
+		if r.Status == "completed" || r.Status == "partial" {
+			out = append(out, chat.TopicFile{ID: r.ID, Name: r.Name, Partial: r.Status == "partial"})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
