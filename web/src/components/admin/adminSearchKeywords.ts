@@ -40,8 +40,9 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'systemNoticeDismissible', 'systemNoticePreview', 'systemNoticeTemplateName',
     ],
     'kb-overview': [
-        'colName', 'colOwner', 'kbListColSources', 'colSuspicious', 'colInjectionFlagged', 'colFailed', 'colSize', 'colActivity',
-        'colLastActivity', 'colProcessing', 'colChats', 'colCreated', 'colOldestContent', 'colStaleShare', 'colLastSync', 'colRagas',
+        'kbColTopic', 'colOwner', 'kbColStatus', 'kbListColSources', 'colSize', 'kbColUsage', 'kbColLastActive', 'kbMetricsToggle',
+        'kbFilterShared', 'kbFilterGlobal', 'kbFilterProblems', 'colChats', 'colCreated', 'colOldestContent', 'colStaleShare',
+        'colLastSync', 'colRagas',
     ],
     'global-kbs': ['unpublishKb'],
     templates: ['tplTabRoles', 'categories', 'tplDefault', 'asstPrompt', 'asstName', 'asstDescription', 'tplColor', 'asstRolePromptLayer', 'tplEnabled', 'categoryColor'],

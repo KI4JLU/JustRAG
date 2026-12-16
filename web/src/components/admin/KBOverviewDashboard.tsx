@@ -1,11 +1,12 @@
-import { useState, useEffect, useCallback, useMemo, useId } from 'react';
+import { useState, useEffect, useCallback, useMemo, useId, useDeferredValue, type ReactNode } from 'react';
 import axios from 'axios';
-import { RefreshCw, AlertTriangle, Search, ChevronDown, Hourglass, Play, XCircle, Trash2, UserCog, Globe, FileText, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, RefreshCw, Search } from 'lucide-react';
 import {
-    ActionMenu, Alert, AlertDescription, Badge, Button, Card, Checkbox, DashboardLayout, Input, Label, ListToolbar, Popover,
-    PopoverContent, PopoverTrigger, Spinner, Stack, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, cn,
-    useSettingsSearch, type ActionMenuItem,
+    Alert, AlertAction, AlertDescription, Button, Checkbox, FilterChips, FilterMenu, IconAction, Input, Label,
+    Popover, PopoverContent, PopoverTrigger, Spinner, Stack, Table, TableBody, TableCell, TableHead, TableHeader,
+    TableRow, cn, fieldVariants, useSettingsSearch,
 } from '@ki4jlu/design-system';
+import { createPortal } from 'react-dom';
 import { userErrorMessage } from '../../utils/userErrors';
 import { COMPACT_INPUT } from '../form/SettingsFieldRow';
 import { formatRelative } from '../../utils/dates';
@@ -14,44 +15,35 @@ import { API_BASE_URL } from '../../api';
 import { useChatHistory } from '../../contexts/ChatHistoryContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { KbDeleteDialog } from './KbDeleteDialog';
 import { KbPublishDialog } from './KbPublishDialog';
 import { KbTransferOwnerDialog } from './KbTransferOwnerDialog';
+import { AdminKbSettingsDialog } from './AdminKbSettingsDialog';
+import { KbOverviewCard, KbOverviewTableRow, type ExtraCell, type RowAction } from './KbOverviewRows';
+import { NARROW_HIDDEN, severityOf } from './kbOverviewSeverity';
 
 /* ---------------------------------------------------------------------------
- * Shell: the design system's `DashboardLayout` template (card KI-714,
- * Stage 4b).
+ * The admin console's „Themen-Übersicht": every topic of the instance, for
+ * system admins (#333). No page shell: it lives in the admin console's section pane.
  *
- * What this file uses the slots for:
- *   toolbar -> `ListToolbar` (search field left, column-picker right). This is
- *              a LAYOUT CHANGE: the search field and the column picker used to
- *              sit in the same row as the heading. `toolbar` renders ABOVE the
- *              PageHeader, which is the template's documented place for a
- *              list's search/filter row, so the two controls move up one row.
- *   actions -> auto-refresh checkbox + refresh button (page actions, so they
- *              stay on the heading row).
- *   stats   -> the three queue-summary cards.
- *   children-> error, loading and the table.
+ *   row 1 -> search (name or owner), sort menu, „Kennzahlen" (the optional
+ *            figures), refresh.
+ *   row 2 -> filter chips (all / shared / global / with problems), auto-refresh.
+ *   then  -> a warning when topics have failed or flagged sources, the list
+ *            and the pager.
  *
- * THE TABLE is the DS `Table` in a framed container (developer, 2026-10-26: the list follows the
- * app's list style, and it has to fit the admin dialog's content pane): no inline style objects, the
- * badges are DS `Badge`s, and the row actions are one ⋯ `ActionMenu` per row. The „Aktivität" cell
- * shows its web and API turns itself (no tooltip); the column still sorts by their sum. The
- * „Veröffentlicht" badge belongs to public KBs only: `is_published` defaults to true for every KB
- * and only means something once a KB is public (docs/kb-access.md, staged publishing).
+ * The list is the DS `Table` on a wide screen and a card per topic on a phone
+ * (useIsMobile). Either renders ONE page (20/50/100 topics), so an instance
+ * with hundreds of topics mounts one page of memoised rows, not all of them.
+ * The queue figures live in System Health; this view is about topics.
  *
- * That open question is closed: design-system v0.24.0 added `headingLevel`,
- * this call site passes 2 (card KI-743), and `src/components/admin/AdminUI.headings.test.tsx`
- * pins the count in the composition where it matters.
- * TODO: no visual confirmation in this pass; the stories exist for the
- * developer's both-theme pass.
+ * The ⋯ menu's „Bearbeiten" opens the topic's settings over the console
+ * (AdminKbSettingsDialog), as „Globale Themen" does: for system admins on
+ * global and shared topics and their own — the same topics „RAG-Settings"
+ * reaches (kbaccess.SystemAdminMayOperate), where the server's role ladder
+ * makes them a topic admin.
  * ------------------------------------------------------------------------- */
-
-interface QueueStats {
-    waiting: number;
-    active: number;
-    failed: number;
-}
 
 // Per-source-kind sync status (Wave-4 Task 7 / W4-R9). One entry per kind
 // ("rss" | "confluence" | "git") the KB actually has sources of — a healthy
@@ -114,7 +106,7 @@ interface RagasStats {
 
 interface OverviewResponse {
     rows: KBRow[];
-    queueSummary: Record<string, QueueStats>;
+    // queueSummary is in the response too; System Health shows the queues.
     timestamp: string;
     // Threshold (days) behind staleFileCount/staleShare above — global
     // kb_stale_days, default 180. Surfaced in the colStaleShare tooltip.
@@ -125,7 +117,15 @@ type SortKey = keyof Pick<KBRow,
     'name' | 'ownerName' | 'fileCount' | 'totalSizeBytes' | 'failedFileCount' |
     'processingFileCount' | 'chatCount' | 'createdAt' | 'injectionFlagged' |
     'oldestFileAt' | 'staleShare' | 'lastSyncAt'>
-    | 'lastActivity' | 'activity' | 'ragasN24h';
+    | 'lastActivity' | 'activity' | 'ragasN24h' | 'status';
+
+// Status sorts by the worst state first: failed sources, then flagged, then in progress.
+/** Failed sources weigh most, then flagged, then in progress; ascending = healthiest first. */
+function compareStatus(a: KBRow, b: KBRow): number {
+    return (a.failedFileCount - b.failedFileCount)
+        || ((a.injectionFlagged ?? 0) - (b.injectionFlagged ?? 0))
+        || (a.processingFileCount - b.processingFileCount);
+}
 
 // n24h is the sort value for the ragasN24h column — nested under row.ragas,
 // so it cannot be read via a[sortKey] like the other numeric columns.
@@ -146,16 +146,14 @@ interface ColumnDef {
     key: SortKey;
     label: string;
     numeric?: boolean;
-    optional?: boolean;
-    /** The header is this icon alone; `label` stays its accessible name and `tooltip` (default: the label) its hover text. */
-    icon?: React.ReactNode;
-    tooltip?: string;
-    /**
-     * The words the header shows INSTEAD of the label, for a column whose cells hold a pair of figures
-     * (Web · API): the label stays the accessible name, hidden.
-     */
-    suffix?: string;
+    /** Centred, as the sources chip is. */
+    center?: boolean;
+    /** A second, quieter line under the header (the Web/API legend). */
+    legend?: React.ReactNode;
+    /** Left out while the pane is narrow (NARROW_HIDDEN), so the topic names keep their room. */
+    wideOnly?: boolean;
 }
+
 
 // Most-recent of lastFileUploadAt / lastTurnAt, as a timestamp (NaN if neither).
 function mergedActivityTs(row: KBRow): number {
@@ -273,7 +271,37 @@ function formatBytes(bytes: number): string {
     return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-const QUEUE_NAMES = ['rag-quick', 'rag-heavy', 'rag-batch'];
+type Filter = 'all' | 'shared' | 'global' | 'problems';
+
+const PAGE_SIZES = [20, 50, 100];
+
+/** Text and figures sort ascending first; counts, sizes and dates descending (largest, newest on top). */
+/** Names start A–Z, last sync starts with the most urgent (compareSyncUrgency ascending), counts start high. */
+function defaultAsc(key: SortKey): boolean {
+    return key === 'name' || key === 'ownerName' || key === 'lastSyncAt';
+}
+
+function matchesFilter(row: KBRow, filter: Filter): boolean {
+    switch (filter) {
+        case 'shared': return !row.isGlobal && !!row.shared;
+        case 'global': return row.isGlobal;
+        case 'problems': return severityOf(row) !== null;
+        default: return true;
+    }
+}
+
+/** Page numbers to show: the first, the last and the current one with its neighbours; null is a gap. */
+function pageWindow(page: number, count: number): (number | null)[] {
+    const keep = new Set([1, count, page - 1, page, page + 1].filter((p) => p >= 1 && p <= count));
+    const out: (number | null)[] = [];
+    let prev = 0;
+    for (const p of [...keep].sort((a, b) => a - b)) {
+        if (p - prev > 1) out.push(null);
+        out.push(p);
+        prev = p;
+    }
+    return out;
+}
 
 export interface KBOverviewDashboardProps {
     /**
@@ -282,27 +310,29 @@ export interface KBOverviewDashboardProps {
      * and public topics and their own. Absent = no entry.
      */
     onOpenRagSettings?: (kb: { id: string; name: string }) => void;
+    /**
+     * The admin console's section title row (SettingsSection `actions`): the auto-refresh toggle and
+     * the refresh button go there. Absent (a story, a test), they lead the list.
+     */
+    titleSlot?: HTMLElement | null;
 }
 
-export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDashboardProps) {
+export default function KBOverviewDashboard({ onOpenRagSettings, titleSlot }: KBOverviewDashboardProps) {
     const { t, language } = useTheme();
     const { removeTopicChats } = useChatHistory();
     const settingsSearch = useSettingsSearch();
     const { user } = useAuth();
+    const isMobile = useIsMobile();
     // Delete and transfer stay superadmin-only. Publishing does not: it sits on
     // adminChain server-side (POST /api/admin/kb/{id}/publish), so plain system
     // admins get that one action — and therefore the actions column — too.
     const canManage = user?.role === 'superadmin';
-    const canPublish = user?.role === 'admin' || user?.role === 'superadmin';
-    // The RAG configuration: system admins, on shared and public topics
-    // whatever their role in them, and on their own (kbaccess.SystemAdminMayOperate)
-    // — somebody else's topic nobody shares stays private, its evals would read
-    // its content.
-    const openRagSettings = canPublish ? onOpenRagSettings : undefined;
-    const showActions = canManage || canPublish;
+    const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+    const showActions = isSystemAdmin;
     const [deleteTarget, setDeleteTarget] = useState<KBRow | null>(null);
     const [publishTarget, setPublishTarget] = useState<KBRow | null>(null);
     const [transferTarget, setTransferTarget] = useState<KBRow | null>(null);
+    const [editingId, setEditingId] = useState<string | null>(null);
     const [actionBusy, setActionBusy] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [data, setData] = useState<OverviewResponse | null>(null);
@@ -313,20 +343,14 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
     const [sortKey, setSortKey] = useState<SortKey>('name');
     const [sortAsc, setSortAsc] = useState(true);
     const [search, setSearch] = useState('');
-    const [optionalVisible, setOptionalVisible] = useState<Record<string, boolean>>({
-        processingFileCount: false,
-        chatCount: false,
-        createdAt: false,
-        oldestFileAt: false,
-        staleShare: false,
-        lastSyncAt: false,
-        ragasN24h: false,
-    });
-    // The DS Checkbox is a Radix <button role="checkbox">, which IS a labelable
-    // element per HTML 4.10.4, so `Label htmlFor` + `Checkbox id` is a real
-    // label/control pair. React generates the ids so no two mounts collide.
+    const deferredSearch = useDeferredValue(search);
+    const [filter, setFilter] = useState<Filter>('all');
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(PAGE_SIZES[0]);
+    const [optionalVisible, setOptionalVisible] = useState<Record<string, boolean>>({});
     const autoRefreshId = useId();
     const columnIdPrefix = useId();
+    const pageSizeId = useId();
 
     const fetchData = useCallback(async () => {
         setRefreshing(true);
@@ -359,10 +383,9 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
     }, [deleteTarget, fetchData, removeTopicChats, t]);
 
     // Publishing flips visibility to 'public' and (server-side) forces
-    // is_published = false, so the row's badges change in two ways at once. The
-    // local patch keeps the row honest the instant the request returns; the
-    // refetch behind it reconciles the derived columns (owner is cleared on
-    // publish) without a page reload — same shape as confirmDelete above.
+    // is_published = false. The local patch keeps the row honest the instant the
+    // request returns; the refetch behind it reconciles the derived columns
+    // (owner is cleared on publish).
     const confirmPublish = useCallback(async () => {
         if (!publishTarget) return;
         setActionBusy(true);
@@ -408,10 +431,31 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
         return () => clearInterval(interval);
     }, [autoRefresh, fetchData]);
 
-    const sortedRows = useMemo(() => {
+    // The search narrows by name or owner; the counts on the chips follow it, so a chip
+    // never promises rows the list then does not show.
+    const searchedRows = useMemo(() => {
         if (!data) return [];
-        const needle = search.trim().toLowerCase();
-        const rows = data.rows.filter((r) => !needle || r.name.toLowerCase().includes(needle));
+        const needle = deferredSearch.trim().toLocaleLowerCase();
+        if (!needle) return data.rows;
+        return data.rows.filter((r) => r.name.toLocaleLowerCase().includes(needle)
+            || (r.ownerName ?? '').toLocaleLowerCase().includes(needle));
+    }, [data, deferredSearch]);
+
+    const counts = useMemo(() => {
+        const c = { all: searchedRows.length, shared: 0, global: 0, problems: 0 };
+        for (const r of searchedRows) {
+            if (matchesFilter(r, 'shared')) c.shared++;
+            if (r.isGlobal) c.global++;
+            if (severityOf(r) !== null) c.problems++;
+        }
+        return c;
+    }, [searchedRows]);
+
+    // Problems across every topic, whatever the search: the warning speaks for the instance.
+    const problemCount = useMemo(() => (data ? data.rows.filter((r) => severityOf(r) !== null).length : 0), [data]);
+
+    const sortedRows = useMemo(() => {
+        const rows = searchedRows.filter((r) => matchesFilter(r, filter));
         rows.sort((a, b) => {
             // 'lastActivity' is a synthetic column merging upload + message timestamps.
             if (sortKey === 'lastActivity') {
@@ -426,19 +470,15 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
                 const cmp = turnTotal(a) - turnTotal(b);
                 return sortAsc ? cmp : -cmp;
             }
-            // A pod on the previous image sends no count: that reads as 0, not as "unknown, last".
-            if (sortKey === 'injectionFlagged') {
-                const cmp = (a.injectionFlagged ?? 0) - (b.injectionFlagged ?? 0);
+            if (sortKey === 'status') {
+                const cmp = compareStatus(a, b);
                 return sortAsc ? cmp : -cmp;
             }
             // 'lastSyncAt' sorts by the same worst-kind severity the cell
-            // displays (never-succeeded > failing > ok), not the aggregate
-            // MAX(success) timestamp — see compareSyncUrgency.
+            // displays (never-succeeded > failing > ok) — see compareSyncUrgency.
             if (sortKey === 'lastSyncAt') {
                 return compareSyncUrgency(a, b, sortAsc);
             }
-            // 'ragasN24h' is nested under row.ragas, so it cannot go through
-            // the generic a[sortKey] lookup below.
             if (sortKey === 'ragasN24h') {
                 const an = ragasN24h(a);
                 const bn = ragasN24h(b);
@@ -454,314 +494,209 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
             if (av == null && bv == null) return 0;
             if (av == null) return 1;
             if (bv == null) return -1;
-            let cmp: number;
-            if (typeof av === 'number' && typeof bv === 'number') {
-                cmp = av - bv;
-            } else {
-                cmp = String(av).localeCompare(String(bv));
-            }
+            const cmp = typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv));
             return sortAsc ? cmp : -cmp;
         });
         return rows;
-    }, [data, sortKey, sortAsc, search]);
+    }, [searchedRows, filter, sortKey, sortAsc]);
 
-    const toggleSort = (key: SortKey) => {
+    const pageCount = Math.max(1, Math.ceil(sortedRows.length / pageSize));
+    const currentPage = Math.min(page, pageCount);
+    const pageRows = useMemo(
+        () => sortedRows.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+        [sortedRows, currentPage, pageSize],
+    );
+
+    const sortBy = (key: SortKey) => {
+        setPage(1);
         if (key === sortKey) {
             setSortAsc(!sortAsc);
         } else {
             setSortKey(key);
-            setSortAsc(true);
+            setSortAsc(defaultAsc(key));
         }
     };
 
-    const ALL_COLUMNS: ColumnDef[] = [
-        { key: 'name', label: t('colName') },
-        { key: 'ownerName', label: t('colOwner') },
-        { key: 'fileCount', label: t('kbListColSources'), numeric: true, icon: <FileText size={16} aria-hidden="true" /> },
-        { key: 'injectionFlagged', label: t('colSuspicious'), numeric: true, icon: <ShieldAlert size={16} aria-hidden="true" />, tooltip: t('colInjectionFlagged') },
-        { key: 'failedFileCount', label: t('colFailed'), numeric: true, icon: <XCircle size={16} aria-hidden="true" /> },
-        { key: 'totalSizeBytes', label: t('colSize'), numeric: true },
-        { key: 'activity', label: t('colActivity'), numeric: true, suffix: 'Web · API' },
-        { key: 'lastActivity', label: t('colLastActivity') },
-        { key: 'processingFileCount', label: t('colProcessing'), numeric: true, optional: true },
-        { key: 'chatCount', label: t('colChats'), numeric: true, optional: true },
-        { key: 'createdAt', label: t('colCreated'), optional: true },
-        { key: 'oldestFileAt', label: t('colOldestContent'), optional: true },
-        { key: 'staleShare', label: t('colStaleShare'), numeric: true, optional: true },
-        { key: 'lastSyncAt', label: t('colLastSync'), optional: true },
-        { key: 'ragasN24h', label: t('colRagas'), numeric: true, optional: true },
+    const FIXED_COLUMNS: ColumnDef[] = [
+        { key: 'name', label: t('kbColTopic') },
+        { key: 'status', label: t('kbColStatus') },
+        { key: 'fileCount', label: t('kbListColSources'), center: true },
+        { key: 'totalSizeBytes', label: t('colSize'), numeric: true, wideOnly: true },
+        {
+            key: 'activity', label: t('kbColUsage'), numeric: true,
+            legend: (
+                <span className="inline-flex items-center gap-1.5 text-xs font-normal text-on-surface-variant">
+                    <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />Web
+                    <span aria-hidden="true" className="size-1.5 rounded-full bg-tertiary" />API
+                </span>
+            ),
+        },
+        { key: 'lastActivity', label: t('kbColLastActive') },
     ];
-    // An optional column the settings search names shows while it does, whatever the picker says.
+    const OPTIONAL_COLUMNS: ColumnDef[] = [
+        { key: 'chatCount', label: t('colChats'), numeric: true },
+        { key: 'createdAt', label: t('colCreated') },
+        { key: 'oldestFileAt', label: t('colOldestContent') },
+        { key: 'staleShare', label: t('colStaleShare'), numeric: true },
+        { key: 'lastSyncAt', label: t('colLastSync') },
+        { key: 'ragasN24h', label: t('colRagas'), numeric: true },
+    ];
+    // An optional figure the settings search names shows while it does, whatever the picker says.
     const searched = (c: ColumnDef) => settingsSearch.filtering && c.label.toLocaleLowerCase().includes(settingsSearch.query);
-    const columns = ALL_COLUMNS.filter((c) => !c.optional || optionalVisible[c.key] || searched(c));
-    const optionalColumns = ALL_COLUMNS.filter((c) => c.optional);
+    const extraColumns = OPTIONAL_COLUMNS.filter((c) => optionalVisible[c.key] || searched(c));
+    const extraKeys = extraColumns.map((c) => c.key).join(',');
+    const columns = [...FIXED_COLUMNS, ...extraColumns];
 
-    // One ⋯ menu per row, as on every list of the app. isGlobal is the generated mirror of
-    // (visibility = 'public'), so !isGlobal is exactly "still private" — the only state Publish accepts
-    // (it answers 409 otherwise); the reverse direction lives in the global-KB admin tab. Delete and
-    // transfer stay superadmin-only. „RAG-Settings" leads: it leaves the console for the topic's
-    // RAG configuration page.
-    const rowActions = (row: KBRow): ActionMenuItem[] => {
-        const items: ActionMenuItem[] = [];
-        if (openRagSettings && (row.isGlobal || row.shared || (!!user && row.ownerId === user.id))) {
-            items.push({
-                label: t('kbAdvancedSettings'),
-                icon: <SlidersHorizontal size={16} aria-hidden="true" />,
-                opensPage: true,
-                onSelect: () => openRagSettings({ id: row.id, name: row.name }),
-            });
-        }
-        if (canPublish && !row.isGlobal) {
-            items.push({
-                label: t('kbActionPublish'),
-                icon: <Globe size={16} aria-hidden="true" />,
-                separatorBefore: items.length > 0,
-                onSelect: () => { setActionError(null); setPublishTarget(row); },
-            });
-        }
-        if (canManage && !row.isGlobal) {
-            items.push({
-                label: t('kbActionTransfer'),
-                icon: <UserCog size={16} aria-hidden="true" />,
-                onSelect: () => { setActionError(null); setTransferTarget(row); },
-            });
-        }
-        if (canManage) {
-            items.push({
-                label: t('kbActionDelete'),
-                icon: <Trash2 size={16} aria-hidden="true" />,
-                destructive: true,
-                separatorBefore: items.length > 0,
-                onSelect: () => { setActionError(null); setDeleteTarget(row); },
-            });
-        }
-        return items;
-    };
-
-    const renderCell = (row: KBRow, key: SortKey): React.ReactNode => {
-        switch (key) {
-            case 'name':
-                return (
-                    <>
-                        {row.name}
-                        {/* Only a public KB can be published: for a private one is_published is just its default (true). */}
-                        {row.isGlobal && <Badge tone="primary" className="ml-1.5">{t('globalBadge')}</Badge>}
-                        {row.isGlobal && (row.isPublished
-                            ? <Badge className="ml-1.5">{t('published')}</Badge>
-                            : <Badge tone="warning" className="ml-1.5" title={t('kbStagedHint')}>{t('kbStagedBadge')}</Badge>)}
-                    </>
-                );
-            case 'ownerName':
-                return row.ownerName ?? '—';
-            case 'fileCount':
-                return row.fileCount;
-            case 'injectionFlagged': {
-                // Files the ingest screening flagged: advisory, so a warning pill only when there are any.
-                const n = row.injectionFlagged ?? 0;
-                return n > 0 ? <Badge tone="warning">{n}</Badge> : 0;
-            }
-            case 'totalSizeBytes':
-                return formatBytes(row.totalSizeBytes);
-            case 'failedFileCount':
-                return (
-                    <>
-                        {row.failedFileCount > 0 && <AlertTriangle size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />}
-                        {row.failedFileCount}
-                    </>
-                );
-            case 'activity':
-                // Both numbers in the cell, web then API as the header says (no tooltip, no repeated words);
-                // the column still sorts by their sum.
-                return <span className="tabular-nums">{row.webTurns ?? 0} · {row.apiTurns ?? 0}</span>;
-            case 'processingFileCount':
-                return row.processingFileCount;
+    const staleDays = data?.staleDays ?? 180;
+    // One optional figure's cell. Stable while language and the stale threshold are, so the
+    // memoised rows keep their identity across unrelated state changes.
+    const renderExtra = useCallback((r: KBOverviewRowLike, key: string): ExtraCell => {
+        const row = r as KBRow;
+        switch (key as SortKey) {
             case 'chatCount':
-                return row.chatCount;
-            case 'lastActivity':
-                return formatRelative(mergedActivityIso(row), language);
+                return { content: row.chatCount, numeric: true };
             case 'createdAt':
-                return formatRelative(row.createdAt, language);
+                return { content: formatRelative(row.createdAt, language), title: row.createdAt };
             case 'oldestFileAt':
-                return formatRelative(row.oldestFileAt, language);
+                return { content: formatRelative(row.oldestFileAt, language), title: row.oldestFileAt };
             case 'staleShare':
-                return row.staleShare != null ? `${Math.round(row.staleShare * 100)}%` : '—';
-            case 'lastSyncAt': {
-                // W4-R9: with a per-kind breakdown, show the WORST kind
-                // (never-succeeded beats currently-failing beats healthy) so
-                // one healthy RSS feed cannot hide a git/Confluence source
-                // that has never synced. Falls back to the pre-Wave-4
-                // aggregate-only rendering when no breakdown is present.
-                const worst = worstSyncKind(row);
-                if (worst) {
-                    const neverSucceeded = !worst.syncSucceeded;
-                    const badge = neverSucceeded || worst.syncFailing;
-                    return (
-                        <>
-                            {badge && (
-                                <span
-                                    data-testid="kb-sync-failing-badge"
-                                    title={neverSucceeded ? t('syncNeverSucceeded') : t('kbSyncFailing')}
-                                >
-                                    <AlertTriangle size={14} style={{ verticalAlign: 'middle', marginRight: 4, color: 'var(--error-text)' }} />
-                                </span>
-                            )}
-                            {syncKindLabel(t, worst.kind)}: {worst.lastSyncAt ? formatRelative(worst.lastSyncAt, language) : '—'}
-                        </>
-                    );
-                }
-                if (!row.lastSyncAt) return '—';
-                // syncSucceeded=false means the shown time is only the last
-                // ATTEMPT (no success yet) — flag it the same way a currently
-                // failing streak (syncFailing) is flagged, so an operator does
-                // not read either as a healthy recent sync.
-                const failing = row.syncFailing || row.syncSucceeded === false;
-                return (
-                    <>
-                        {failing && (
-                            <span data-testid="kb-sync-failing-badge" title={t('kbSyncFailing')}>
-                                <AlertTriangle size={14} style={{ verticalAlign: 'middle', marginRight: 4, color: 'var(--error-text)' }} />
-                            </span>
-                        )}
-                        {formatRelative(row.lastSyncAt, language)}
-                    </>
-                );
-            }
+                return {
+                    content: row.staleShare != null ? `${Math.round(row.staleShare * 100)}%` : '—',
+                    numeric: true,
+                    title: `${row.staleFileCount ?? 0}/${row.fileCount} > ${staleDays}d`,
+                };
+            case 'lastSyncAt':
+                return { content: <SyncCell row={row} t={t} language={language} />, title: syncTooltip(row, t) };
             case 'ragasN24h':
-                return formatRagasCell(row);
+                return { content: formatRagasCell(row), numeric: true, title: t('colRagasTooltip') };
             default:
-                return null;
+                return { content: null };
         }
+    }, [language, staleDays, t]);
+
+    const rowsById = useMemo(() => new Map((data?.rows ?? []).map((r) => [r.id, r])), [data]);
+    const onAction = useCallback((action: RowAction, id: string) => {
+        const row = rowsById.get(id);
+        if (!row) return;
+        setActionError(null);
+        switch (action) {
+            case 'edit': setEditingId(id); break;
+            case 'rag': onOpenRagSettings?.({ id, name: row.name }); break;
+            case 'publish': setPublishTarget(row); break;
+            case 'transfer': setTransferTarget(row); break;
+            case 'delete': setDeleteTarget(row); break;
+        }
+    }, [rowsById, onOpenRagSettings]);
+
+    // What the ⋯ menu offers for a row. „Bearbeiten" and „RAG-Settings": system admins, on global
+    // and shared topics and their own (kbaccess.SystemAdminMayOperate) — somebody else's topic
+    // nobody shares stays private. Publish: private topics only (the endpoint answers 409
+    // otherwise; the way back lives in „Globale Themen"). Transfer and delete: superadmins.
+    const allowedFor = (row: KBRow): string => {
+        const out: RowAction[] = [];
+        const operable = isSystemAdmin && (row.isGlobal || !!row.shared || (!!user && row.ownerId === user.id));
+        if (operable) out.push('edit');
+        if (operable && onOpenRagSettings) out.push('rag');
+        if (isSystemAdmin && !row.isGlobal) out.push('publish');
+        if (canManage && !row.isGlobal) out.push('transfer');
+        if (canManage) out.push('delete');
+        return out.join(',');
     };
+
+    const sortLabel = (key: SortKey) => [...FIXED_COLUMNS, ...OPTIONAL_COLUMNS, { key: 'ownerName' as SortKey, label: t('colOwner') }]
+        .find((c) => c.key === key)?.label ?? key;
+    const sortOptions: SortKey[] = ['name', 'ownerName', 'status', 'fileCount', 'totalSizeBytes', 'activity', 'lastActivity'];
+
+    const filterOptions = [
+        { value: 'all', label: t('kbFilterAll'), count: counts.all },
+        { value: 'shared', label: t('kbFilterShared'), count: counts.shared },
+        { value: 'global', label: t('kbFilterGlobal'), count: counts.global },
+        { value: 'problems', label: t('kbFilterProblems'), count: counts.problems },
+    ];
+
+    const changeFilter = (next: string) => { setFilter(next as Filter); setPage(1); };
+
+    const firstShown = sortedRows.length === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+    const lastShown = Math.min(currentPage * pageSize, sortedRows.length);
 
     return (
-        <DashboardLayout
-            /* This page is NESTED: AdminUI.tsx renders it inside its own
-             * <header><h1>Admin Dashboard</h1>, so a second <h1> here gave the
-             * admin area two top-level headings. `headingLevel` (design system
-             * v0.24.0, card KI-743) puts the page title one level down, where
-             * the document outline says it belongs. The KI-714 workaround that
-             * used to sit on this call site — `[&>header_h1]:m-0
-             * [&>header_p]:m-0`, neutralising index.css's `@layer base` h1-h6/p
-             * `margin: revert` — is gone with the same release: PageHeader now
-             * carries `m-0` on its heading and description itself. The story's
-             * CSSOM oracle still asserts the computed 0px, so the guarantee is
-             * pinned on the component instead of on this line. */
-            headingLevel={2}
-            // The admin console's section pane sets the insets, as for every other section.
-            className="max-w-none p-0 md:p-0"
-            title={t('adminTabKbOverview')}
-            toolbar={
-                <ListToolbar
-                    search={
-                        <Input
-                            type="text"
-                            value={search}
-                            onChange={(e) => setSearch(e.target.value)}
-                            placeholder={t('kbSearchPlaceholder')}
-                            aria-label={t('kbSearchPlaceholder')}
-                            leadingIcon={<Search size={16} />}
-                            className={COMPACT_INPUT}
-                        />
-                    }
-                    filters={
-                        /* Replaces a hand-built popover: a raw <button>
-                         * trigger, an absolutely positioned `role="menu"` div
-                         * and a `document.mousedown` listener in a useEffect to
-                         * close it. The DS Popover (Radix) owns the open state,
-                         * `aria-expanded`, the outside-click dismissal, Escape
-                         * and focus return — so the `columnsMenuOpen` state and
-                         * the `columnsMenuRef` effect are both gone.
-                         *
-                         * `FilterMenu` would have been the DS's toolbar
-                         * dropdown, but it is strictly SINGLE-select
-                         * (`value`/`defaultValue`/`onChange`) and this is a
-                         * multi-select column picker, so Popover + Checkbox is
-                         * the sanctioned composition instead. */
+        // No page title of its own: the admin console's section heading names it (as on „Globale Themen").
+        <Stack gap="md" className="@container/kbo">
+            <TitleActions slot={titleSlot}>
+                <div className="flex items-center gap-2">
+                    <Checkbox id={autoRefreshId} checked={autoRefresh} onCheckedChange={(next) => setAutoRefresh(next === true)} />
+                    <Label htmlFor={autoRefreshId} className="cursor-pointer whitespace-nowrap">{t('kbAutoRefresh')}</Label>
+                </div>
+                <IconAction label={t('refresh')} variant="outline" onClick={fetchData} disabled={refreshing}>
+                    {refreshing ? <Spinner size="sm" label={t('loading')} /> : <RefreshCw size={16} aria-hidden="true" />}
+                </IconAction>
+            </TitleActions>
+            {error && (
+                <Alert tone="error" live="assertive">
+                    <AlertDescription>{error}</AlertDescription>
+                </Alert>
+            )}
+            {problemCount > 0 && filter !== 'problems' && (
+                <Alert tone="warning" layout="row" icon={<AlertTriangle />}>
+                    <AlertDescription>
+                        {t(isMobile ? 'kbProblemsNoticeShort' : 'kbProblemsNotice')
+                            .replace('{n}', String(problemCount))
+                            .replace('{total}', String(data?.rows.length ?? 0))}
+                    </AlertDescription>
+                    <AlertAction>
+                        <Button variant="ghost" size="sm" className="font-semibold" onClick={() => changeFilter('problems')}>{t('kbProblemsShowOnly')}</Button>
+                    </AlertAction>
+                </Alert>
+            )}
+            {/* One row, as in „Globale Themen": search and the filter chips, sort and figures at its end; it wraps on a narrow pane. */}
+            <div className="flex flex-wrap items-center gap-3">
+                {/* The DS Input fills its parent: this box sets its width. */}
+                <div className="w-full @[44rem]/kbo:w-72">
+                    <Input
+                        type="search"
+                        value={search}
+                        onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                        placeholder={t('kbOverviewSearchPlaceholder')}
+                        aria-label={t('kbOverviewSearchPlaceholder')}
+                        leadingIcon={<Search size={16} />}
+                        className={COMPACT_INPUT}
+                    />
+                </div>
+                <FilterChips aria-label={t('kbFilterLabel')} options={filterOptions} value={filter} onValueChange={changeFilter} />
+                <div className="ml-auto flex items-center gap-2">
+                    <FilterMenu
+                        label={t('kbSortBy')}
+                        showValue
+                        options={sortOptions.map((k) => ({ value: k, label: sortLabel(k) }))}
+                        value={sortOptions.includes(sortKey) ? sortKey : 'name'}
+                        defaultValue="name"
+                        onChange={(v) => { setPage(1); setSortKey(v as SortKey); setSortAsc(defaultAsc(v as SortKey)); }}
+                    />
+                    {!isMobile && (
                         <Popover>
-                            {/* The trigger is 36px, the height of the compact search field next to it. */}
                             <PopoverTrigger asChild>
-                                <Button variant="outline" size="sm" className="h-9" aria-label={t('columnsToggle')}>
-                                    {t('columnsToggle')} <ChevronDown size={15} aria-hidden="true" />
+                                <Button variant="outline" size="sm">
+                                    {t('kbMetricsToggle')} <ChevronDown size={16} aria-hidden="true" />
                                 </Button>
                             </PopoverTrigger>
                             <PopoverContent align="end" className="w-auto min-w-[180px] p-2">
                                 <Stack gap="sm">
-                                    {optionalColumns.map((c) => (
+                                    {OPTIONAL_COLUMNS.map((c) => (
                                         <div key={c.key} className="flex items-center gap-2">
                                             <Checkbox
                                                 id={`${columnIdPrefix}-${c.key}`}
                                                 checked={!!optionalVisible[c.key]}
                                                 onCheckedChange={(next) => setOptionalVisible((prev) => ({ ...prev, [c.key]: next === true }))}
                                             />
-                                            <Label htmlFor={`${columnIdPrefix}-${c.key}`} className="cursor-pointer">
-                                                {c.label}
-                                            </Label>
+                                            <Label htmlFor={`${columnIdPrefix}-${c.key}`} className="cursor-pointer">{c.label}</Label>
                                         </div>
                                     ))}
                                 </Stack>
                             </PopoverContent>
                         </Popover>
-                    }
-                />
-            }
-            actions={
-                <>
-                    <div className="flex items-center gap-2">
-                        {/* Checkbox, not Switch: this replaces a native
-                          * checkbox one-for-one, and turning it into a Switch
-                          * would be a semantic and visual change this card has
-                          * no mandate for. Flagged as an open question — the
-                          * value DOES apply immediately, which is the case
-                          * Switch exists for. */}
-                        <Checkbox
-                            id={autoRefreshId}
-                            checked={autoRefresh}
-                            onCheckedChange={(next) => setAutoRefresh(next === true)}
-                        />
-                        <Label htmlFor={autoRefreshId} className="cursor-pointer">
-                            {t('kbAutoRefresh')}
-                        </Label>
-                    </div>
-                    <Button onClick={fetchData} disabled={refreshing}>
-                        {refreshing
-                            ? <Spinner size="sm" label={t('loading')} />
-                            : <RefreshCw size={16} aria-hidden="true" />}
-                        {t('refresh')}
-                    </Button>
-                </>
-            }
-            stats={
-                <>
-                    {QUEUE_NAMES.map((q) => {
-                        const s = data?.queueSummary?.[q] ?? { waiting: 0, active: 0, failed: 0 };
-                        return (
-                            <Card key={q} className="p-4">
-                                <div className="mb-1 text-sm text-on-surface-variant">{q}</div>
-                                <div className="flex gap-4">
-                                    <span title={t('queueWaiting')} className="inline-flex items-center gap-1">
-                                        <Hourglass size={14} aria-hidden="true" /> {s.waiting}
-                                    </span>
-                                    <span title={t('queueActive')} className="inline-flex items-center gap-1">
-                                        <Play size={14} aria-hidden="true" /> {s.active}
-                                    </span>
-                                    <span
-                                        title={t('queueFailed')}
-                                        className={cn('inline-flex items-center gap-1', s.failed > 0 && 'text-error')}
-                                    >
-                                        <XCircle size={14} aria-hidden="true" /> {s.failed}
-                                    </span>
-                                </div>
-                            </Card>
-                        );
-                    })}
-                </>
-            }
-        >
-            {error && (
-                <Alert tone="error" live="assertive">
-                    <AlertDescription>{error}</AlertDescription>
-                </Alert>
-            )}
+                    )}
+                </div>
+            </div>
             {loading && (
                 <div className="flex items-center gap-2 text-on-surface-variant">
                     <Spinner size="sm" label={t('loading')} />
@@ -769,10 +704,27 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
                 </div>
             )}
 
-            {!loading && data && (
-                // The DS table in a framed container, like the lists of the app (rounded border, hover-tinted
-                // rows); it scrolls sideways inside the frame when the columns do not fit.
-                <Table variant="grid" containerClassName="rounded-xl border border-outline-variant">
+            {!loading && data && (isMobile ? (
+                pageRows.length === 0
+                    ? <p className="text-on-surface-variant">{t('kbNoKnowledgeBases')}</p>
+                    : (
+                        <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label={t('adminTabKbOverview')}>
+                            {pageRows.map((row) => (
+                                <KbOverviewCard
+                                    key={row.id}
+                                    row={row}
+                                    sizeLabel={formatBytes(row.totalSizeBytes)}
+                                    lastActivity={formatRelative(mergedActivityIso(row), language)}
+                                    allowed={allowedFor(row)}
+                                    onAction={onAction}
+                                    showActions={showActions}
+                                    t={t}
+                                />
+                            ))}
+                        </ul>
+                    )
+            ) : (
+                <Table>
                     <TableHeader>
                         <TableRow className="hover:bg-transparent">
                             {columns.map((c) => (
@@ -780,26 +732,16 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
                                     key={c.key}
                                     wrap="words"
                                     aria-sort={sortKey === c.key ? (sortAsc ? 'ascending' : 'descending') : undefined}
-                                    className={`whitespace-nowrap ${c.numeric ? 'text-right' : 'text-left'}`}
+                                    className={cn('whitespace-nowrap', c.numeric ? 'text-right' : c.center ? 'text-center' : 'text-left', c.wideOnly && NARROW_HIDDEN)}
                                 >
                                     {/* The header's name is a button: it is what the keyboard reaches and activates to sort. */}
-                                    <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-auto p-0 font-semibold"
-                                        title={c.icon ? (c.tooltip ?? c.label) : undefined}
-                                        onClick={() => toggleSort(c.key)}
-                                    >
-                                        {c.icon
-                                            // An icon-only header keeps its name for screen readers.
-                                            ? <><span className="sr-only">{c.label}</span><span className="inline-flex align-middle">{c.icon}</span></>
-                                            : c.suffix
-                                                // The pair of figures names itself; „Aktivität" would only widen the column.
-                                                ? <><span className="sr-only">{c.label}</span>{c.suffix}</>
-                                                : c.label}
-                                        {sortKey === c.key ? (sortAsc ? ' ▲' : ' ▼') : ''}
+                                    <Button type="button" variant="ghost" size="sm" className="h-auto gap-1 p-0 font-medium text-on-surface hover:bg-transparent" onClick={() => sortBy(c.key)}>
+                                        {c.label}
+                                        {sortKey === c.key
+                                            ? (sortAsc ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />)
+                                            : <ChevronsUpDown size={14} aria-hidden="true" className="text-outline" />}
                                     </Button>
+                                    {c.legend ? <div>{c.legend}</div> : null}
                                 </TableHead>
                             ))}
                             {showActions && (
@@ -810,61 +752,88 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
                         </TableRow>
                     </TableHeader>
                     <TableBody>
-                        {sortedRows.map((row) => {
-                            const hasFailed = row.failedFileCount > 0;
-                            const actions = rowActions(row);
-                            return (
-                                <TableRow key={row.id} className={hasFailed ? 'bg-error/5' : undefined}>
-                                    {columns.map((c, idx) => {
-                                        const classes = [c.numeric ? 'text-right' : 'text-left'];
-                                        // The name is the one free-text column; letting it wrap is what keeps a
-                                        // long KB name from widening the table past its frame.
-                                        // The free-text columns (name, and the relative dates) may wrap; the figures never do.
-                                        classes.push(c.key === 'name' ? 'min-w-[9rem]' : c.key === 'lastActivity' ? 'min-w-[5.5rem]' : 'whitespace-nowrap');
-                                        if (c.key === 'failedFileCount' && hasFailed) classes.push('text-error');
-                                        if (c.key === 'processingFileCount' && row.processingFileCount > 0) classes.push('text-primary');
-                                        if (idx === 0 && hasFailed) classes.push('border-l-[3px] border-error');
-                                        // Tooltips only carry what a cell cannot show: the exact timestamp behind a
-                                        // relative date, the fraction behind a percentage. (Activity, last activity
-                                        // and the suspicious-file count have none.)
-                                        const title = c.key === 'createdAt'
-                                            ? row.createdAt
-                                            : c.key === 'oldestFileAt'
-                                                ? row.oldestFileAt
-                                                : c.key === 'staleShare'
-                                                    ? `${row.staleFileCount ?? 0}/${row.fileCount} > ${data?.staleDays ?? 180}d`
-                                                    : c.key === 'lastSyncAt'
-                                                        ? syncTooltip(row, t)
-                                                        : c.key === 'ragasN24h'
-                                                            ? t('colRagasTooltip')
-                                                            : undefined;
-                                        return (
-                                            <TableCell key={c.key} wrap={c.key === 'name' || c.key === 'lastActivity' ? 'words' : undefined} className={classes.join(' ')} title={title}>
-                                                {renderCell(row, c.key)}
-                                            </TableCell>
-                                        );
-                                    })}
-                                    {showActions && (
-                                        <TableCell className="text-right">
-                                            <ActionMenu
-                                                label={`${t('kbActions')}: ${row.name}`}
-                                                actions={actions}
-                                                align="end"
-                                            />
-                                        </TableCell>
-                                    )}
-                                </TableRow>
-                            );
-                        })}
-                        {sortedRows.length === 0 && (
+                        {pageRows.map((row) => (
+                            <KbOverviewTableRow
+                                key={row.id}
+                                row={row}
+                                sizeLabel={formatBytes(row.totalSizeBytes)}
+                                lastActivity={formatRelative(mergedActivityIso(row), language)}
+                                extraKeys={extraKeys}
+                                renderExtra={renderExtra}
+                                allowed={allowedFor(row)}
+                                onAction={onAction}
+                                showActions={showActions}
+                                t={t}
+                            />
+                        ))}
+                        {pageRows.length === 0 && (
                             <TableRow>
                                 <TableCell colSpan={columns.length + (showActions ? 1 : 0)}>{t('kbNoKnowledgeBases')}</TableCell>
                             </TableRow>
                         )}
                     </TableBody>
                 </Table>
+            ))}
+
+            {!loading && data && sortedRows.length > 0 && (
+                <nav aria-label={t('kbPagination')} className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 text-sm text-on-surface-variant">
+                        <span>
+                            {t('kbPageRange')
+                                .replace('{from}', String(firstShown))
+                                .replace('{to}', String(lastShown))
+                                .replace('{total}', String(sortedRows.length))}
+                        </span>
+                        {!isMobile && (
+                            <span className="flex items-center gap-2">
+                                <label htmlFor={pageSizeId}>{t('kbPageSize')}</label>
+                                <select
+                                    id={pageSizeId}
+                                    value={pageSize}
+                                    onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
+                                    className={cn(fieldVariants(), 'h-9 w-20 px-2')}
+                                >
+                                    {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
+                                </select>
+                            </span>
+                        )}
+                    </div>
+                    {pageCount > 1 && (
+                        <div className="flex items-center gap-1">
+                            <IconAction label={t('kbPagePrev')} variant="outline" size="icon" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>
+                                <ChevronLeft size={16} aria-hidden="true" />
+                            </IconAction>
+                            {isMobile
+                                ? <span className="px-2 text-sm text-on-surface-variant">{t('kbPageOf').replace('{page}', String(currentPage)).replace('{count}', String(pageCount))}</span>
+                                : pageWindow(currentPage, pageCount).map((p, i) => (p === null
+                                    ? <span key={`gap-${i}`} aria-hidden="true" className="px-1 text-on-surface-variant">…</span>
+                                    : (
+                                        <Button
+                                            key={p}
+                                            size="sm"
+                                            variant={p === currentPage ? 'default' : 'ghost'}
+                                            aria-current={p === currentPage ? 'page' : undefined}
+                                            aria-label={t('kbPageN').replace('{page}', String(p))}
+                                            onClick={() => setPage(p)}
+                                            className="min-w-9 tabular-nums"
+                                        >
+                                            {p}
+                                        </Button>
+                                    )))}
+                            <IconAction label={t('kbPageNext')} variant="outline" size="icon" disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)}>
+                                <ChevronRight size={16} aria-hidden="true" />
+                            </IconAction>
+                        </div>
+                    )}
+                </nav>
             )}
 
+            {editingId && (
+                <AdminKbSettingsDialog
+                    kbId={editingId}
+                    onClose={() => { setEditingId(null); void fetchData(); }}
+                />
+            )}
             {deleteTarget && (
                 <KbDeleteDialog
                     kbName={deleteTarget.name}
@@ -898,6 +867,42 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
                     onConfirm={confirmTransfer}
                 />
             )}
-        </DashboardLayout>
+        </Stack>
     );
+}
+
+type KBOverviewRowLike = Parameters<React.ComponentProps<typeof KbOverviewTableRow>['renderExtra']>[0];
+
+/**
+ * The „Letzte Synchronisierung" figure: with a per-kind breakdown, the WORST kind (never
+ * succeeded beats currently failing beats healthy), so one healthy RSS feed cannot hide a
+ * git/Confluence source that has never synced; else the aggregate.
+ */
+function SyncCell({ row, t, language }: { row: KBRow; t: (key: string) => string; language: Parameters<typeof formatRelative>[1] }) {
+    const worst = worstSyncKind(row);
+    const icon = (title: string) => (
+        <span data-testid="kb-sync-failing-badge" title={title} className="mr-1 inline-flex align-middle text-error">
+            <AlertTriangle size={14} aria-hidden="true" />
+        </span>
+    );
+    if (worst) {
+        const neverSucceeded = !worst.syncSucceeded;
+        return (
+            <>
+                {(neverSucceeded || worst.syncFailing) && icon(neverSucceeded ? t('syncNeverSucceeded') : t('kbSyncFailing'))}
+                {syncKindLabel(t, worst.kind)}: {worst.lastSyncAt ? formatRelative(worst.lastSyncAt, language) : '—'}
+            </>
+        );
+    }
+    if (!row.lastSyncAt) return <>—</>;
+    // syncSucceeded=false means the time is only the last ATTEMPT: flagged like a failing streak.
+    const failing = row.syncFailing || row.syncSucceeded === false;
+    return <>{failing && icon(t('kbSyncFailing'))}{formatRelative(row.lastSyncAt, language)}</>;
+}
+
+/** The refresh controls: on the console's section title row when it offers one, else above the list. */
+function TitleActions({ slot, children }: { slot?: HTMLElement | null; children: ReactNode }) {
+    return slot
+        ? createPortal(children, slot)
+        : <div className="flex items-center justify-end gap-3">{children}</div>;
 }
