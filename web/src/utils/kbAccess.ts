@@ -11,6 +11,9 @@ import type { FileEntry, KbCapabilities, KbRole, KnowledgeBase } from '../types'
  *   2. public KB + system role admin -> admin (owner with an owner row)
  *   3. a kb_members row              -> that role
  *
+ * Where the response carries `effectiveRole` (the server's resolution), that answer wins: the
+ * server also makes a system admin admin of a SHARED topic, which a row alone does not show.
+ *
  * Rule 2 must stay ahead of rule 3, exactly as on the server: a system admin
  * who joined a public topic holds a `view` row (myRole 'view'), and that row
  * must not demote them — they keep managing the topic after joining.
@@ -20,9 +23,12 @@ import type { FileEntry, KbCapabilities, KbRole, KnowledgeBase } from '../types'
  * system admin curating a public KB arrives here with no myRole (not joined)
  * or 'view' (joined) while the server grants them admin.
  */
-export function hasKbAdminRole(kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'previewRole'>, systemRole?: string): boolean {
+export function hasKbAdminRole(kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'previewRole' | 'effectiveRole'>, systemRole?: string): boolean {
   // A preview row is the previewed role's (view or edit), whoever looks.
   if (kb.previewRole) return false;
+  // The server's own resolution, where the response carries it (GET /api/kb/{id}): it also knows
+  // the rungs this mirror cannot see from a row, such as a system admin on a shared topic.
+  if (kb.effectiveRole) return kb.effectiveRole === 'admin' || kb.effectiveRole === 'owner';
   if (systemRole === 'superadmin') return true;
   if ((kb.isGlobal || kb.visibility === 'public') && systemRole === 'admin') return true;
   return kb.myRole === 'admin' || kb.myRole === 'owner';
@@ -37,7 +43,7 @@ export function hasKbAdminRole(kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | '
  * the legacy owner column for a row that arrives without myRole.
  */
 export function canOpenKbTopicSettings(
-  kb: Pick<KnowledgeBase, 'userId' | 'myRole' | 'isGlobal' | 'visibility' | 'previewRole'>,
+  kb: Pick<KnowledgeBase, 'userId' | 'myRole' | 'isGlobal' | 'visibility' | 'previewRole' | 'effectiveRole'>,
   systemRole?: string,
   userId?: string,
 ): boolean {

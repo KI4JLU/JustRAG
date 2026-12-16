@@ -62,31 +62,42 @@ func TestEffectiveRole(t *testing.T) {
 		memberRole  string // Zeile in kb_members, "" = keine
 		isGlobal    bool
 		isPublished bool
+		shared      bool // KnowledgeBase.Shared (kbaccess.SharedSQL)
 		required    string
 		wantStatus  int
 		wantRole    string
 	}{
-		{"superadmin_on_foreign_private", "superadmin", "", false, false, "owner", 200, "owner"},
-		{"owner_row", "user", "owner", false, false, "owner", 200, "owner"},
-		{"admin_row_denied_owner_gate", "user", "admin", false, false, "owner", 403, ""},
-		{"admin_row_passes_admin_gate", "user", "admin", false, false, "admin", 200, "admin"},
-		{"edit_row_denied_admin_gate", "user", "edit", false, false, "admin", 403, ""},
-		{"edit_row_passes_edit_gate", "user", "edit", false, false, "edit", 200, "edit"},
-		{"view_row_denied_edit_gate", "user", "view", false, false, "edit", 403, ""},
-		{"stranger_private", "user", "", false, false, "view", 403, ""},
-		{"sysadmin_on_public", "admin", "", true, true, "admin", 200, "admin"},
-		{"sysadmin_on_unpublished_public", "admin", "", true, false, "admin", 200, "admin"},
-		{"user_on_published_public", "user", "", true, true, "view", 200, "view"},
-		{"user_on_published_public_denied_edit", "user", "", true, true, "edit", 403, ""},
-		{"user_on_unpublished_public", "user", "", true, false, "view", 403, ""},
-		{"member_row_beats_public_implicit", "user", "edit", true, true, "edit", 200, "edit"},
-		{"apiuser_on_published_public", "api-user", "", true, true, "view", 200, "view"},
+		{"superadmin_on_foreign_private", "superadmin", "", false, false, false, "owner", 200, "owner"},
+		{"owner_row", "user", "owner", false, false, false, "owner", 200, "owner"},
+		{"admin_row_denied_owner_gate", "user", "admin", false, false, false, "owner", 403, ""},
+		{"admin_row_passes_admin_gate", "user", "admin", false, false, false, "admin", 200, "admin"},
+		{"edit_row_denied_admin_gate", "user", "edit", false, false, false, "admin", 403, ""},
+		{"edit_row_passes_edit_gate", "user", "edit", false, false, false, "edit", 200, "edit"},
+		{"view_row_denied_edit_gate", "user", "view", false, false, false, "edit", 403, ""},
+		{"stranger_private", "user", "", false, false, false, "view", 403, ""},
+		{"sysadmin_on_public", "admin", "", true, true, false, "admin", 200, "admin"},
+		{"sysadmin_on_unpublished_public", "admin", "", true, false, false, "admin", 200, "admin"},
+		{"user_on_published_public", "user", "", true, true, false, "view", 200, "view"},
+		{"user_on_published_public_denied_edit", "user", "", true, true, false, "edit", 403, ""},
+		{"user_on_unpublished_public", "user", "", true, false, false, "view", 403, ""},
+		{"member_row_beats_public_implicit", "user", "edit", true, true, false, "edit", 200, "edit"},
+		{"apiuser_on_published_public", "api-user", "", true, true, false, "view", 200, "view"},
+		// A shared private KB: a system admin reaches it as admin, as on a
+		// public KB; nobody else gains anything from the sharing.
+		{"sysadmin_on_shared_passes_admin_gate", "admin", "", false, false, true, "admin", 200, "admin"},
+		{"sysadmin_on_shared_denied_owner_gate", "admin", "", false, false, true, "owner", 403, ""},
+		{"sysadmin_view_row_on_shared_not_demoted", "admin", "view", false, false, true, "admin", 200, "admin"},
+		{"sysadmin_owner_row_on_shared", "admin", "owner", false, false, true, "owner", 200, "owner"},
+		{"sysadmin_on_unshared_private", "admin", "", false, false, false, "view", 403, ""},
+		{"user_on_shared_without_row", "user", "", false, false, true, "view", 403, ""},
+		{"apiuser_on_shared_without_row", "api-user", "", false, false, true, "view", 403, ""},
+		{"superadmin_on_shared", "superadmin", "", false, false, true, "owner", 200, "owner"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			store := &mockStore{
 				kb: &kbaccess.KnowledgeBase{
-					ID: kbID, IsGlobal: tt.isGlobal, IsPublished: tt.isPublished,
+					ID: kbID, IsGlobal: tt.isGlobal, IsPublished: tt.isPublished, Shared: tt.shared,
 				},
 				role: tt.memberRole,
 			}

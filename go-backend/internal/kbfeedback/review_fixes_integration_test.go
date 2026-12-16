@@ -26,7 +26,7 @@ func insertUserWithRole(t *testing.T, pool *pgxpool.Pool, prefix, sysRole string
 }
 
 // Oracle: kbaccess.EffectiveRole — a superadmin is owner of every topic and
-// a system admin admin of every public one, member row or not: a lower row
+// a system admin admin of every public or shared one, member row or not: a lower row
 // (the view row a join writes) does not demote them. The package's counting rule leaves out
 // exactly the people whose effective role is admin or owner, for ratings,
 // answer feedback, reminders and the per-user check alike.
@@ -89,8 +89,15 @@ func TestImplicitManagersDoNotCount(t *testing.T) {
 	if ok, _ := store.FeedbackCounts(ctx, pub.kb, viewerAdmin); ok {
 		t.Error("a system admin who joined (view membership) counts on a public topic")
 	}
+	// The private fixture topic has members besides its owner, so it is
+	// shared: a system admin holds the admin rung there too. Once nobody
+	// shares it, EffectiveRole gives them nothing and they count.
+	if ok, _ := store.FeedbackCounts(ctx, f.kb, sysadmin); ok {
+		t.Error("a system admin counts on a shared private topic")
+	}
+	exec(t, pool, `DELETE FROM kb_members WHERE kb_id = $1::uuid AND role <> 'owner'`, f.kb)
 	if ok, _ := store.FeedbackCounts(ctx, f.kb, sysadmin); !ok {
-		t.Error("a system admin does not count on a private topic (EffectiveRole gives them nothing there)")
+		t.Error("a system admin does not count on a private topic nobody shares (EffectiveRole gives them nothing there)")
 	}
 }
 

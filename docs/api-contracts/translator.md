@@ -16,6 +16,10 @@ Every model call (translate, rephrase, detect, suggest) uses the deployment-wide
 
 Translator languages (menu order): `en-gb`, `en-us`, `de`, `uk`, `fr`, `es`, `it`, `nl`, `pl`, `pt`, `ru`, `zh`, `ja`. A language a model reports is normalised (case, region; plain `en` is `en-gb`); anything else is `null`.
 
+Markup and code keep their form: translate and rephrase tell the model to change only the human-readable text (text between tags, `alt`/`title`/`placeholder`/`aria-label` values, comments, user-facing strings) and to keep tags, attributes, entity references, code, URLs, line breaks and indentation exactly, never converting to Markdown.
+
+A text's language is the language of its human-readable prose. Detect, translate and rephrase tell the model to judge it by sentences, headings, text between tags, comments and string literals, and to ignore markup, tag and attribute names, programming keywords, identifiers, file names and URLs, which are English by convention: an HTML page or a piece of code with German copy is German. A text that mixes languages is in the language most of its prose is in; an English heading or menu over German body text does not make it English. A client that detects before translating should send that prose as the detect sample, the longest pieces first, not the first characters of the markup (the web app does, `languageSample.ts`).
+
 Glossary term languages: `de`, `en`, `uk`, `fr`, `es`, `it`. Both English variants use the `en` terms.
 
 ## Text requests

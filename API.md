@@ -302,7 +302,8 @@ session routes:
   resolves it — unlike `myRole` also for an implicit role.
 - `roleOrigin`: where that role comes from — `member` (a `kb_members` row),
   `public` (a published public KB, no row), `systemAdmin` (a system admin on a
-  public KB, also when they joined it: their `view` row does not lower their
+  public KB or a shared one — another member besides the owner —, also when
+  they joined it or were invited: their `view` row does not lower their
   `admin` role; a KB admin or owner row of theirs is `member`), `superadmin`.
 - `roleGrantedBy`: `{firstName, lastName, username, role}` of whoever added
   the caller's `kb_members` row (`role`: their own role on the KB now, `null`
@@ -316,7 +317,7 @@ session routes:
 #### Previewing a KB as another role
 
 A KB admin or owner (effective role `admin` or `owner`, which includes a
-superadmin and a system admin on a public KB) can see a KB the way a viewer
+superadmin and a system admin on a public or shared KB) can see a KB the way a viewer
 or editor sees it by sending the header **`X-KB-Preview-Role: view`** or
 **`edit`** on any `/kb/{id}/…` request. The request is then served as that
 role: role gates, `capabilities`, source lists and citation stripping are
@@ -382,8 +383,8 @@ What is withheld, per surface:
 | `POST /api/v1/kb/{id}/mcp` (`ask_kb`) | `structuredContent.sources` is `[]`; markers removed from the answer text |
 | `POST /openai/v1/chat/completions` | no `context.citations`, no `annotations`, markers removed from the content (streaming and not) |
 
-Always visible: KB owner, KB admin, superadmin, system admin on a public KB
-(they always hold `seeCitations`). Not covered: `/api/v1/kb/{id}/research`,
+Always visible: KB owner, KB admin, superadmin, system admin on a public or
+shared KB (they always hold `seeCitations`). Not covered: `/api/v1/kb/{id}/research`,
 whose report is returned to the caller as it is and stored nowhere (it is
 not filtered), and the
 generated-content (`generate/*`) routes, which still name their sources, and
@@ -436,7 +437,7 @@ A private topic becomes public through a proposal (internal/kbpublication). Befo
 | GET | `/kb/{id}/publication/review` | KB view |
 | POST | `/kb/{id}/publication/review` | KB view |
 
-- **Rating.** `PUT /kb/{id}/rating` `{stars: 1..5, comment?}` (comment ≤ 2000 characters) stores the caller's one rating of the whole topic, replacing an earlier one; only someone with an own chat in the topic (previews not counted) may rate it, everyone else gets `403 rating_requires_use`, and on a published public topic only a member (`403 kb_join_required` otherwise; `GET` reports it as `joinRequired: true`); a self-joined reader of a staged topic cannot rate it until it is published again (`403 kb_not_published_readonly`; `GET` reports it as `notPublishedReadOnly: true`); a changed rating is open again for the owners. `GET` returns `{stars?, comment?, updatedAt?, current, chatCount, counts}`: `current` is false when there is no rating or it is older than `publication_rating_max_age_days` (it no longer counts; the web app asks to renew it, prefilled with the old one), `chatCount` is the caller's own chats in the topic (previews not counted), `counts` is false for everyone whose effective role on the topic is admin or owner — KB admins and the owner, superadmins, system admins on a public topic — whose rating does not count (the web app's rating prompt asks after the third chat and never asks them). The same rule decides which answer feedback counts, who is reminded and whose chats are counted in the checkup. A rating of three stars or less with a comment notifies the owner and KB admins (`feedback_received`, coalesced per topic).
+- **Rating.** `PUT /kb/{id}/rating` `{stars: 1..5, comment?}` (comment ≤ 2000 characters) stores the caller's one rating of the whole topic, replacing an earlier one; only someone with an own chat in the topic (previews not counted) may rate it, everyone else gets `403 rating_requires_use`, and on a published public topic only a member (`403 kb_join_required` otherwise; `GET` reports it as `joinRequired: true`); a self-joined reader of a staged topic cannot rate it until it is published again (`403 kb_not_published_readonly`; `GET` reports it as `notPublishedReadOnly: true`); a changed rating is open again for the owners. `GET` returns `{stars?, comment?, updatedAt?, current, chatCount, counts}`: `current` is false when there is no rating or it is older than `publication_rating_max_age_days` (it no longer counts; the web app asks to renew it, prefilled with the old one), `chatCount` is the caller's own chats in the topic (previews not counted), `counts` is false for everyone whose effective role on the topic is admin or owner — KB admins and the owner, superadmins, system admins on a public or shared topic — whose rating does not count (the web app's rating prompt asks after the third chat and never asks them). The same rule decides which answer feedback counts, who is reminded and whose chats are counted in the checkup. A rating of three stars or less with a comment notifies the owner and KB admins (`feedback_received`, coalesced per topic).
 - **Answer feedback** (`POST /kb/{id}/chats/{chatId}/messages/{messageId}/feedback`, § Chat) accepts a negative `reason` (`wrong`, `incomplete`, `outdated`, `wrong_source`, `off_topic`, `technical`) and booleans `copyChat` and `named` (both default false in the API). The web client defaults the copy checkbox to checked. `shared` keeps the legacy question-and-answer format for older clients. Topic feedback sends `feedback_received`. With `technical`, `technicalKind` is one of `truncated`, `formatting`, `language`, `source_link`, `other` (default). The submission always includes the copy and sends the reporter `tech_report_received`. The chat owner may also report technical issues via `POST /library/chats/{chatId}/messages/{messageId}/feedback`.
 - **`POST /kb/{id}/rating/remind`** asks the members who chatted in the topic (on a published public topic: who joined it) and have no current rating of it — none, or one older than `publication_rating_max_age_days` (`rating_requested`). Once per seven days: `409 {"code": "rating_reminded_recently", "nextAt"}`; 200 `{notified, nextAt}`.
 - **`GET /kb/{id}/feedback/summary`** — `{rating: {count, average, distribution[5]}, answers: {positive, negative, withComment}, usage: {chats, messages}, open, overdue, causes: [{fileId, fileName, negative, positive, outdated, importedAt?}], unsupported, thresholds}`. Ratings and answer feedback older than `publication_rating_max_age_days` do not count. `open`: negative answer feedback and ratings of three stars or less with a comment, not resolved yet; `overdue`: open and older than `publication_feedback_max_open_days`. `causes`: sources cited in two or more negatively rated answers of the last 90 days (at most five); `unsupported`: negatively rated answers of the last 90 days that cited no source. `usage`: the chats and messages (questions and answers) stored for the topic by all users, deleted ones included, from the KB usage counters as in the KB analytics; turns that store no chat (MCP) are not counted.

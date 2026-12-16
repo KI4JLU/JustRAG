@@ -9,6 +9,9 @@ import { bulkSiteConfigPayload } from '../../utils/siteConfigPayload';
 
 /** The public name keys an admin save hands to the app shell. */
 const APP_NAME_KEYS = ['institution_name', 'system_name', 'assistant_name'] as const;
+
+/** Sections that are one list (a table of records or a row list): full width when the console is maximized. */
+const LIST_SECTIONS: ReadonlySet<AdminTab> = new Set<AdminTab>(['kb-overview', 'global-kbs', 'approvals', 'tech-reports']);
 import { useToast } from '../../contexts/ToastContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
@@ -184,6 +187,8 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const [showForm, setShowForm] = useState(false);
     // The dialog's footer, where an open add/edit form puts its actions (see KbSettingsDialog).
     const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
+    // The section title row's end: the topic overview portals its refresh controls there.
+    const [titleSlot, setTitleSlot] = useState<HTMLDivElement | null>(null);
     // Open publication proposals: the count at the end of „Freigaben" in the nav.
     const [openProposals, setOpenProposals] = useState(0);
     // Freigaben has footer actions only while a proposal is open.
@@ -669,7 +674,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 // The RAG configuration is its own full-page view. Unlike a
                 // public KB's editor below it keeps the console in the URL:
                 // leaving it returns to this list.
-                return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings} />;
+                return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings} titleSlot={titleSlot} />;
             case 'global-kbs':
                 // Editing a public KB opens its settings over the console.
                 return <AdminGlobalKbsTab />;
@@ -720,6 +725,13 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 : {}),
             ...(tab === 'tech-reports' && openTechReports > 0
                 ? { count: openTechReports, countLabel: t('techOpenCount').replace('{n}', String(openTechReports)) }
+                : {}),
+            // A section that is one list takes the full width when maximized (form sections keep
+            // the readable inset); Freigaben only while its list shows, not a proposal's form.
+            ...(LIST_SECTIONS.has(tab) && !(tab === 'approvals' && proposalOpen) ? { wide: true } : {}),
+            // The topic overview's refresh controls sit on the title row.
+            ...(tab === 'kb-overview'
+                ? { actions: <div ref={setTitleSlot} className="flex items-center gap-3" /> }
                 : {}),
             content: <div className="admin-section pt-6">{content(tab)}</div>,
         };
