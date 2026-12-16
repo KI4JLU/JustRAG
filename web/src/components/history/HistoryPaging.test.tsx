@@ -342,17 +342,16 @@ describe('paged sidebar history', () => {
       return { data: page(offset) };
     });
     vi.mocked(host.deleteChats).mockImplementationOnce(async (ids, pending) => { pending(ids); return ['0']; });
-    mount();
-    await screen.findByText('Chat 20');
-    more();
-    await screen.findByText('Chat 40');
-    fireEvent.click(screen.getByText('Delete first two'));
-    fireEvent.click(await screen.findByRole('button', { name: 'historyRetry' }));
-    await screen.findByText('Chat 41');
+    // Each step settles inside `act`: waiting for it by the clock ran out on a busy CI runner.
+    await act(async () => { mount(); });
+    await act(async () => { more(); });
+    expect(screen.getByText('Chat 40')).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByText('Delete first two')); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'historyRetry' })); });
     expect(titles()).toEqual([kept.title, ...rows.slice(1, 41).map(c => c.title)]);
     expect(requests().map(cursorOf)).toEqual([undefined, 'next/20', 'next/40', 'next/40']);
-    more();
-    await screen.findByText('Chat 60');
+    await act(async () => { more(); });
+    expect(screen.getByText('Chat 60')).toBeInTheDocument();
     expect(requests()).toHaveLength(4);
   });
 
