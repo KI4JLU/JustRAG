@@ -2,9 +2,11 @@ export type ToolLevel = 'allow' | 'ask_chat' | 'ask' | 'block';
 
 /** Label keys of the built-in agent tools; an unknown tool shows its name. */
 export const TOOL_LABELS: Readonly<Record<string, string>> = {
-    kb_search: 'admAgentTool_kb_search', load_skill: 'admAgentTool_load_skill', memory_read: 'admAgentTool_memory_read',
+    kb_search: 'admAgentTool_kb_search', load_skill: 'admAgentTool_load_skill', Read: 'admAgentTool_Read', Glob: 'admAgentTool_Glob',
+    Grep: 'admAgentTool_Grep', memory_read: 'admAgentTool_memory_read',
     memory_write: 'admAgentTool_memory_write', web_search: 'admAgentTool_web_search', web_fetch: 'admAgentTool_web_fetch',
-    code_exec: 'admAgentTool_code_exec',
+    TodoWrite: 'admAgentTool_TodoWrite', Write: 'admAgentTool_Write', Edit: 'admAgentTool_Edit', Bash: 'admAgentTool_Bash', SendUserFile: 'admAgentTool_SendUserFile', Agent: 'admAgentTool_Agent', code_exec: 'admAgentTool_code_exec',
+    AskUserQuestion: 'admAgentTool_AskUserQuestion',
 };
 export const TOOL_GROUPS = [['read', 'admAgentToolsRead'], ['act', 'admAgentToolsAct']] as const;
 /** The labels of the tool and web sections, for the admin dialog search. */
@@ -38,6 +40,8 @@ export interface ToolStatus {
     group: 'read' | 'act';
     level: ToolLevel;
     default: ToolLevel;
+    /** The levels the tool can be set to; absent: all. */
+    levels?: ToolLevel[];
     available: boolean;
     reason?: 'blocked' | 'web_search_disabled' | 'web_search_not_configured' | 'web_options_invalid' | 'sandbox_unavailable' | 'not_available';
     condition?: 'needs_topic' | 'needs_session_memory' | 'needs_skills';

@@ -33,8 +33,8 @@ vi.mock('../../hooks/useChatSuggestionPrefs', () => ({ useChatWidth: () => ['sta
 vi.mock('./ChatContentPanel', () => ({ ChatContentPanel: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../files/useLibraryPreview', () => ({ useLibraryPreview: () => ({}) }));
 vi.mock('../history/ChatSwitchShortcut', () => ({ ChatSwitchShortcut: () => null }));
-vi.mock('./MessageBubble', () => ({ default: ({ message, isStreaming }: { message: Message; isStreaming?: boolean }) =>
-  <p data-testid={`bubble-${message.id}`} data-streaming={isStreaming ? 'true' : undefined}>{message.content}</p> }));
+vi.mock('./MessageBubble', () => ({ default: ({ message, isStreaming, literalBrackets }: { message: Message; isStreaming?: boolean; literalBrackets?: boolean }) =>
+  <p data-testid={`bubble-${message.id}`} data-streaming={isStreaming ? 'true' : undefined} data-literal={literalBrackets ? 'true' : undefined}>{message.content}</p> }));
 
 const draft = createComposerDraft();
 const entry: ChatEntry = { id: 'chat', agentId: 'atlas', userId: 'u', kbId: '', title: '', createdAt: '', updatedAt: '' };
@@ -169,6 +169,27 @@ describe('agent chat context', () => {
     expect(screen.getByTestId('bubble-temp-ai')).toHaveAttribute('data-streaming', 'true');
     expect(screen.queryByTestId('agent-working')).not.toBeInTheDocument();
     expect(screen.queryByTestId('chat-status-line')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByLabelText(translations.loading.de)).not.toBeInTheDocument());
+  });
+
+  it('keeps brackets literal only until an answer of the chat cited sources', async () => {
+    request.mockResolvedValue(Response.json(initial));
+    answering = [messages[0], { id: 'plain', role: 'ai', content: 'Liste [1, 2, 3]', parentMessageId: 'question' }];
+    const { unmount } = mount();
+    expect(screen.getByTestId('bubble-plain')).toHaveAttribute('data-literal', 'true');
+    unmount();
+    // A later answer without its own sources: its [1][3] are stale citations of the earlier one.
+    answering = [
+      messages[0],
+      { id: 'early', role: 'ai', content: 'Liste [1, 2, 3]', parentMessageId: 'question' },
+      { id: 'cited', role: 'ai', content: 'Trocken [1]', parentMessageId: 'question', sources: [{ title: 'Wetter', url: 'https://example.org' } as never] },
+      { id: 'q2', role: 'user', content: 'Und Mainz?' },
+      { id: 'stale', role: 'ai', content: 'Wie in Darmstadt [1][3].', parentMessageId: 'q2' },
+    ];
+    mount();
+    expect(screen.getByTestId('bubble-stale')).not.toHaveAttribute('data-literal');
+    // An answer before the first cited one keeps its literal brackets.
+    expect(screen.getByTestId('bubble-early')).toHaveAttribute('data-literal', 'true');
     await waitFor(() => expect(screen.queryByLabelText(translations.loading.de)).not.toBeInTheDocument());
   });
 

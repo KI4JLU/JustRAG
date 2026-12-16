@@ -30,11 +30,11 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     agents: [
         'adminTabAgents', 'adminAtlasAgent', 'admAgentChat', 'admAgentGate', 'admAgentApproval',
         'asstName', 'asstDescription', 'admAgentModel', 'admAgentTools', ...AGENT_TOOL_KEYS,
-        'plugins', 'pluginAdd', 'pluginSources', 'pluginSource', 'pluginAvailability', 'pluginOverview', 'pluginRepo', 'pluginBranch', 'pluginSync', 'pluginEnabled',
+        'plugins', 'pluginAdd', 'pluginUpload', 'pluginUploadVersion', 'pluginUploaded', 'pluginSources', 'pluginSource', 'pluginAvailability', 'pluginOverview', 'pluginRepo', 'pluginBranch', 'pluginSync', 'pluginEnabled',
         'pluginCredentials', 'pluginGitUsername', 'pluginGitToken', 'pluginClearGitToken', 'pluginAutomaticSync', 'pluginSchedule', 'pluginAutoActivate',
         'pluginManual', 'pluginNightly', 'pluginWebhook', 'pluginWebhookUrl', 'pluginWebhookSecret', 'pluginWebhookRotate',
         'pluginWebhookDisable', 'pluginWebhookEnable', 'pluginLastSync', 'pluginNeedsReview',
-        'pluginLive', 'pluginNewest', 'pluginDraft', 'pluginReview', 'pluginHistory', 'pluginSkills', 'pluginAgents',
+        'pluginLive', 'pluginNewest', 'pluginLastUpload', 'pluginLiveVersion', 'pluginNewestVersion', 'pluginDraft', 'pluginReview', 'pluginHistory', 'pluginSkills', 'pluginAgents',
         'pluginConnectors', 'pluginContent', 'pluginPolicy', 'pluginToken', 'pluginClear', 'pluginDelete', 'enabled',
         'admAgentSteps', 'admAgentUnlimited', 'admAgentAvailability', 'admAgentAll', 'admAgentAdmins', 'admAgentRestore',
     ],

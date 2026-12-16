@@ -2,6 +2,12 @@ import type { ToolApproval } from '../types';
 import { getKbPreview, PREVIEW_ROLE_HEADER } from '../preview/kbPreview';
 import { API_BASE_URL, authFetch } from '../api';
 
+/** The user's click on an agent's interface: A2UI's own message, sent to the server as it is. */
+export interface SurfaceAction {
+  version: string;
+  action: { name: string; surfaceId: string; context: Record<string, unknown> };
+}
+
 export interface AgentInterrupt {
   id: string;
   reason: string;
@@ -11,12 +17,24 @@ export interface AgentInterrupt {
     actions?: { id: string; label: string }[];
     tool?: string;
     allowChat?: boolean;
+    /** A user_question interrupt's card: A2UI messages (https://a2ui.org) the server wrote. */
+    a2ui_operations?: unknown;
     request?: { toolConfirmation?: { payload?: unknown }; originalFunctionCall?: { name?: string; args?: Record<string, unknown> } };
   };
 }
 
 export function approvalTool(pause: AgentInterrupt) {
   return pause.metadata?.tool ?? pause.metadata?.request?.originalFunctionCall?.name ?? '';
+}
+
+/**
+ * What "allow in this chat" covers: the tool, for a sub-agent the server's grant (its agent and tools), for a
+ * skill script that one call, as its grant is bound to the script and arguments the card shows.
+ */
+export function approvalGrant(pause: AgentInterrupt) {
+  if (approvalTool(pause) === 'run_skill_script') return pause.id;
+  const payload = pause.metadata?.request?.toolConfirmation?.payload as { grantKey?: unknown } | null | undefined;
+  return typeof payload?.grantKey === 'string' ? payload.grantKey : approvalTool(pause);
 }
 
 export type ToolDecision = { approved: true; scope: 'once' | 'chat' } | { approved: false };
@@ -59,7 +77,7 @@ export interface AgentCheckpoint {
 export interface AgentResume {
   interruptId: string;
   status: 'resolved' | 'cancelled';
-  payload?: { actionId: string } | ToolDecision;
+  payload?: { actionId: string } | SurfaceAction | ToolDecision;
 }
 
 export function postAgentTurn(agentId: string, key: string, signal: AbortSignal, input: {

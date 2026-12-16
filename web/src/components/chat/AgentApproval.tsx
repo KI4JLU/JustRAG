@@ -44,6 +44,13 @@ export function AgentApproval({ pause, decision, allowChat, busy, onChoose, onUn
       {custom?.details}
       {view?.subject !== undefined && <p className="m-0 break-all text-[14px]">{view.subject}</p>}
       {view?.tools && <p className="m-0 text-[13px]">{t('agentDelegateTools')}: {view.tools.join(', ') || t('admAgentNoTools')}</p>}
+      {view?.prompt && <Collapsible open={expanded} onOpenChange={setExpanded}>
+        <CollapsibleTrigger asChild><Button type="button" variant="ghost" size="sm">
+          <ChevronRight aria-hidden="true" className={expanded ? 'rotate-90 transition-transform' : 'transition-transform'} />
+          {t(expanded ? 'agentSubtaskHide' : 'agentSubtaskShow')}
+        </Button></CollapsibleTrigger>
+        <CollapsibleContent><p className="m-0 max-h-80 overflow-y-auto text-[13px] break-words whitespace-pre-wrap">{view.prompt}</p></CollapsibleContent>
+      </Collapsible>}
       {code !== undefined && <Collapsible open={expanded} onOpenChange={setExpanded}>
         <CollapsibleTrigger asChild><Button type="button" variant="ghost" size="sm">
           <ChevronRight aria-hidden="true" className={expanded ? 'rotate-90 transition-transform' : 'transition-transform'} />

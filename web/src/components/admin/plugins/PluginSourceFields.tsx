@@ -52,14 +52,15 @@ export function PluginSourceFields({ form, detail, busy, credential }: {
     </>;
 }
 
-const triggerLabels = { manual: 'pluginManual', nightly: 'pluginNightly', webhook: 'pluginWebhook' } as const;
+const triggerLabels = { manual: 'pluginManual', nightly: 'pluginNightly', webhook: 'pluginWebhook', upload: 'pluginUploaded' } as const;
 const statusLabels = { draft: 'pluginDraft', activated: 'pluginActivated', unchanged: 'pluginUnchanged', failed: 'pluginFailed' } as const;
 
 export function PluginSyncStatus({ item }: { item: PluginSummary }) {
     const { t, language } = useTheme();
-    return <SettingsRow label={t('pluginLastSync')}>
+    const uploaded = item.source === 'upload';
+    return <SettingsRow label={t(uploaded ? 'pluginLastUpload' : 'pluginLastSync')}>
         <Stack gap="sm">
-            <span>{[item.last_sync_trigger && t(triggerLabels[item.last_sync_trigger]), item.last_sync_status && t(statusLabels[item.last_sync_status])].filter(Boolean).join(' · ')}
+            <span>{[!uploaded && item.last_sync_trigger && t(triggerLabels[item.last_sync_trigger]), item.last_sync_status && t(statusLabels[item.last_sync_status])].filter(Boolean).join(' · ')}
                 {item.last_sync_at && <> · <time dateTime={item.last_sync_at}>{new Date(item.last_sync_at).toLocaleString(language)}</time></>}
                 {!item.last_sync_at && !item.last_sync_status && t('pluginNeverSynced')}</span>
             {item.last_sync_error && <small>{userErrorMessage({ code: item.last_sync_error }, t)}</small>}

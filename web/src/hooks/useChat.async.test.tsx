@@ -785,3 +785,60 @@ describe('leaving a chat', () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 });
+
+// A failed answer is retried where it is: never in a branch, and it only goes once the retry runs.
+describe('retrying a failed answer', () => {
+  const failed = () => [
+    { id: 'a-question', role: 'user', content: 'Question in a' },
+    { id: 'a-answer', parentMessageId: 'a-question', role: 'ai', content: 'Half an ans', turnStatus: 'failed', turnReason: 'timeout' },
+  ];
+  const open = async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: failed() });
+    const view = mount();
+    await act(async () => { await view.result.current.handleSelectChat(chats('a')); });
+    vi.mocked(axios.post).mockClear();
+    return view.result;
+  };
+  // Only the sends: opening a chat also reads its turns.
+  const replies = (...queue: (() => Promise<Response>)[]) => {
+    fetch.mockImplementation(async url => String(url).includes('/chat?') ? queue.shift()!() : Response.json([]));
+  };
+  const sends = () => fetch.mock.calls.filter(([url]) => String(url).includes('/chat?'));
+  const keys = () => sends().map(([, options]) => new Headers(options?.headers).get('Idempotency-Key'));
+  const answers = (result: Awaited<ReturnType<typeof open>>) => [...result.current.messageTree.values()].filter(m => m.role === 'ai');
+
+  it('puts the new answer in its place, in the same chat', async () => {
+    const result = await open();
+    replies(async () => attachment('a', 'retried').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(JSON.parse(sends()[0][1]?.body as string)).toMatchObject({ chatId: 'a', regenerateOfMessageId: 'a-answer' });
+    expect(result.current.activeChatId).toBe('a');
+    expect(answers(result)).toHaveLength(1);
+    expect(result.current.messageTree.has('a-answer')).toBe(false);
+  });
+
+  it('keeps the failed answer when the server refuses, and asks anew on the next click', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await open();
+    replies(async () => Response.json({ code: 'chat_turn_limit' }, { status: 429 }), async () => attachment('a', 'retried').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(answers(result)).toEqual([expect.objectContaining({ id: 'a-answer', content: 'Half an ans', turnStatus: 'failed' })]);
+    expect(result.current.activeLeafId).toBe('a-answer');
+    expect(errorToast).toHaveBeenCalled();
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(keys()[1]).not.toBe(keys()[0]);
+    expect(result.current.messageTree.has('a-answer')).toBe(false);
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('repeats the same request when the connection broke before an answer', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await open();
+    replies(async () => { throw new TypeError('dropped'); }, async () => attachment('a', 'retried').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(result.current.messageTree.has('a-answer')).toBe(true);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(keys()[1]).toBe(keys()[0]);
+  });
+});

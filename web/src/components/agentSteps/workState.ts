@@ -1,5 +1,6 @@
 import { createContext } from 'react';
-import type { ChatTurnStatus } from '../../types';
+import type { ChatTurnStatus, TrajectoryEvent } from '../../types';
+import { NOTE_CHARS } from './buildSteps';
 import { formatWork } from './workTime';
 
 type T = (key: string) => string;
@@ -63,6 +64,16 @@ export function workHeader(state: WorkState, ms: number | undefined, t: T): stri
  */
 export function logOpenByDefault(state: WorkState, answerStarted: boolean): boolean {
     return (state === 'working' && !answerStarted) || state === 'waiting';
+}
+
+/**
+ * Whether the text streaming after an agent's steps can still turn out to be a
+ * progress message that moves into the log (agent_note). While it is short the
+ * log stays open, so a message between two calls neither folds nor unfolds it.
+ * In an agent chat that holds before the first call too.
+ */
+export function mayBeInterim(trajectory: TrajectoryEvent[] | undefined, content: string, agentChat = false): boolean {
+    return content.length <= NOTE_CHARS && (agentChat || !!trajectory?.some(e => e.stage === 'agent_note' || e.stage === 'agent_skill_load' || e.decision === 'agent_tool_call'));
 }
 
 /**

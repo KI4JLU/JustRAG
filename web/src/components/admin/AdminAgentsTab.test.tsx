@@ -336,6 +336,24 @@ it('shows each tool with its level and the reason it cannot run, and saves level
     }));
 });
 
+it('offers only allow and block for asking the user, also through its group', async () => {
+    const tools = { ...toolAgent.settings.tools, AskUserQuestion: 'allow' as const };
+    responses({ agent_chat_enabled: 'true' }, { ...toolAgent, settings: { ...toolAgent.settings, tools }, tool_status: [...toolAgent.tool_status!,
+        { name: 'AskUserQuestion', group: 'act', level: 'allow', default: 'allow', levels: ['allow', 'block'], available: true }] });
+    await open();
+    await screen.findByDisplayValue('Beratung');
+    const group = `Alle ${theme.t('admAgentToolsAct')}`;
+    expect(screen.getByRole('combobox', { name: group })).toHaveTextContent('Pro Chat fragen');
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Rückfragen stellen' }), { key: 'ArrowDown' });
+    expect((await screen.findAllByRole('option')).map(o => o.textContent)).toEqual([theme.t('admAgentLevelAllow'), theme.t('admAgentLevelBlock')]);
+    await userEvent.keyboard('{Escape}');
+    await choose(group, 'Immer fragen');
+    expect(screen.getByRole('combobox', { name: group })).toHaveTextContent('Immer fragen');
+    await userEvent.click(save());
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(updateUrl, expect.objectContaining({
+        tools: { kb_search: 'allow', web_search: 'ask_chat', code_exec: 'ask', AskUserQuestion: 'allow' } }));
+});
+
 it('refuses invalid web options before saving', async () => {
     responses({ agent_chat_enabled: 'true' }, toolAgent);
     await open();

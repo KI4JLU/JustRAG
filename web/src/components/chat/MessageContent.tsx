@@ -19,7 +19,7 @@ import { citingRange } from '../../utils/citingRange';
 import { useSourcePanel } from '../../contexts/SourcePanelContext';
 import { SourcePreview } from '../sources/SourcePreview';
 import { WorkLog } from '../agentSteps/WorkLog';
-import { logOpenByDefault, type WorkState } from '../agentSteps/workState';
+import { logOpenByDefault, mayBeInterim, type WorkState } from '../agentSteps/workState';
 import {
     Button, CodeBlock, Drawer, DrawerClose, DrawerContent, DrawerTitle,
 } from '@ki4jlu/design-system';
@@ -83,6 +83,8 @@ interface MessageContentProps {
     /** Whether the turn's own answer text started; default: any content. A resumed agent answer shows the paused runs' text before its own. */
     answerStarted?: boolean;
     onToggleReasoning?: () => void;
+    /** An agent chat's answer: its text can still turn out to be a progress message (mayBeInterim). */
+    agentChat?: boolean;
 }
 
 // escapeAttr keeps tooltip text safe to inline as an HTML attribute. The
@@ -282,7 +284,7 @@ function buildMarkdownComponents(language: 'de' | 'en', blockRemoteMedia: boolea
     };
 }
 
-const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false, content, reasoning, isThinking, workState = 'done', sources, suspectCitations, citationSpans, citationModel, trajectory, flaggedClaims, onOpenPanel, onShowAllSources, activeCitation, reasoningOpen = false, onToggleReasoning, answerStarted }: MessageContentProps) => {
+const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false, content, reasoning, isThinking, workState = 'done', sources, suspectCitations, citationSpans, citationModel, trajectory, flaggedClaims, onOpenPanel, onShowAllSources, activeCitation, reasoningOpen = false, onToggleReasoning, answerStarted, agentChat }: MessageContentProps) => {
     const { language, t } = useTheme();
     const markdownComponents = useMemo(() => buildMarkdownComponents(language, blockRemoteMedia), [language, blockRemoteMedia]);
     const finePointer = useFinePointer();
@@ -349,7 +351,7 @@ const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false
     // move under the reader. Folding it while it is open by default holds for
     // this turn only (local state) and never flips the stored open state the
     // answer continues from; that one is caller-owned (useMessageSections).
-    const openByDefault = logOpenByDefault(workState, answerStarted ?? !!content);
+    const openByDefault = logOpenByDefault(workState, (answerStarted ?? !!content) && !mayBeInterim(trajectory, content, agentChat));
     const [foldedWhileLive, setFoldedWhileLive] = useState(false);
     const stepsOpen = openByDefault ? !foldedWhileLive : reasoningOpen;
     const setStepsOpen = useCallback((open: boolean) => {
@@ -363,8 +365,8 @@ const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false
     const citing = useMemo(() => citingTextByRaw(content), [content]);
     // The thinking row's detail. Reasoning models often think in English
     // whatever the UI language; mark it so it is read out in English.
-    const renderReasoning = useCallback((text = reasoning ?? '') => (
-        <div className="markdown-content reasoning-markdown" lang={/[äöüß]/i.test(text) ? undefined : 'en'}>
+    const renderReasoning = useCallback((text = reasoning ?? '', said = false) => (
+        <div className="markdown-content reasoning-markdown" lang={said || /[äöüß]/i.test(text) ? undefined : 'en'}>
             <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={markdownComponents}>
                 {normalizeMathDelimiters(text)}
             </ReactMarkdown>

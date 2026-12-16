@@ -24,9 +24,10 @@ export function RequestCard({ icon, title, description, badge, badgeTone = 'warn
     return (
         <Card className="break-words p-4" data-testid={testId ?? 'request-card'}>
             <Stack gap="md">
-                <Stack direction="row" gap="md" align="start">
+                {/* On a phone the badge goes below: beside it, the title broke inside its words. */}
+                <Stack direction="row" wrap gap="md" align="start">
                     <IconTile tone="warning" size="md">{icon}</IconTile>
-                    <Stack gap="none" className="min-w-0 flex-1">
+                    <Stack gap="none" className="min-w-40 flex-1">
                         <h2 className="m-0 text-[15px] font-semibold">{title}</h2>
                         {description && <p className="m-0 text-[13px] leading-snug text-on-surface-variant">{description}</p>}
                     </Stack>

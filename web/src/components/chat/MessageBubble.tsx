@@ -33,6 +33,8 @@ import { AttachmentChipItem } from './AttachmentChipItem';
 import { InjectionBadge } from '../files/InjectionBadge';
 
 interface MessageBubbleProps {
+    /** The message belongs to an agent chat (MessageContent's agentChat). */
+    agentChat?: boolean;
     blockRemoteMedia?: boolean;
     message: Message;
     isStreaming?: boolean;
@@ -229,7 +231,7 @@ function ConflictsDetails({ conflicts, t }: { conflicts: MessageConflict[]; t: (
     );
 }
 
-function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true, message: rawMessage, showCitations = true, isStreaming, awaitingDecision, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
+function MessageBubble({ agentChat, blockRemoteMedia, literalBrackets, noSourcesNote = true, message: rawMessage, showCitations = true, isStreaming, awaitingDecision, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
     const { t, language } = useTheme();
     // An answer without its citations for a caller who may not see them.
     // Everything below — rendering, copy and export — reads this one object.
@@ -298,6 +300,9 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
     // end of the turn — the checks after it (citations, fact check) can take
     // a while and join the footer when they finish.
     const actionsReady = !!message.id && !isTempMessageId(message.id);
+    // A working agent's text is not the answer yet: it can still move into the
+    // work log, and more follows. Its actions wait for the turn's end.
+    const unfinished = !!agentChat && !!isStreaming && message.role === 'ai';
     // A question carries its bubble inside the row, with its action row below it.
     const isQuestion = message.role === 'user' && !message.isEnhanced;
     const revealClass = 'transition-[opacity,visibility] duration-150 motion-reduce:transition-none data-[revealed=false]:invisible data-[revealed=false]:opacity-0';
@@ -401,7 +406,7 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
     return (
         <MessageContextMenu
             message={message}
-            enabled={actionsReady && !message.isEnhanced}
+            enabled={actionsReady && !unfinished && !message.isEnhanced}
             onOpenChange={handleMenuOpenChange}
             onEdit={message.role === 'user' && onEdit ? () => onEdit(message.id!, message.content) : undefined}
             // Fork and regenerate start a new turn: not while this one still runs.
@@ -464,6 +469,7 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
                             blockRemoteMedia={blockRemoteMedia}
                             content={message.content}
                             answerStarted={answerStarted}
+                            agentChat={agentChat}
                             reasoning={message.reasoning}
                             isThinking={isThinking}
                             workState={workState}
@@ -591,7 +597,7 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
                                 arrive. While the turn's checks still run, the actions
                                 that start a new turn wait for it. An answer with a
                                 stored id but no text yet (a detached turn) has none. */}
-                            {actionsReady && !isMobile && !(isStreaming && !message.content) && (
+                            {actionsReady && !isMobile && !unfinished && !(isStreaming && !message.content) && (
                                 <div data-testid="answer-actions" className="min-w-0">
                                     <MessageActions
                                         message={message}

@@ -390,6 +390,13 @@ describe('buildSteps: step status and verbs', () => {
         expect(toolTitle(en, 'delegate_rechner_12345678901234567890', 'declined')).toBe('Subagent rechner denied');
         expect(toolTitle(de, 'unbekannt', 'done')).toBe('Werkzeug genutzt');
         expect(toolNoun(de, 'web_fetch')).toBe('Abruf der Webseite');
+        expect(toolTitle(de, 'Read', 'running')).toBe('Liest eine Datei …');
+        expect(toolTitle(de, 'Read', 'done')).toBe('Datei gelesen');
+        expect(toolTitle(de, 'Glob', 'done')).toBe('Dateien gesucht');
+        expect(toolTitle(de, 'Grep', 'done')).toBe('Dateien durchsucht');
+        expect(toolTitle(en, 'Grep', 'failed')).toBe('Searching the files failed');
+        expect(toolTitle(de, 'Write', 'done')).toBe('Datei geschrieben');
+        expect(toolTitle(de, 'Edit', 'done')).toBe('Datei bearbeitet');
         expect(toolNoun(de, 'unbekannt')).toBe('unbekannt');
     });
 

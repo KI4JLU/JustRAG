@@ -45,7 +45,12 @@ beforeEach(() => {
 describe('MCP settings', () => {
     it('shows the live registry and writes only the edited switches', async () => {
         renderTools();
-        expect(await screen.findByText('kb_search')).toBeInTheDocument();
+        // The internal tools are folded until asked for.
+        const show = await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
+        expect(show).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText('kb_search')).not.toBeInTheDocument();
+        fireEvent.click(show);
+        expect(screen.getByText('kb_search')).toBeVisible();
         const code = screen.getByRole('switch', { name: 'Code-Ausführung (code_exec)' });
         expect(code).toHaveAttribute('aria-checked', 'true');
         await userEvent.click(code);
@@ -60,7 +65,7 @@ describe('MCP settings', () => {
 
     it('stages a bearer server, preserves masked headers, then saves and probes', async () => {
         renderTools();
-        await screen.findByText('kb_search');
+        await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
         await stageBearer();
         expect(screen.getByText('Wetter')).toBeInTheDocument();
         expect(axios.post).not.toHaveBeenCalled();
@@ -91,7 +96,7 @@ describe('MCP settings', () => {
 
     it('leaves a masked value for the backend when a hand edit changes the destination', async () => {
         renderTools();
-        await screen.findByText('kb_search');
+        await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
         await stageBearer();
         await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
         const editor = screen.getByRole('textbox', { name: /Als JSON bearbeiten/ });
@@ -107,7 +112,7 @@ describe('MCP settings', () => {
 
     it('adds a server without credentials and leaves a cancelled draft out of the list', async () => {
         renderTools();
-        await screen.findByText('kb_search');
+        await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
         await userEvent.click(add());
         await userEvent.type(screen.getByLabelText('Servername'), 'Entwurf');
         await userEvent.click(screen.getByRole('button', { name: 'Abbrechen' }));
@@ -125,7 +130,7 @@ describe('MCP settings', () => {
 
     it('removes a server from its menu and saves the list without it', async () => {
         renderTools();
-        await screen.findByText('kb_search');
+        await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
         await userEvent.click(screen.getByRole('button', { name: 'Weitere Aktionen für Katalog' }));
         await userEvent.click(await screen.findByRole('menuitem', { name: 'Server entfernen' }));
         expect(screen.queryByText('Katalog')).toBeNull();
@@ -136,7 +141,7 @@ describe('MCP settings', () => {
 
     it('retains staged edits through section and search navigation until saved', async () => {
         renderTools();
-        await screen.findByText('kb_search');
+        await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
         const code = () => screen.getByRole('switch', { name: /code_exec/ });
         const registry = () => screen.getByRole('switch', { name: /chat_use_mcp_tools/ });
         await userEvent.click(code());
@@ -176,7 +181,7 @@ describe('MCP settings', () => {
         const onOpenChange = vi.fn();
         render(<AdminUI open onOpenChange={onOpenChange} section="mcp" onSectionChange={vi.fn()}
             user={{ id: '1', username: 'admin', role: 'superadmin' }} />);
-        await screen.findByText('kb_search');
+        await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
         await userEvent.click(add());
         await userEvent.type(screen.getByLabelText('Servername'), 'Entwurf');
         const close = screen.getByRole('button', { name: 'Schließen' });
@@ -191,7 +196,7 @@ describe('MCP settings', () => {
 
     it('clears the guard when toggles return to their original values', async () => {
         renderTools();
-        await screen.findByText('kb_search');
+        await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
         for (const toggle of screen.getAllByRole('switch')) {
             await userEvent.click(toggle);
             await userEvent.click(toggle);
@@ -202,7 +207,7 @@ describe('MCP settings', () => {
 
     it('blocks malformed drafts and retries a failed probe without writing settings', async () => {
         renderTools();
-        await screen.findByText('kb_search');
+        await screen.findByRole('button', { name: 'Werkzeuge anzeigen' });
         await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
         fireEvent.change(screen.getByRole('textbox', { name: /Als JSON bearbeiten/ }), { target: { value: '{' } });
         expect(save()).toBeDisabled();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { translations } from '../../i18n/translations';
-import { WORK_STATE_KEY, answerWorkState, isUnsettled, logOpenByDefault, rowOpen, workHeader } from './workState';
+import { WORK_STATE_KEY, answerWorkState, isUnsettled, logOpenByDefault, mayBeInterim, rowOpen, workHeader } from './workState';
 
 const de = (k: string) => translations[k as keyof typeof translations]?.de ?? k;
 const en = (k: string) => translations[k as keyof typeof translations]?.en ?? k;
@@ -53,5 +53,14 @@ describe('workState', () => {
             expect(de(key), key).not.toBe(key);
             expect(en(key), key).not.toBe(key);
         }
+    });
+
+    it('holds the log open while an agent text is short enough to be a progress message', () => {
+        const called = [{ stage: 'decision', decision: 'agent_tool_call' }];
+        expect(mayBeInterim(called, 'Ich suche.')).toBe(true);
+        expect(mayBeInterim(called, 'x'.repeat(401))).toBe(false);
+        expect(mayBeInterim([{ stage: 'retrieval' }], 'Ich suche.')).toBe(false);
+        expect(mayBeInterim(undefined, 'Ich suche.')).toBe(false);
+        expect(mayBeInterim(undefined, 'Ich suche.', true)).toBe(true);
     });
 });

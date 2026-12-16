@@ -1,4 +1,5 @@
-import { SeededThinking, ToolStepTracker } from './toolSteps';
+import { INTERIM_TEXT_EVENT, SeededThinking, ToolStepTracker, unmovedText, withNote } from './toolSteps';
+import { SUBAGENT_STEP_EVENT, withSubagentStep } from '../components/agentSteps/subagents';
 import { PluginActivityTracker } from './pluginActivity';
 import { agentAttachments, approvalKey, postAgentTurn, type AgentActivity, type AgentCheckpoint, type AgentResume, type QuestionApproval } from './agent';
 import { httpErrorFrom } from '../utils/userErrors';
@@ -606,7 +607,7 @@ export class ChatTurnStore {
     const reconciled = snapshot.status !== 'running' && last?.turnStatus === snapshot.status;
     const files = snapshot.stateSnapshot?.snapshot?.files;
     const patch: Partial<Message> = {
-      content: reconciled && rows !== messages ? last.content : snapshot.content,
+      content: reconciled && rows !== messages ? last.content : unmovedText(snapshot.content, last?.trajectory),
       turnStatus: snapshot.status,
       turnReason: snapshot.reason ?? null,
       turnQueued: snapshot.status === 'running' && snapshot.queued === true,
@@ -748,6 +749,11 @@ export class ChatTurnStore {
               this.publish(chatId, applyAnswerFrame(answer, { content: event.delta }));
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.sources.v1') {
               this.publish(chatId, applyAnswerFrame(answer, { sources: event.value }));
+            } else if (event.type === 'CUSTOM' && event.name === INTERIM_TEXT_EVENT) {
+              if (!answer.reconciled) this.publish(chatId, { ...answer, patch: { ...answer.patch, content: '', trajectory: withNote(liveSteps(answer), answer.patch.content, event.value) } });
+            } else if (event.type === 'CUSTOM' && event.name === SUBAGENT_STEP_EVENT && !answer.reconciled) {
+              const trajectory = withSubagentStep(liveSteps(answer), event.value);
+              if (trajectory) this.publish(chatId, { ...answer, patch: { ...answer.patch, trajectory } });
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.context_compaction_started.v1') {
               this.publish(chatId, { ...answer, contextProgress: { ...answer.contextProgress, compacting: true } });
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.context_compaction_finished.v1') {
@@ -775,7 +781,7 @@ export class ChatTurnStore {
                 // A named skill becomes a step at once too.
                 const steps = called ?? liveSteps(answer);
                 const skill = pluginActivity?.kind === 'skill' ? pluginActivity.name : undefined;
-                const trajectory = skill && !steps.some(step => step.stage === 'agent_skill_load' && step.query === skill)
+                const trajectory = skill && !steps.some(step => !step.parent_call_id && step.stage === 'agent_skill_load' && step.query === skill)
                   ? [...steps, { stage: 'agent_skill_load', query: skill }] : called ?? answer.patch.trajectory;
                 this.publish(chatId, { ...answer, patch: { ...answer.patch, pluginActivity, trajectory } });
               }

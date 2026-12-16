@@ -68,7 +68,7 @@ const NO_IDS: ReadonlySet<string> = new Set();
 function answerCallIds(messages: ReturnType<typeof useChat>['messages'], index: number): ReadonlySet<string> {
   const question = messages[index];
   const answer = messages.slice(index + 1).find(m => m.role === 'ai' && m.parentMessageId === question.id);
-  const ids = answer?.trajectory?.flatMap(e => e.decision === 'agent_tool_call' && e.tool_call_id ? [e.tool_call_id] : []);
+  const ids = answer?.trajectory?.flatMap(e => e.decision === 'agent_tool_call' && e.tool_call_id && !e.parent_call_id ? [e.tool_call_id] : []);
   return ids?.length ? new Set(ids) : NO_IDS;
 }
 
@@ -194,6 +194,10 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const contextIndicator = <AgentContextIndicator context={context} running={chat.loading || marker?.turn?.status === 'running'}
     canCompact={!agentUnavailable} />;
   const warningLevel = !!context.snapshot && context.snapshot.usedPercent >= context.snapshot.thresholdPercent;
+  // Brackets stay literal until the first answer with sources: after it, a
+  // later answer's unresolved [n] is a stale citation, not text. Earlier
+  // answers keep their literal brackets.
+  const firstCited = useMemo(() => chat.messages.findIndex(m => !!m.sources?.length), [chat.messages]);
   const dividers = useMemo(() => contextDividers(chat.messages, context.snapshot?.compactions), [chat.messages, context.snapshot?.compactions]);
   const summaryAt = (boundary: number) => {
     const cards = dividers.get(boundary);
@@ -271,7 +275,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
 
   return (
     <ToolCodeContext.Provider value={loadCode}>
-    <ChatContentPanel messages={shown} transcriptKey={chat.transcriptKey} seeCitations={!kbId || (!!kb && rights.seeCitations)}
+    <ChatContentPanel messages={shown} answering={chat.loading} transcriptKey={chat.transcriptKey} seeCitations={!kbId || (!!kb && rights.seeCitations)}
       sourceProps={{ canPreview: !!kb && rights.previewSources, canDownload: !!kb && rights.downloadSources, onPdfOpen: preview, onPreviewSource: preview }}
       extraEntries={isAdmin && entry ? [{ id: 'agent-protocol', label: t('agentProtocol'), closeLabel: t('agentCloseProtocol'),
         shortcut: 'P', icon: <ClipboardList aria-hidden="true" />, badge: 'Admin',
@@ -331,7 +335,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                                 onFork={branchable && message.role === 'ai' ? chat.handleForkFromMessage : undefined}
                                 onRegenerate={branchable && message.role === 'ai' && !chat.detachedTurnPending ? chat.handleRegenerate : undefined}
                                 onRetrySend={message.retryRegenerate && !chat.detachedTurnPending && !chat.loading ? chat.handleRegenerate : undefined}
-                                kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
+                                agentChat kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && (firstCited < 0 || index < firstCited)} onPdfOpen={preview} onPreviewSource={preview}
                                 awaitingDecision={isPaused && !!pendingStep}
                                 sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />
                             </WorkStartContext.Provider>

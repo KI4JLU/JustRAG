@@ -38,13 +38,15 @@ export function AgentToolsSection() {
     const groups = GROUPS.map(([group, titleKey]) => [titleKey, agent.tool_status!.filter(s => s.group === group)] as const)
         .filter(([, rows]) => rows.length > 0);
     return <>{groups.map(([titleKey, rows], index) => {
-        const levels = new Set(rows.map(s => draft.tools[s.name] ?? s.level));
-        const groupLevel = levels.size === 1 ? [...levels][0] : '';
+        const levelOf = (s: ToolStatus) => draft.tools[s.name] ?? s.level;
+        const takes = (s: ToolStatus, level: ToolLevel) => !s.levels || s.levels.includes(level);
+        // A tool that cannot take a level keeps its own and does not make the group read "mixed".
+        const groupLevel = TOOL_LEVELS.find(level => rows.some(s => levelOf(s) === level) && rows.every(s => levelOf(s) === level || !takes(s, level))) ?? '';
         return (
             <PanelSection key={titleKey} title={t(titleKey)} hint={index === 0 ? t('admAgentToolsHelp') : undefined} aside={
                 <Choice<ToolLevel | ''> label={t('admAgentToolsGroupLabel').replace('{group}', t(titleKey))} value={groupLevel}
                     placeholder={t('admAgentLevelMixed')} options={options} disabled={saving}
-                    onChange={level => { if (level) setToolLevels(rows.map(s => s.name), level); }} />
+                    onChange={level => { if (level) setToolLevels(rows.filter(s => takes(s, level)).map(s => s.name), level); }} />
             }>
                 {rows.map(status => {
                     const level = draft.tools[status.name] ?? status.level;
@@ -53,7 +55,7 @@ export function AgentToolsSection() {
                     return (
                         <SettingsRow key={status.name} labelId={labelId} label={label}
                             description={statusText(status, level, agent.settings.tools?.[status.name], t)}
-                            control={<Choice id={labelId} value={level} options={options} disabled={saving}
+                            control={<Choice id={labelId} value={level} options={options.filter(([option]) => takes(status, option))} disabled={saving}
                                 onChange={next => setToolLevels([status.name], next)} />} />
                     );
                 })}

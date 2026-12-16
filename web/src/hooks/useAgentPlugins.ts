@@ -21,11 +21,13 @@ export interface PluginSummary extends UserPlugin {
     webhook_enabled: boolean;
     webhook_path: string;
     last_sync_at: string | null;
-    last_sync_trigger: 'manual' | 'nightly' | 'webhook' | null;
+    last_sync_trigger: 'manual' | 'nightly' | 'webhook' | 'upload' | null;
     last_sync_status: 'draft' | 'activated' | 'unchanged' | 'failed' | null;
     last_sync_error: string | null;
-    repository_url: string;
-    branch: string;
+    /** `upload`: added as a zip; `platform`: ships with Atlas. Both have no repository and branch, and the Git settings do not apply. */
+    source: 'git' | 'upload' | 'platform';
+    repository_url: string | null;
+    branch: string | null;
     available_to: 'all' | 'admins';
     live_commit: string | null;
     newest_commit: string | null;
@@ -39,7 +41,8 @@ export interface PluginSnapshot {
     manifest: { name: string; description: string; version: string };
     instruction: string;
     agents: { name: string; description: string; max_steps: number | null; body: string; path: string }[] | null;
-    skills: { name: string; description: string; body: string; files: Record<string, string> | null }[] | null;
+    /** `definition`: the whole SKILL.md with its frontmatter, as `Read` and `Grep` return it; missing on older revisions. */
+    skills: { name: string; description: string; body: string; definition?: string; files: Record<string, string> | null }[] | null;
     connectors: Record<string, { type: string; url: string }> | null;
     warnings: string[] | null;
 }

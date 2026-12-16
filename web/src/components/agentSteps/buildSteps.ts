@@ -1,5 +1,9 @@
-import type { DiffChunk, TrajectoryEvent } from '../../types';
+import type { AgentTodo, DiffChunk, TrajectoryEvent } from '../../types';
 import { fillTemplate } from '../../utils/sourceDisplay';
+import { TODO_ROW, TODO_TOOL } from './todos';
+import { BASH_TOOL, SEND_FILE_TOOL, bashRow } from './workspaceSteps';
+import { ASK_TOOL, askRow } from './questions';
+import { AGENT_TOOL, isSubagentTool, splitNested } from './subagents';
 
 /**
  * The agent step timeline's rows, built from an answer's trajectory (the
@@ -21,6 +25,11 @@ import { fillTemplate } from '../../utils/sourceDisplay';
  *   stage and step) is one row; so is the standard path's search with the
  *   passages compression dropped afterwards, and an answer-time tool call
  *   with its result.
+ * - The agent's task list (TodoWrite) is one row, where the agent first set
+ *   it, holding the list its last update set (foldTodos); while the turn
+ *   works the log shows that list under its header instead.
+ * - A sub-agent (Agent, delegate_) is one row; its own steps are the row's
+ *   `children`, built by the same rules, and count nowhere else.
  * - Every row has a lifecycle status (StepStatus). A tool's title comes from
  *   one verb table (TOOL_VERBS) and its tense follows the status: "Sucht im
  *   Web …" while it runs, "Im Web gesucht" once done, "Websuche
@@ -28,8 +37,8 @@ import { fillTemplate } from '../../utils/sourceDisplay';
  */
 
 export type StepKind =
-    | 'thinking' | 'plan' | 'search' | 'decision' | 'answer' | 'refine' | 'team'
-    | 'tool' | 'graph' | 'check' | 'read' | 'listing' | 'attachment' | 'other';
+    | 'thinking' | 'note' | 'plan' | 'search' | 'decision' | 'answer' | 'refine' | 'team'
+    | 'tool' | 'subagent' | 'graph' | 'check' | 'read' | 'listing' | 'attachment' | 'other';
 
 /**
  * Where a step is: `running` now, `waiting` for the user's decision (an
@@ -61,10 +70,14 @@ export interface Step {
     thinking?: boolean;
     /** A thinking row's own text (one stretch); a legacy thinking row shows the answer's reasoning. */
     text?: string;
+    /** A note (kind 'note') too long to stand in its row: it folds under its first line. */
+    long?: boolean;
     /** A tool call's id: the row shows the call's approval. */
     toolCallId?: string;
     /** A tool row's tool name, for its title. */
     tool?: string;
+    /** The verb-table key when it is not the tool's name (a Bash call, by what it does). */
+    verb?: string;
     /** A tool row's outcome once its result came: `done` or `failed`. */
     outcome?: 'done' | 'failed';
     /** A row whose own work is not finished (no result, no end event yet). */
@@ -73,6 +86,13 @@ export interface Step {
     group?: number;
     /** A resolved request's outcome, shown as a badge after the title (a dead end the user answered). */
     badge?: { text: string; tone: 'success' | 'neutral' };
+    /** The task list row (foldTodos): the agent's current list. A TodoWrite call row carries the list it set. */
+    todos?: AgentTodo[];
+    /** An AskUserQuestion row: its questions and the user's answer to each. */
+    questions?: string[];
+    answers?: Record<string, string>;
+    /** A sub-agent row: the steps of its own work. */
+    children?: Step[];
 }
 
 type T = (key: string) => string;
@@ -146,6 +166,19 @@ export const TOOL_VERBS: Record<string, ToolVerbs> = {
     code_exec: verbs('verbCodeExec'),
     web_fetch: verbs('verbWebFetch'),
     run_skill_script: verbs('verbSkillScript'),
+    Read: verbs('verbReadFile'),
+    Glob: verbs('verbGlob'),
+    Grep: verbs('verbGrep'),
+    Write: verbs('verbWriteFile'),
+    Edit: verbs('verbEditFile'),
+    [SEND_FILE_TOOL]: verbs('verbSendFile'),
+    [BASH_TOOL]: verbs('verbFiles'),
+    [`${BASH_TOOL}:mkdir`]: verbs('verbMkdir'),
+    [`${BASH_TOOL}:rm`]: verbs('verbRm'),
+    [`${BASH_TOOL}:ls`]: verbs('verbLs'),
+    [TODO_TOOL]: verbs('verbTodo'),
+    [ASK_TOOL]: verbs('verbAskUser'),
+    [AGENT_TOOL]: verbs('verbAgent'),
 };
 
 const GENERIC_VERBS = verbs('verbTool');
@@ -216,6 +249,11 @@ function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLa
         case 'agent_worked':
             // The time the agent worked: the header says it (AgentSteps), it is not a row.
             return null;
+        case 'agent_note': {
+            // What the agent told the user before it worked on: a short one stands in full, a long one folds.
+            const text = e.text ?? '';
+            return { ...base, kind: 'note', title: traceTitle(firstLine(text)), text, long: text.length > NOTE_CHARS };
+        }
         case 'agent_skill_load':
             // A skill of a plugin, loaded by the agent: the skill's name is the step's one line.
             return { ...base, kind: 'tool', title: t('pluginSkillLoad'), summary: e.query || undefined };
@@ -371,11 +409,16 @@ function decisionStep(t: T, e: TrajectoryEvent, base: Pick<Step, 'key' | 'stage'
             return { ...base, kind: 'decision', warning: true, title: t('stepBudget') };
         case 'agent_tool_call': {
             // The title follows the status: set by buildSteps once the status is known.
+            const bash = e.reason === BASH_TOOL ? bashRow(e.query) : undefined;
+            const query = bash ? bash.text : e.query;
             return {
-                ...base, kind: 'tool', title: '', tool: e.reason ?? '', toolCallId: e.tool_call_id || undefined, open: true,
-                summary: join(typeof e.findings === 'number' ? tn(t, 'stepResults', e.findings) : undefined, e.query ? quoted([e.query]) : undefined),
+                ...base, kind: isSubagentTool(e.reason) ? 'subagent' : 'tool', title: '', tool: e.reason ?? '', verb: bash?.verb, toolCallId: e.tool_call_id || undefined, open: true,
+                summary: join(typeof e.findings === 'number' ? tn(t, 'stepResults', e.findings) : undefined, query ? quoted([query]) : undefined),
                 // A tool without search text (calculator, chunk_read) shows its arguments.
                 lines: !e.query && e.args ? [e.args] : undefined,
+                // An empty list is kept: a running call that clears the list (foldTodos).
+                todos: e.todos,
+                questions: e.questions, answers: e.answers,
             };
         }
         case 'agent_tool_call_result':
@@ -428,6 +471,9 @@ export interface BuildStepsOptions {
     formatDate?: (iso: string) => string;
 }
 
+/** A note up to this length stands in its row in full. */
+export const NOTE_CHARS = 400;
+
 /** A trace title's length at most, in characters: a short line; the row's detail holds the whole stretch. */
 const TRACE_TITLE_CHARS = 60;
 
@@ -475,7 +521,7 @@ function settle(t: T, step: Step, opts: BuildStepsOptions, lastThinking: boolean
         else if ((id && opts.waiting?.has(id)) || opts.paused) status = 'waiting';
         // A settled answer's call without a result never ran to its end (an approval that expired, say).
         else status = opts.live ? 'running' : opts.ended ?? 'stopped';
-        return { ...step, status, title: toolTitle(t, step.tool, status), warning: false };
+        return { ...step, status, title: toolTitle(t, step.verb ?? step.tool, status), warning: false, ...(step.tool === ASK_TOOL && askRow(t, step, status)) };
     }
     return { ...step, status: step.open && lastWork ? fallback : 'done' };
 }
@@ -486,7 +532,7 @@ export function buildSteps(
     t: T,
     opts: BuildStepsOptions = {},
 ): Step[] {
-    const events = trajectory ?? [];
+    const { own: events, nested } = splitNested(trajectory ?? []);
     const teamTurn = events.some(e => e.stage === 'plan' && e.decision === 'team_route');
     // An agent chat answer carries each stretch of thinking as its own event
     // with its text; then the answer's reasoning is theirs joined, no row of its own.
@@ -522,7 +568,7 @@ export function buildSteps(
             const prior = openTool.get(callKey);
             if (prior === undefined) return;
             openTool.delete(callKey);
-            const merged = { ...rowEvent.get(prior)!, findings: e.findings };
+            const merged = { ...rowEvent.get(prior)!, findings: e.findings, answers: e.answers };
             const next = stepFor(t, merged, steps[prior].key, teamTurn, false, fmtDate);
             if (next) {
                 steps[prior] = { ...next, open: false, outcome: e.decision === 'agent_tool_call_failed' ? 'failed' : 'done' };
@@ -557,7 +603,49 @@ export function buildSteps(
     // Only the last row can still be thinking: a stretch followed by a step has ended.
     const last = steps.length - 1;
     const lastWork = steps.reduce((acc, s, i) => (s.thinking ? acc : i), -1);
-    return steps.map((step, i) => settle(t, step, opts, i === last, i === lastWork, hasReasoning ? reasoning : undefined));
+    const settled = steps.map((step, i) => settle(t, step, opts, i === last, i === lastWork, hasReasoning ? reasoning : undefined));
+    return foldTodos(nested.size ? settled.map(step => withChildren(step, nested, t, opts)) : settled, t, !!opts.live, opts.approvals);
+}
+
+/**
+ * A sub-agent's row with its own steps. They live as long as the sub-agent
+ * does, so a call it left open when it ended is stopped. While it works and is
+ * folded, the row's line ends with what it does now. The steps carry no call
+ * id: an approval or the code of a call belongs to the answer's own calls.
+ */
+function withChildren(step: Step, nested: Map<string, TrajectoryEvent[]>, t: T, opts: BuildStepsOptions): Step {
+    const events = step.toolCallId && step.kind === 'subagent' ? nested.get(step.toolCallId) : undefined;
+    if (!events) return step;
+    const live = step.status === 'running';
+    const children = buildSteps(events, undefined, t, { live, ended: live ? undefined : 'stopped', formatDate: opts.formatDate })
+        .map(child => ({ ...child, toolCallId: undefined }));
+    return { ...step, children, summary: live ? join(step.summary, children.at(-1)?.title) : step.summary };
+}
+
+/**
+ * The task list's one row: the TodoWrite calls that ran (or run) are not rows
+ * of their own; the list the last of them set stands at the first one's place.
+ * A call still streaming its list keeps the one before on screen, so the list
+ * never blinks; a call that failed, waits or was refused keeps its own row,
+ * and so does one the user approved (its row carries the approval badge).
+ * An empty list (the agent cleared it) is no row.
+ */
+function foldTodos(steps: Step[], t: T, live: boolean, approvals?: BuildStepsOptions['approvals']): Step[] {
+    const first = steps.findIndex(s => s.tool === TODO_TOOL);
+    if (first === -1) return steps;
+    const applied = (s: Step) => s.tool === TODO_TOOL && (s.status === 'done' || s.status === 'running');
+    let todos: AgentTodo[] | undefined;
+    for (const s of steps) {
+        if (applied(s) && (s.status === 'done' || s.todos)) todos = s.todos;
+    }
+    const out = steps.filter(s => !applied(s) || (!!s.toolCallId && !!approvals?.has(s.toolCallId)));
+    if (!todos?.length) return out;
+    const done = todos.filter(x => x.status === 'completed').length;
+    out.splice(first, 0, {
+        key: TODO_ROW, stage: 'decision', kind: 'plan', warning: false, status: live ? 'running' : 'done',
+        title: t('stepTodos'), summary: tf(t, 'stepTodosProgress', { done, n: todos.length }), todos,
+    });
+    return out;
 }
 
 function mergeEvents(a: TrajectoryEvent, b: TrajectoryEvent): TrajectoryEvent {
@@ -570,10 +658,13 @@ function mergeEvents(a: TrajectoryEvent, b: TrajectoryEvent): TrajectoryEvent {
     };
 }
 
+/** The kinds that are work; thinking and what the agent said meanwhile are none. */
+type WorkKind = Exclude<StepKind, 'thinking' | 'note'>;
+
 // The header's phrase per kind, in the order the kinds first occur. A kind
 // whose key has a `…One` form counts its steps; the others read the same for
 // one step or several ("nachgedacht", "Faktencheck durchgeführt").
-const SUMMARY_KEY: Record<Exclude<StepKind, 'thinking'>, { key: string; counted: boolean }> = {
+const SUMMARY_KEY: Record<WorkKind, { key: string; counted: boolean }> = {
     plan: { key: 'stepsSumPlan', counted: false },
     search: { key: 'stepsSumSearch', counted: true },
     decision: { key: 'stepsSumDecision', counted: true },
@@ -581,6 +672,7 @@ const SUMMARY_KEY: Record<Exclude<StepKind, 'thinking'>, { key: string; counted:
     refine: { key: 'stepsSumRefine', counted: false },
     team: { key: 'stepsSumTeam', counted: false },
     tool: { key: 'stepsSumTool', counted: true },
+    subagent: { key: 'stepsSumSubagent', counted: true },
     graph: { key: 'stepsSumGraph', counted: false },
     check: { key: 'stepsSumCheck', counted: false },
     read: { key: 'stepsSumRead', counted: true },
@@ -596,20 +688,20 @@ const SUMMARY_PHRASES = 3;
  * The collapsed header's one line after the time: what the steps did, grouped
  * by kind in the order they happened — "Plan erstellt, 2 Suchen durchgeführt
  * und 4 weitere Schritte". Up to three phrases are named; with more kinds, two
- * are named and the rest is counted as further steps. Thinking is no work
- * of its own and is left out; only thinking gives an empty line.
+ * are named and the rest is counted as further steps. Thinking and notes are no work
+ * of their own and are left out; only those give an empty line.
  */
 export function summarizeSteps(steps: Step[], t: T): string {
-    const groups: { kind: Exclude<StepKind, 'thinking'>; n: number }[] = [];
+    const groups: { kind: WorkKind; n: number }[] = [];
     for (const s of steps) {
         // Thinking is no work of its own, and a refused or unfinished call did not run.
-        // A resolved request (badge) is the reader's choice, not the agent's work.
-        if (s.kind === 'thinking' || s.badge || s.status === 'declined' || (s.tool !== undefined && s.status === 'stopped')) continue;
+        // A resolved request (badge, question) is the reader's choice, not the agent's work.
+        if (s.kind === 'thinking' || s.kind === 'note' || s.badge || s.tool === ASK_TOOL || s.status === 'declined' || (s.tool !== undefined && s.status === 'stopped')) continue;
         const g = groups.find(x => x.kind === s.kind);
         if (g) g.n++;
         else groups.push({ kind: s.kind, n: 1 });
     }
-    const phrase = (g: { kind: Exclude<StepKind, 'thinking'>; n: number }) => {
+    const phrase = (g: { kind: WorkKind; n: number }) => {
         const { key, counted } = SUMMARY_KEY[g.kind];
         return counted ? tn(t, key, g.n) : t(key);
     };
@@ -634,22 +726,23 @@ const GROUP_MIN = 2;
  * A settled log's group level: consecutive finished calls of the same tool are
  * one row — "Im Web gesucht (3×)" — whose detail lists each call's line. A call
  * the reader decided on (`decided`: it carries an approval badge), a failed one
- * and anything between two calls (thinking, another step) break the run. Only
+ * and anything between two calls (thinking, another step) break the run. A
+ * sub-agent is never grouped: each is a task of its own, its steps are. Only
  * for a settled log: while the turn works every call is its own row, so a group
  * never forms under the reader's eyes.
  */
 export function groupSteps(steps: Step[], t: T, decided: (step: Step) => boolean = () => false): Step[] {
     const out: Step[] = [];
-    const groupable = (s: Step) => s.tool !== undefined && s.status === 'done' && !decided(s);
+    const groupable = (s: Step) => s.tool !== undefined && s.tool !== ASK_TOOL && s.kind !== 'subagent' && s.status === 'done' && !decided(s);
     for (let i = 0; i < steps.length;) {
         const first = steps[i];
         let end = i + 1;
         if (groupable(first)) {
-            while (end < steps.length && groupable(steps[end]) && steps[end].tool === first.tool) end++;
+            while (end < steps.length && groupable(steps[end]) && steps[end].tool === first.tool && steps[end].verb === first.verb) end++;
         }
         const run = steps.slice(i, end);
         if (run.length < GROUP_MIN) {
-            out.push(first);
+            out.push(first.children ? { ...first, children: groupSteps(first.children, t) } : first);
             i++;
             continue;
         }

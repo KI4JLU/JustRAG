@@ -30,7 +30,7 @@ const snapshot: PluginSnapshot = {
     connectors: { wiki: { type: 'http', url: 'https://wiki.example/new' } }, warnings: ['Warnung ' + markup],
 };
 function plugin(): PluginDetail {
-    return { id: 'p1', name: 'Studienhilfe', description: 'Fristen', repository_url: 'https://git.example/study', branch: 'main',
+    return { id: 'p1', name: 'Studienhilfe', description: 'Fristen', source: 'git', repository_url: 'https://git.example/study', branch: 'main',
         has_credential: false, sync_schedule: 'manual', auto_activate: false, webhook_enabled: false,
         webhook_path: '/api/webhooks/agent-plugins/p1', last_sync_at: null, last_sync_trigger: null, last_sync_status: null, last_sync_error: null,
         enabled: false, available_to: 'all', live_commit: first, newest_commit: first, state: 'synced', agent_count: 1,
@@ -85,7 +85,7 @@ it('opens an empty catalog, saves only source prefixes and explains a source ref
     vi.mocked(axios.post).mockRejectedValueOnce({ isAxiosError: true, response: { status: 403, data: { error: 'agent_plugin_source_denied' } } });
     await userEvent.click(footer().getByRole('button', { name: 'Plugin hinzufügen' }));
     expect(await screen.findByText(theme.t('pluginSourceDenied'))).toBeVisible();
-    change('Repository-URL', detail.repository_url);
+    change('Repository-URL', detail.repository_url!);
     vi.mocked(axios.post).mockResolvedValueOnce({ data: { id: detail.id } });
     await userEvent.click(footer().getByRole('button', { name: 'Plugin hinzufügen' }));
     expect(await screen.findByRole('button', { name: 'Jetzt synchronisieren' })).toBeVisible();
@@ -169,10 +169,10 @@ it.each([
         state: 'draft', newest_commit: next };
     await openEditor();
     await tab('Agenten');
-    expect(screen.getByText(`Werkzeuge: ${label} · Aktiver Commit: load_skill (Standard)`)).toBeVisible();
+    expect(screen.getByText(`Werkzeuge: ${label} · Aktiver Commit: Glob, Grep, Read, load_skill (Standard)`)).toBeVisible();
     await select('Version ansehen', 'Aktiver Commit');
     await tab('Agenten');
-    expect(screen.getByText(`Werkzeuge: load_skill (Standard) · Entwurf: ${label}`)).toBeVisible();
+    expect(screen.getByText(`Werkzeuge: Glob, Grep, Read, load_skill (Standard) · Entwurf: ${label}`)).toBeVisible();
 });
 
 it.each(['keep', 'replace', 'clear'])('saves availability and connector changes with %s token semantics', async mode => {
@@ -268,7 +268,7 @@ it('creates a private plugin with nightly sync and auto-activation; a failed add
     open();
     await userEvent.click(await screen.findByRole('button', { name: 'Plugin hinzufügen' }));
     change('Name', 'Private');
-    change('Repository-URL', detail.repository_url);
+    change('Repository-URL', detail.repository_url!);
     change('Git-Benutzername (optional)', 'reader');
     change('Repository-Token', 'one-attempt');
     await select('Zeitplan', 'Nächtlich');

@@ -50,4 +50,15 @@ describe('AgentInterruptCard with several approvals', () => {
             { interruptId: 'i2', status: 'resolved', payload: { approved: true, scope: 'once' } },
         ]);
     });
+
+    it('allowing a sub-agent in this chat leaves one with another grant open', () => {
+        const agent = (id: string, grantKey: string): AgentInterrupt => ({ id, reason: 'tool_approval', message: '', toolCallId: `c-${id}`,
+            metadata: { tool: 'Agent', allowChat: true, request: { originalFunctionCall: { name: 'Agent', args: { description: id } }, toolConfirmation: { payload: { grantKey } } } } });
+        render(<AgentInterruptCard chatId="chat" turnId="turn" agentId="atlas" interrupts={[agent('i1', 'Agent:1:chat'), agent('i2', 'Agent:2:chat'), agent('i3', 'Agent:1:chat')]}
+            chatDisabled={false} onChatDisabled={vi.fn()} selectQuestion={vi.fn()} />);
+        fireEvent.click(screen.getAllByRole('button', { name: en('agentAllowChat') })[0]);
+        expect(resume).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: en('agentDeny') }));
+        expect((choices() as { payload: unknown }[]).map(c => c.payload)).toEqual([{ approved: true, scope: 'chat' }, { approved: false }, { approved: true, scope: 'chat' }]);
+    });
 });

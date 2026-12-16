@@ -1,4 +1,4 @@
-import { withThinking } from '../chatTurns/toolSteps';
+import { continuedSteps, withThinking } from '../chatTurns/toolSteps';
 import { postAgentTurn } from '../chatTurns/agent';
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, TrajectoryEvent, MessageConflict, MessageAttachment } from '../types';
@@ -21,6 +21,10 @@ interface SendAttempt {
 export interface RegenerateSend {
   request?: SendAttempt;
   refusedAnswerId?: string;
+  /** Why a refused retry of a failed answer did not start. */
+  refusal?: string;
+  /** The server did not answer: the request may have reached it. */
+  ambiguous?: boolean;
 }
 
 interface UseChatStreamParams {
@@ -37,7 +41,7 @@ interface UseChatStreamParams {
   // Tree state setters from useMessageTree
   setMessageTree: React.Dispatch<React.SetStateAction<Map<string, Message>>>;
   messageTreeRef: React.MutableRefObject<Map<string, Message>>;
-  setActiveLeafId: (id: string | null) => void;
+  setActiveLeafId: React.Dispatch<React.SetStateAction<string | null>>;
   // Chat state from useChat
   activeChatIdRef: React.MutableRefObject<string | null>;
   currentKbIdRef: React.RefObject<string | undefined>;
@@ -127,6 +131,10 @@ export function useChatStream({
       // `aiMessageId`, so the prompt appears exactly once.
       regenerateOf?: { aiMessageId: string; userMessageId: string };
       regenerateRetry?: RegenerateSend;
+      // "Erneut versuchen" on a failed answer: the new answer takes its place
+      // once the server takes the turn, and goes on with its steps. Refused,
+      // the failed answer stays as it was.
+      retryOf?: { aiMessageId: string; userMessageId: string };
     },
   ): Promise<boolean> => {
     // A caller who cannot see the source list sends no selectedFileIds (the
@@ -136,7 +144,8 @@ export function useChatStream({
     const kbId = agent ? agent.kbId : currentKb?.id;
     triggerHaptic(HAPTIC_PATTERNS.send);
 
-    const regenerateOf = opts?.regenerateOf;
+    const retryOf = opts?.retryOf;
+    const regenerateOf = opts?.regenerateOf ?? retryOf;
     const regenerateRetry = opts?.regenerateRetry;
     const previousErrorId = regenerateRetry?.refusedAnswerId;
 
@@ -171,6 +180,15 @@ export function useChatStream({
     };
     const answer: Message = {
       id: tempAiMsgId, createdAt: sentAt, parentMessageId: userNodeId, role: 'ai', content: '',
+    };
+    if (retryOf && agent) {
+      const steps = continuedSteps(messageTreeRef.current.get(retryOf.aiMessageId)?.trajectory);
+      if (steps.length) answer.trajectory = steps;
+    }
+    // A refused retry puts the failed answer back.
+    const restoreFailed = () => {
+      setMessageTree(prev => removeSubtree(prev, tempAiMsgId));
+      setActiveLeafId(retryOf!.aiMessageId);
     };
     if (refusedQuestionId) refusedQuestionIdsRef.current.delete(refusedQuestionId);
     setMessageTree(prev => {
@@ -235,7 +253,8 @@ export function useChatStream({
           language, ...(kbId && { kbId }), ...(opts?.attachmentIds?.length && { attachmentIds: opts.attachmentIds }),
           // In a branch the server checks the anchor: a new answer names its stored question,
           // an edited question the message it follows. An ordinary send follows the latest message.
-          ...(regenerateOf ? { regenerateOfMessageId: regenerateOf.aiMessageId }
+          ...(retryOf ? { retryOfMessageId: retryOf.aiMessageId }
+            : regenerateOf ? { regenerateOfMessageId: regenerateOf.aiMessageId }
             : editParentId && parentId ? { parentId } : {}),
         },
       };
@@ -289,8 +308,11 @@ export function useChatStream({
           if (info.code === 'step_limit_reached') turns?.updateAgentActivity(originChatId, [], null);
           turns?.open(originChatId);
           if (!leftChat()) {
-            setMessageTree(prev => removeSubtree(prev, tempUserMsgId));
-            setActiveLeafId(parentId ?? null);
+            if (retryOf) restoreFailed();
+            else {
+              setMessageTree(prev => removeSubtree(prev, tempUserMsgId));
+              setActiveLeafId(parentId ?? null);
+            }
           }
           return false;
         }
@@ -322,6 +344,11 @@ export function useChatStream({
         throw new Error('Missing agent chat admission');
       }
       accepted = true;
+      // Also after a change of chats: back in this one, its transcript may be older than the retry.
+      if (retryOf) {
+        setMessageTree(prev => removeSubtree(prev, retryOf.aiMessageId));
+        setActiveLeafId(leaf => leaf === retryOf.aiMessageId ? retryOf.userMessageId : leaf);
+      }
       if (attempts.current.get(scope) === attempt) attempts.current.delete(scope);
       if (turns && turnId && chatId) {
         identifyChat(chatId);
@@ -546,6 +573,13 @@ export function useChatStream({
       }
       console.error('Chat failed:', err);
       if (!accepted && !regenerateOf) refusedQuestionIdsRef.current.add(tempUserMsgId);
+      if (retryOf && !accepted) {
+        if (regenerateRetry) regenerateRetry.refusal = refusal ?? t(err instanceof TypeError ? 'errorServiceUnavailable' : 'aiGenericError');
+        if (regenerateRetry) regenerateRetry.ambiguous = err instanceof TypeError;
+        restoreFailed();
+        if (busyTurnId && originChatId) onBusy?.(originChatId, busyTurnId);
+        return false;
+      }
       const errorMsgId = `temp-error-${requestKey}`;
       if (!accepted && regenerateRetry) regenerateRetry.refusedAnswerId = errorMsgId;
       let content = refusal ?? t('aiGenericError');

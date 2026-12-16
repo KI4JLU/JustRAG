@@ -1160,6 +1160,7 @@ export const translations = {
 
     // Footer & Legal Pages
     help: { de: 'Hilfe', en: 'Help' },
+    chatBranchWithoutFiles: { de: 'Die Arbeitsdateien des Agenten passten nicht mehr in deinen Speicher und fehlen im neuen Chat. Lösche alte Agenten-Chats, um Platz zu schaffen.', en: 'The agent’s working files no longer fit your storage and are missing in the new chat. Delete old agent chats to free space.' },
     chatBranchFailed: { de: 'Der Chat konnte nicht verzweigt werden.', en: 'The chat could not be branched.' },
     imprint: { de: 'Impressum', en: 'Imprint' },
     termsOfUse: { de: 'Nutzungsbedingungen', en: 'Terms of Use' },

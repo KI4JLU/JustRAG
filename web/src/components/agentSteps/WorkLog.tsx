@@ -1,7 +1,7 @@
 import { forwardRef, memo, useCallback, useContext, useId, useMemo, useState, type ReactNode } from 'react';
 import {
-    BookOpen, CalendarClock, Cpu, ChevronRight, CircleCheck, Dot, FileSearch, ListTree, Network, Paperclip, PenLine, Scale, Search,
-    Signpost, Terminal, TriangleAlert, Users, Wrench, type LucideIcon, type LucideProps,
+    BookOpen, CalendarClock, Cpu, ChevronRight, CircleCheck, Dot, FileSearch, ListTree, MessageCircleQuestionMark, MessageSquareText, Network, Paperclip, PenLine, Scale, Search,
+    Signpost, Split, Terminal, TriangleAlert, Users, Wrench, type LucideIcon, type LucideProps,
 } from 'lucide-react';
 import {
     Badge, ChainOfThought, ChainOfThoughtContent, ChainOfThoughtSearchResult,
@@ -15,6 +15,9 @@ import { buildSteps, groupSteps, summarizeSteps, type Step, type StepKind, type 
 import { WorkStartContext, useElapsed } from './workTime';
 import { PendingStepContext, StepApprovalsContext } from './approvals';
 import { ToolCodeDetail } from './toolCode';
+import { TodoList } from './TodoList';
+import { TODO_ROW } from './todos';
+import { ASK_TOOL } from './questions';
 import { CODE_TOOLS, ToolCodeContext } from './toolCodeContext';
 import { WORK_STATE_KEY, WorkCompactingContext, isUnsettled, rowOpen, workHeader, type WorkState } from './workState';
 
@@ -27,6 +30,7 @@ WarningIcon.displayName = 'WarningIcon';
 const KIND_ICON: Record<StepKind, LucideIcon> = {
     // A neutral system mark for the model's reasoning, not a brain: the log describes system steps.
     thinking: Cpu,
+    note: MessageSquareText,
     plan: ListTree,
     search: Search,
     decision: Signpost,
@@ -34,6 +38,7 @@ const KIND_ICON: Record<StepKind, LucideIcon> = {
     refine: PenLine,
     team: Users,
     tool: Wrench,
+    subagent: Split,
     graph: Network,
     check: Scale,
     read: BookOpen,
@@ -48,7 +53,7 @@ const DS_STATUS: Record<StepStatus, ChainOfThoughtStepStatus> = {
 };
 
 // A tool whose row has an icon of its own; the others keep the kind's wrench.
-const TOOL_ICON: Record<string, LucideIcon> = { code_exec: Terminal, run_skill_script: Terminal };
+const TOOL_ICON: Record<string, LucideIcon> = { code_exec: Terminal, run_skill_script: Terminal, [ASK_TOOL]: MessageCircleQuestionMark };
 
 function iconFor(step: Step): LucideIcon {
     // A failed or declined call says so in its title and icon tint, not with the warning triangle.
@@ -57,13 +62,18 @@ function iconFor(step: Step): LucideIcon {
     return step.kind === 'search' && step.files?.length ? FileSearch : KIND_ICON[step.kind];
 }
 
+/** A stretch of text as markdown; `said` marks the agent's words to the user, not its thinking. */
+type RenderText = (text?: string, said?: boolean) => ReactNode;
+
 function hasDetail(step: Step): boolean {
-    return !!(step.thinking || step.rationale || step.queries?.length || step.files?.length || step.lines?.length || step.diff?.length);
+    return !!(step.thinking || step.long || step.rationale || step.queries?.length || step.files?.length || step.lines?.length || step.diff?.length || step.todos?.length || step.children?.length);
 }
 
-function StepDetail({ step, renderReasoning }: { step: Step; renderReasoning?: (text?: string) => ReactNode }) {
+function StepDetail({ step, renderReasoning }: { step: Step; renderReasoning?: RenderText }) {
     const { t } = useTheme();
     if (step.thinking) return <>{renderReasoning?.(step.text)}</>;
+    if (step.kind === 'note') return <>{renderReasoning?.(step.text, true)}</>;
+    if (step.todos?.length) return <TodoList todos={step.todos} live={false} label={t('stepTodos')} />;
     return (
         <>
             {step.queries && step.queries.length > 0 && (
@@ -92,7 +102,27 @@ function StepDetail({ step, renderReasoning }: { step: Step; renderReasoning?: (
                 </p>
             )}
             {step.lines?.map((l, i) => <p key={i} className="m-0">{l}</p>)}
+            {step.children && step.children.length > 0 && <NestedSteps steps={step.children} />}
         </>
+    );
+}
+
+/** A sub-agent's own steps, as rows of the same kind under its row. */
+function NestedSteps({ steps }: { steps: Step[] }) {
+    const { t } = useTheme();
+    const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set());
+    const toggle = useCallback((key: string, next: boolean) => {
+        setOpenKeys(prev => {
+            const keys = new Set(prev);
+            if (next) keys.add(key);
+            else keys.delete(key);
+            return keys;
+        });
+    }, []);
+    return (
+        <div role="group" aria-label={t('stepSubagentSteps')} data-testid="nested-steps" className="space-y-3">
+            {steps.map(step => <StepRow key={step.key} step={step} open={openKeys.has(step.key)} onOpenChange={toggle} appear={false} />)}
+        </div>
     );
 }
 
@@ -103,8 +133,8 @@ interface StepRowProps {
     onOpenChange: (key: string, open: boolean) => void;
     /** Only a row that arrived while this log was on screen fades in. */
     appear: boolean;
-    /** Thinking rows only: their detail is the rendered reasoning. */
-    renderReasoning?: (text?: string) => ReactNode;
+    /** Thinking and note rows only: they show rendered text. */
+    renderReasoning?: RenderText;
 }
 
 /**
@@ -118,15 +148,16 @@ const StepRow = memo(function StepRow({ step, approval, open, onOpenChange, appe
     const line = step.thinking ? undefined : step.summary;
     // Open, a thinking row's text stands below it in full: the title names the step instead of repeating it.
     const title = step.thinking && open && hasDetail(step) ? t(step.status === 'running' ? 'stepThinkingLive' : 'stepThinking') : step.title;
-    const label = (
+    const label = step.kind === 'note' && !step.long ? renderReasoning?.(step.text, true) : (
         <span className="flex min-w-0 items-center gap-2">
             {/* The summary gives way first; the title only once the summary is gone (a phone, a long badge). */}
-            <span className="min-w-0 shrink-[0.01] truncate text-on-surface">{step.status === 'running' ? <Shimmer as="span" duration={1.5}>{title}</Shimmer> : title}</span>
-            {approval && <Badge className="shrink-0" tone={approval.approved ? 'success' : 'error'}>
-                {t(!approval.approved ? 'agentDenied' : approval.scope === 'chat' ? 'agentAllowedChat' : 'agentAllowedOnce')}
+            <span className="min-w-0 truncate text-on-surface">{step.status === 'running' ? <Shimmer as="span" duration={1.5}>{title}</Shimmer> : title}</span>
+            {/* A refused call says so in its title ("… abgelehnt"); only a granted one carries how far it was allowed. */}
+            {approval?.approved && <Badge className="shrink-0" tone="success">
+                {t(approval.scope === 'chat' ? 'agentAllowedChat' : 'agentAllowedOnce')}
             </Badge>}
             {step.badge && <Badge className="shrink-0" tone={step.badge.tone}>{step.badge.text}</Badge>}
-            {line && <span className="min-w-0 truncate">{line}</span>}
+            {line && <span className="min-w-0 shrink-[9999] truncate">{line}</span>}
         </span>
     );
     // A code call that ran (or was refused) shows its code, loaded when the row is opened.
@@ -149,7 +180,7 @@ const StepRow = memo(function StepRow({ step, approval, open, onOpenChange, appe
 }, (a, b) => a.open === b.open && a.approval === b.approval && a.appear === b.appear && a.onOpenChange === b.onOpenChange
     && a.renderReasoning === b.renderReasoning && sameStep(a.step, b.step));
 
-const SCALARS = ['key', 'status', 'title', 'summary', 'text', 'rationale', 'warning', 'stage', 'kind'] as const;
+const SCALARS = ['key', 'status', 'title', 'summary', 'text', 'rationale', 'warning', 'stage', 'kind', 'long'] as const;
 
 /** Whether a rebuilt row shows the same as before: one streamed event rebuilds every row, only the changed ones render. */
 function sameStep(a: Step, b: Step): boolean {
@@ -157,7 +188,9 @@ function sameStep(a: Step, b: Step): boolean {
     if (SCALARS.some(k => a[k] !== b[k])) return false;
     const list = (x?: readonly unknown[]) => (x ? x.length + ':' + x.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join('\u0000') : '');
     if (a.badge?.text !== b.badge?.text || a.badge?.tone !== b.badge?.tone) return false;
-    return list(a.queries) === list(b.queries) && list(a.files) === list(b.files) && list(a.lines) === list(b.lines) && list(a.diff) === list(b.diff);
+    return list(a.queries) === list(b.queries) && list(a.files) === list(b.files) && list(a.lines) === list(b.lines) && list(a.diff) === list(b.diff)
+        && list(a.todos) === list(b.todos)
+        && (a.children?.length ?? 0) === (b.children?.length ?? 0) && (a.children ?? []).every((child, i) => sameStep(child, b.children![i]));
 }
 
 export interface WorkLogProps {
@@ -171,7 +204,7 @@ export interface WorkLogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     /** Thinking as rendered markdown: a row's own text, else the answer's reasoning. */
-    renderReasoning: (text?: string) => ReactNode;
+    renderReasoning: RenderText;
 }
 
 /**
@@ -184,6 +217,10 @@ export interface WorkLogProps {
  * started, and while it waits for a decision; folded under the header once
  * settled. What needs the reader — the pending request card — stands below
  * the log, outside the fold.
+ *
+ * The agent's task list (TodoWrite) stands under the header while the turn
+ * works, outside the fold, its task in progress as the live line; settled,
+ * it is one row of the log like the other steps (foldTodos).
  *
  * Stability: rows keep their keys, the icon lane is fixed, only rows that
  * arrive while the log is on screen fade in, and the header is one line
@@ -212,10 +249,12 @@ export function WorkLog({ trajectory, reasoning, state, thinkingLive, open, onOp
 
     const settled = !isUnsettled(state);
     // A settled log groups consecutive calls of one tool (groupSteps); a decided call keeps its own row and badge.
+    // While the turn works the task list stands under the header, not among the rows.
     const rows = useMemo(
-        () => (settled ? groupSteps(steps, t, s => !!s.toolCallId && !!approvals?.get(s.toolCallId)) : steps),
+        () => (settled ? groupSteps(steps, t, s => !!s.toolCallId && !!approvals?.get(s.toolCallId)) : steps.filter(s => s.key !== TODO_ROW)),
         [settled, steps, t, approvals],
     );
+    const liveTodos = settled ? undefined : steps.find(s => s.key === TODO_ROW)?.todos;
     // Rows on screen at the first render do not animate; rows that come later do, once:
     // folding the log makes every row it holds quiet, so reopening it shows them without a fade.
     const [quietKeys, setQuietKeys] = useState<ReadonlySet<string>>(() => new Set(rows.map(s => s.key)));
@@ -225,8 +264,8 @@ export function WorkLog({ trajectory, reasoning, state, thinkingLive, open, onOp
     const [liveKeys, setLiveKeys] = useState<ReadonlySet<string>>(() => new Set());
     const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(() => new Map());
     // Thinking is not among them: it shows its live line in the row instead, so no stretch of
-    // text opens and folds again under the rows that follow.
-    const nowLive = settled ? [] : steps.filter(s => !s.thinking && (s.status === 'running' || s.status === 'waiting') && !liveKeys.has(s.key));
+    // text opens and folds again under the rows that follow. Nor is a sub-agent: several work at once, each says its step.
+    const nowLive = settled ? [] : steps.filter(s => !s.thinking && s.kind !== 'subagent' && (s.status === 'running' || s.status === 'waiting') && !liveKeys.has(s.key));
     if (nowLive.length > 0) setLiveKeys(new Set([...liveKeys, ...nowLive.map(s => s.key)]));
     // The turn settling makes the log forget the live rows and the reader's toggles of the live phase:
     // it reads as stored, the same as after a reload.
@@ -249,7 +288,7 @@ export function WorkLog({ trajectory, reasoning, state, thinkingLive, open, onOp
     const card = pending?.card;
     if (steps.length === 0 && !header) return card ? <div className="mb-4">{card}</div> : null;
 
-    const shown = steps.length > 0 && open;
+    const shown = rows.length > 0 && open;
     if (!shown && rows.some(s => !quietKeys.has(s.key))) setQuietKeys(new Set([...quietKeys, ...rows.map(s => s.key)]));
     const headerText = (
         <span className="min-w-0 truncate tabular-nums" role={state === 'queued' ? 'status' : undefined}>
@@ -261,7 +300,7 @@ export function WorkLog({ trajectory, reasoning, state, thinkingLive, open, onOp
     const headerClass = 'flex w-full min-w-0 items-center gap-2 text-left text-sm text-on-surface-variant';
     return (
         <ChainOfThought className="mb-4" data-testid="work-log" data-state={state} open={shown}>
-            {steps.length === 0 ? <div className={headerClass} data-testid="work-log-header">{headerText}</div> : (
+            {rows.length === 0 ? <div className={headerClass} data-testid="work-log-header">{headerText}</div> : (
                 <Collapsible open={shown} onOpenChange={onOpenChange}>
                     <CollapsibleTrigger
                         data-testid="work-log-header"
@@ -273,12 +312,15 @@ export function WorkLog({ trajectory, reasoning, state, thinkingLive, open, onOp
                     </CollapsibleTrigger>
                 </Collapsible>
             )}
-            {steps.length > 0 && (
+            {liveTodos && (
+                <TodoList className="mt-2" todos={liveTodos} live={state === 'working'} label={t('stepTodos')} />
+            )}
+            {rows.length > 0 && (
                 <ChainOfThoughtContent id={contentId} className="agent-steps-content">
                     {rows.map(step => (
                         <StepRow key={step.key} step={step} approval={step.toolCallId ? approvals?.get(step.toolCallId) : undefined}
                             open={rowOpen(choices.get(step.key), liveKeys.has(step.key), state)} onOpenChange={toggleRow}
-                            appear={!quietKeys.has(step.key)} renderReasoning={step.thinking ? renderReasoning : undefined} />
+                            appear={!quietKeys.has(step.key)} renderReasoning={step.thinking || step.kind === 'note' ? renderReasoning : undefined} />
                     ))}
                 </ChainOfThoughtContent>
             )}

@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useState, type ReactNode } from 'react';
-import { GitBranch, Plus, Puzzle } from 'lucide-react';
+import { FileArchive, GitBranch, Package, Plus, Puzzle, Upload } from 'lucide-react';
 import {
     Alert, Badge, BreadcrumbBack, Button, IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle,
     PanelSection, Skeleton, Stack,
@@ -13,6 +13,8 @@ import { FieldRow } from '../../form/SettingsFieldRow';
 import { useRepositoryCredential } from '../../../hooks/useRepositoryCredential';
 import { PluginSourceFields } from './PluginSourceFields';
 import { FooterActions } from '../FooterActions';
+import { PluginZipDropzone } from './PluginUpload';
+import { usePluginZipUpload } from '../../../hooks/usePluginZipUpload';
 
 export interface PluginPageProps {
     footerSlot?: HTMLElement | null;
@@ -50,7 +52,7 @@ export function PluginStateBadge({ item }: { item: PluginSummary }) {
         {review && <Badge tone="warning">{t('pluginNeedsReview')}</Badge>}
         {!failed && !review && (item.state !== 'synced' ? <Badge>{t('pluginDraft')}</Badge>
             : !item.enabled ? <Badge>{t('pluginOff')}</Badge>
-            : <Badge tone="success">{t('pluginSynced')}</Badge>)}
+            : <Badge tone="success">{t(item.source === 'git' ? 'pluginSynced' : 'pluginActive')}</Badge>)}
     </>;
 }
 
@@ -58,10 +60,11 @@ function countLabel(t: (key: string) => string, n: number, one: string, many: st
     return n + ' ' + t(n === 1 ? one : many);
 }
 
-const PluginRow = memo(function PluginRow({ item, onEdit, restoreFocus }: { item: PluginSummary; restoreFocus: boolean; onEdit: (item: PluginSelection) => void }) {
+const PluginRow = memo(function PluginRow({ item, onEdit, restoreFocus, busy }: { item: PluginSummary; restoreFocus: boolean; busy: boolean; onEdit: (item: PluginSelection) => void }) {
     const { t } = useTheme();
+    const LocalIcon = item.source === 'platform' ? Package : FileArchive;
     const meta = [
-        item.branch,
+        item.source === 'git' ? item.branch : t(item.source === 'platform' ? 'pluginPlatform' : 'pluginUploaded'),
         item.agent_count > 0 && countLabel(t, item.agent_count, 'pluginAgent', 'pluginAgents'),
         item.skill_count > 0 && countLabel(t, item.skill_count, 'pluginSkill', 'pluginSkills'),
         item.connector_count > 0 && countLabel(t, item.connector_count, 'pluginConnector', 'pluginConnectors'),
@@ -73,13 +76,15 @@ const PluginRow = memo(function PluginRow({ item, onEdit, restoreFocus }: { item
             <ItemTitle className="break-all">{item.name}</ItemTitle>
             {item.description && <ItemDescription>{item.description}</ItemDescription>}
             <ItemDescription className="text-xs">
-                <GitBranch aria-hidden="true" className="mr-1 inline size-3 align-[-1px]" />
-                <code className="break-all">{repositoryLabel(item.repository_url)}</code>{' · ' + meta}
+                {item.repository_url ? <>
+                    <GitBranch aria-hidden="true" className="mr-1 inline size-3 align-[-1px]" />
+                    <code className="break-all">{repositoryLabel(item.repository_url)}</code>{' · ' + meta}
+                </> : <><LocalIcon aria-hidden="true" className="mr-1 inline size-3 align-[-1px]" />{meta}</>}
             </ItemDescription>
         </ItemContent>
         <ItemActions>
             <PluginStateBadge item={item} />
-            <Button variant="outline" size="sm" ref={restoreFocus ? focusTitle : undefined} aria-label={t('edit') + ' · ' + item.name} onClick={() => onEdit(item)}>{t('edit')}</Button>
+            <Button variant="outline" size="sm" disabled={busy} ref={restoreFocus ? focusTitle : undefined} aria-label={t('edit') + ' · ' + item.name} onClick={() => onEdit(item)}>{t('edit')}</Button>
         </ItemActions>
     </Item>;
 });
@@ -94,13 +99,23 @@ export function PluginCatalog({ onEdit, onAdd, onCount, footerSlot, returnTo }: 
     const count = usePluginRowCount(total ?? 0);
     useEffect(() => { onCount?.(total); }, [onCount, total]);
     const focusAdd = returnTo === 'add' || (data && returnTo && !data.some(item => item.id === returnTo));
-    return <PanelSection title={t('plugins')}>
-        {error ? <Alert tone="error">{userErrorMessage(error, t)} <Button variant="outline" onClick={reload}>{t('refresh')}</Button></Alert>
-            : !data ? <Skeleton aria-label={t('loading')} className="h-16" />
-            : data.length ? <div role="list">{data.slice(0, count).map(item => <PluginRow key={item.id} item={item} onEdit={onEdit} restoreFocus={returnTo === item.id} />)}</div>
-            : <p className="m-0 text-sm text-on-surface-variant">{t('pluginEmpty')}</p>}
-        <FooterActions slot={footerSlot}><Button ref={focusAdd ? focusTitle : undefined} onClick={onAdd}><Plus aria-hidden="true" />{t('pluginAdd')}</Button></FooterActions>
-    </PanelSection>;
+    // A new upload opens its draft for review, as a new Git plugin opens for its first sync.
+    const zip = usePluginZipUpload(undefined, (result, file) => onEdit({ id: result.id, name: file.name.replace(/\.zip$/i, '') }));
+    return <Stack gap="lg">
+        <PanelSection title={t('plugins')}>
+            {error ? <Alert tone="error">{userErrorMessage(error, t)} <Button variant="outline" onClick={reload}>{t('refresh')}</Button></Alert>
+                : !data ? <Skeleton aria-label={t('loading')} className="h-16" />
+                : data.length ? <div role="list">{data.slice(0, count).map(item => <PluginRow key={item.id} item={item} onEdit={onEdit} busy={zip.busy} restoreFocus={returnTo === item.id} />)}</div>
+                : <p className="m-0 text-sm text-on-surface-variant">{t('pluginEmpty')}</p>}
+        </PanelSection>
+        <PanelSection title={t('pluginUpload')} hint={t('pluginUploadHelp')}>
+            <PluginZipDropzone zip={zip} title={t('pluginUploadTitle')} hint={t('pluginUploadHint')} />
+        </PanelSection>
+        <FooterActions slot={footerSlot}>
+            <Button variant="outline" disabled={zip.busy} onClick={zip.browse}><Upload aria-hidden="true" />{t('pluginUpload')}</Button>
+            <Button ref={focusAdd ? focusTitle : undefined} disabled={zip.busy} onClick={onAdd}><Plus aria-hidden="true" />{t('pluginAdd')}</Button>
+        </FooterActions>
+    </Stack>;
 }
 
 export function AddPlugin({ onBack, onCreated, footerSlot, form }: PluginPageProps & {

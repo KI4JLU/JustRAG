@@ -1,19 +1,29 @@
-import { useState, useCallback, useEffect, useMemo, type ComponentProps, type ReactNode } from 'react';
+import { useState, useCallback, useEffect, useEffectEvent, useMemo, useRef, type ComponentProps, type ReactNode } from 'react';
 import { AppShellSidePanel, Badge, usePersistedWidth } from '@ki4jlu/design-system';
 import { FileText, Files, Quote } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
+import { FilePanelContext, type FilePanelApi } from '../../contexts/FilePanelContext';
+import { previewKindOf } from '../../utils/previewKind';
+import { useLibraryPreview } from '../files/useLibraryPreview';
+import { AnswerFilePanel } from './AnswerFilePanel';
 import { SourcePanelContext, type SourcePanelApi, type SourcePanelTarget } from '../../contexts/SourcePanelContext';
 import { IS_APPLE } from '../../utils/searchShortcut';
 import { STORAGE_NAMESPACE } from '../../hooks/useStoredFlag';
-import type { FileEntry, Message } from '../../types';
+import type { FileEntry, Message, MessageAttachment } from '../../types';
 import { CitationsPanel } from '../sources/CitationsPanel';
 import { SourcePanel } from '../sources/SourcePanel';
 
 // The panel width is shared between chats and remembered per device.
 const CITATION_TAB = 'citation';
 const CITATIONS_TAB = 'citations';
+// One file of an answer, to read beside the chat.
+const ANSWER_FILE_TAB = 'answer-file';
+// What the panel shows itself; every other kind has its own viewer.
+const PANEL_KINDS = new Set(['markdown', 'text', 'document', 'spreadsheet']);
 // The user's file library (Dateien), to drag into Quellen or the composer.
 const FILES_TAB = 'files';
+const panelShows = (file: MessageAttachment) => PANEL_KINDS.has(previewKindOf({ name: file.name, type: file.mime }) ?? '');
+const fileKey = (file: MessageAttachment) => JSON.stringify([file.userFileId, file.name]);
 const SIDE_PANEL_CHORD = IS_APPLE ? 'Meta+Alt' : 'Control+Alt';
 const isSidePanelChord = (e: KeyboardEvent) =>
   e.altKey && !e.shiftKey && (IS_APPLE ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
@@ -33,6 +43,8 @@ export interface ChatPanelEntry {
 
 interface ChatContentPanelProps {
   extraEntries?: readonly ChatPanelEntry[];
+  /** An answer is being written: a file it hands over opens beside the chat. */
+  answering?: boolean;
   children: ReactNode;
   messages: Message[];
   transcriptKey: number;
@@ -42,11 +54,12 @@ interface ChatContentPanelProps {
   sourceProps: Pick<ComponentProps<typeof SourcePanel>, 'canPreview' | 'canDownload' | 'onPdfOpen' | 'onPreviewSource' | 'onPreviewUserFile'>;
 }
 
-export function ChatContentPanel({ children, messages, transcriptKey, files, filesPanel, seeCitations, sourceProps, extraEntries }: ChatContentPanelProps) {
+export function ChatContentPanel({ children, messages, transcriptKey, files, filesPanel, seeCitations, sourceProps, extraEntries, answering = false }: ChatContentPanelProps) {
   const { t } = useTheme();
   // „In Quelle öffnen": one cited source beside the answers, closed again
   // whenever another chat's transcript is loaded.
   const [sourcePanelTarget, setSourcePanelTarget] = useState<SourcePanelTarget | null>(null);
+  const [answerFile, setAnswerFile] = useState<MessageAttachment | null>(null);
   // The chat's side panel (set up below): whether it is shown, its open
   // tabs in strip order, and the shown one.
   const [sidePanelOpen, setSidePanelOpen] = useState(false);
@@ -56,13 +69,14 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
   const [panelTranscriptKey, setPanelTranscriptKey] = useState(transcriptKey);
   if (panelTranscriptKey !== transcriptKey) {
     setPanelTranscriptKey(transcriptKey);
-    // The cited source belongs to that transcript; the citation list
-    // follows the chat and stays.
+    // The cited source and the answer's file belong to that transcript; the
+    // citation list follows the chat and stays.
     setSourcePanelTarget(null);
-    const rest = sideTabs.filter(tab => tab !== CITATION_TAB);
+    setAnswerFile(null);
+    const rest = sideTabs.filter(tab => tab !== CITATION_TAB && tab !== ANSWER_FILE_TAB);
     if (rest.length !== sideTabs.length) {
       setSideTabs(rest);
-      if (activeSideTab === CITATION_TAB) setActiveSideTab(rest[rest.length - 1] ?? null);
+      if (activeSideTab === CITATION_TAB || activeSideTab === ANSWER_FILE_TAB) setActiveSideTab(rest[rest.length - 1] ?? null);
       if (rest.length === 0) setSidePanelOpen(false);
     }
   }
@@ -85,6 +99,7 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
     const rest = sideTabs.filter(tab => tab !== id);
     setSideTabs(rest);
     if (id === CITATION_TAB) setSourcePanelTarget(null);
+    if (id === ANSWER_FILE_TAB) setAnswerFile(null);
     if (id === activeSideTab) setActiveSideTab(rest[Math.min(index, rest.length - 1)] ?? null);
     if (rest.length === 0) setSidePanelOpen(false);
   }, [sideTabs, activeSideTab, setSourcePanelTarget, setActiveSideTab, setSidePanelOpen]);
@@ -110,6 +125,32 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
     open: (target) => { setSourcePanelTarget(target); showSideTab(CITATION_TAB); },
     close: () => closeSideTab(CITATION_TAB),
   }), [sourcePanelTarget, showSideTab, closeSideTab, setSourcePanelTarget]);
+  const { openPreview, previewHost } = useLibraryPreview();
+  const filePanelApi = useMemo<FilePanelApi>(() => ({
+    openFile: sidePanelOpen && activeSideTab === ANSWER_FILE_TAB ? answerFile : null,
+    open: (file) => {
+      if (panelShows(file)) {
+        setAnswerFile(file);
+        showSideTab(ANSWER_FILE_TAB);
+      } else openPreview({ id: file.userFileId, name: file.name, mime: file.mime, kbs: [] });
+    },
+  }), [answerFile, sidePanelOpen, activeSideTab, showSideTab, openPreview]);
+  // Opens the file an answer hands over while it is written, once — not one a
+  // loaded chat already has, and not over the chat on a narrow screen.
+  const before = useRef<ReadonlySet<string> | null>(null);
+  const startAnswer = useEffectEvent(() => { before.current = new Set(messages.flatMap(message => message.attachments?.map(fileKey) ?? [])); });
+  useEffect(() => { before.current = null; }, [transcriptKey]);
+  useEffect(() => { if (answering) startAnswer(); }, [answering, transcriptKey]);
+  const last = messages[messages.length - 1];
+  const handedOver = last?.role === 'ai' ? last.attachments : undefined;
+  const openHandedOver = useEffectEvent((files: MessageAttachment[]) => {
+    const known = before.current;
+    const file = known && files.find(f => !known.has(fileKey(f)) && panelShows(f));
+    if (!file) return;
+    before.current = null;
+    if (window.matchMedia('(min-width: 1024px)').matches) filePanelApi.open(file);
+  });
+  useEffect(() => { if (handedOver?.length) openHandedOver(handedOver); }, [handedOver]);
   const sourcePanelFile = sourcePanelTarget?.source.fileId
     ? files?.find(f => f.id === sourcePanelTarget.source.fileId)
     : undefined;
@@ -132,6 +173,7 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
   );
   return (
     <SourcePanelContext.Provider value={sourcePanelApi}>
+    <FilePanelContext.Provider value={filePanelApi}>
       {children}
       <AppShellSidePanel
         label={t('sidePanelLabel')}
@@ -142,6 +184,7 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
         tabs={sideTabs.flatMap(id => {
           const entry = entries.find(item => item.id === id);
           if (entry) return [{ id, title: entry.label, icon: entry.icon, closeLabel: entry.closeLabel }];
+          if (id === ANSWER_FILE_TAB && answerFile) return [{ id, title: answerFile.name, icon: <FileText aria-hidden="true" />, closeLabel: t('sidePanelCloseFile') }];
           return id === CITATION_TAB && sourcePanelTarget ? [{ id, title: sourcePanelTarget.source.title,
             icon: <FileText aria-hidden="true" />, closeLabel: t('sourcePanelClose') }] : [];
         })}
@@ -166,8 +209,11 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
           label: t('sidePanelResize'),
         }}
       >
-        {activeSideTab === CITATION_TAB ? sourcePanel : entries.find(entry => entry.id === activeSideTab)?.content}
+        {activeSideTab === CITATION_TAB ? sourcePanel
+          : activeSideTab === ANSWER_FILE_TAB ? answerFile && <AnswerFilePanel key={answerFile.userFileId} file={answerFile} /> : entries.find(entry => entry.id === activeSideTab)?.content}
       </AppShellSidePanel>
+      {previewHost}
+    </FilePanelContext.Provider>
     </SourcePanelContext.Provider>
   );
 }

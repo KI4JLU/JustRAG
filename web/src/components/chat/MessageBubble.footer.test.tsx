@@ -243,6 +243,13 @@ describe('answer footer — what shows while the answer streams', () => {
     expect(screen.queryByTestId('answer-actions')).toBeNull();
   });
 
+  it('offers no action on an agent answer until its turn ends', () => {
+    const { rerender } = render(<MessageBubble agentChat message={answer} isStreaming isLatest />);
+    expect(screen.queryByTestId('answer-actions')).toBeNull();
+    rerender(<MessageBubble agentChat message={answer} isLatest />);
+    expect(actions()).toBeInTheDocument();
+  });
+
   it('has no footer while the agent waits for a decision', () => {
     render(<MessageBubble message={{ ...answer, content: '', reasoning: 'Ich suche.' }} awaitingDecision isLatest />);
     expect(screen.queryByTestId('answer-footer')).toBeNull();

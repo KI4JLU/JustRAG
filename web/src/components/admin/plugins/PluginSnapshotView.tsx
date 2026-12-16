@@ -17,7 +17,8 @@ function snapshotFiles(snapshot: PluginSnapshot): PluginFile[] {
     for (const agent of snapshot.agents ?? []) files.push({ path: agent.path, body: agent.body });
     for (const skill of snapshot.skills ?? []) {
         const base = 'skills/' + skill.name + '/';
-        files.push({ path: base + 'SKILL.md', body: skill.body });
+        // The whole file, frontmatter included: the agent can read all of it.
+        files.push({ path: base + 'SKILL.md', body: skill.definition ?? skill.body });
         for (const [path, body] of Object.entries(skill.files ?? {})) files.push({ path: base + path, body });
     }
     if (Object.keys(snapshot.connectors ?? {}).length) {
@@ -73,8 +74,11 @@ function FileBrowser({ snapshot }: { snapshot: PluginSnapshot }) {
     </Stack>;
 }
 
+// What a subagent without a tools list gets: its own plugin's skills (agentplugin.DefaultSubagentTools).
+const DEFAULT_SUBAGENT_TOOLS = ['load_skill', 'Read', 'Glob', 'Grep'].sort().join(', ');
+
 function toolList(agent: SnapshotAgent, t: (key: string) => string) {
-    if (agent.tools == null) return `load_skill (${t('standard')})`;
+    if (agent.tools == null) return `${DEFAULT_SUBAGENT_TOOLS} (${t('standard')})`;
     return [...new Set(agent.tools)].sort().join(', ') || t('admAgentNoTools');
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TrajectoryEvent } from '../types';
-import { MAX_THINKING_RUNES, SeededThinking, ToolStepTracker, withThinking } from './toolSteps';
+import { continuedSteps, MAX_THINKING_RUNES, SeededThinking, ToolStepTracker, unmovedText, withNote, withThinking } from './toolSteps';
 
 // The oracle is the stored step list (answerSteps on the server): one
 // agent_tool_call per call id with its search text, its result after it.
@@ -36,6 +36,30 @@ describe('ToolStepTracker', () => {
       { stage: 'decision', decision: 'agent_tool_call', reason: 'code_exec', tool_call_id: 'c2' },
       { stage: 'decision', decision: 'agent_tool_call', reason: 'calculator', tool_call_id: 'c3', args: '{"expression":"6*7"}' },
       { stage: 'decision', decision: 'agent_tool_call', reason: 'kb_search', tool_call_id: 'c4' },
+    ]);
+  });
+
+  // Oracle: TestAnswerStepBuilderFileToolQueries, the stored rows of the same calls.
+  it('names the file path or pattern of a file tool', () => {
+    const tracker = new ToolStepTracker();
+    let steps: TrajectoryEvent[] = [];
+    const apply = (event: Record<string, unknown>) => { steps = tracker.receive(event, steps) ?? steps; };
+    const run = (id: string, name: string, args: unknown) => {
+      apply({ type: 'TOOL_CALL_START', toolCallId: id, toolCallName: name });
+      apply({ type: 'TOOL_CALL_ARGS', toolCallId: id, delta: JSON.stringify(args) });
+      apply({ type: 'TOOL_CALL_END', toolCallId: id });
+    };
+    run('r1', 'Read', { file_path: '/skills/research/references/researcher.md', offset: 5 });
+    apply({ type: 'TOOL_CALL_RESULT', toolCallId: 'r1', content: '{"result":"     5\\tx"}' });
+    run('g1', 'Glob', { pattern: '**/*.md', path: '/skills' });
+    run('g2', 'Grep', { pattern: 'needle', path: '/skills/research', '-i': true });
+    apply({ type: 'TOOL_CALL_RESULT', toolCallId: 'g2', content: '{"error":"No file or directory at /skills/research."}' });
+    expect(steps).toEqual([
+      { stage: 'decision', decision: 'agent_tool_call', reason: 'Read', query: '/skills/research/references/researcher.md', tool_call_id: 'r1' },
+      { stage: 'decision', decision: 'agent_tool_call_result', reason: 'Read', tool_call_id: 'r1' },
+      { stage: 'decision', decision: 'agent_tool_call', reason: 'Glob', query: '**/*.md', tool_call_id: 'g1' },
+      { stage: 'decision', decision: 'agent_tool_call', reason: 'Grep', query: 'needle', tool_call_id: 'g2' },
+      { stage: 'decision', decision: 'agent_tool_call_failed', reason: 'Grep', tool_call_id: 'g2' },
     ]);
   });
 
@@ -111,5 +135,33 @@ describe('SeededThinking', () => {
     expect(seeded.receive('r2', 'fasse zusammen.')).toBe('Ich fasse zusammen.');
     expect(seeded.receive('r2', ' Fertig.')).toBe(' Fertig.');
     expect(new SeededThinking([]).receive('r3', 'Ich suche ')).toBe('Ich suche ');
+  });
+});
+
+// The oracle is the server's step list (answerStepBuilder.note).
+describe('withNote', () => {
+  it('puts the text before a tool call into the steps, once per call', () => {
+    const steps = withNote([{ stage: 'reasoning', text: 'hm' }], ' Ich suche. ', { toolCallId: 'c1' });
+    expect(steps).toEqual([{ stage: 'reasoning', text: 'hm' }, { stage: 'agent_note', text: 'Ich suche.', tool_call_id: 'c1' }]);
+    expect(withNote(steps, 'Ich suche.', { toolCallId: 'c1' })).toBe(steps);
+    expect(withNote(steps, '', { toolCallId: 'c2' })).toBe(steps);
+  });
+
+  it('does not show a checkpoint text its steps already hold', () => {
+    const steps: TrajectoryEvent[] = [{ stage: 'agent_note', text: 'Ich suche.', tool_call_id: 'c1' }];
+    expect(unmovedText('Ich suche. ', steps)).toBe('');
+    expect(unmovedText('Die Antwort', steps)).toBe('Die Antwort');
+    expect(unmovedText('Ich suche.', undefined)).toBe('Ich suche.');
+  });
+});
+
+describe('continuedSteps', () => {
+  it('keeps the finished steps, closes the open calls and drops the time worked', () => {
+    const step = (decision: string, id: string, parent?: string): TrajectoryEvent =>
+      ({ stage: 'decision', decision, reason: 'web_search', tool_call_id: id, ...(parent && { parent_call_id: parent }) });
+    const done = [step('agent_tool_call', 'c1'), step('agent_tool_call_result', 'c1'), step('agent_tool_call', 'a1'), step('agent_tool_call', 'c1', 'a1')];
+    expect(continuedSteps([...done, { stage: 'agent_worked', duration_ms: 5 }]))
+      .toEqual([...done, step('agent_tool_call_failed', 'a1'), step('agent_tool_call_failed', 'c1', 'a1')]);
+    expect(continuedSteps(undefined)).toEqual([]);
   });
 });

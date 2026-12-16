@@ -540,6 +540,15 @@ describe('useChatStream.handleSendMessage — agent chat anchors', () => {
     expect(body.messages).toEqual([]);
   });
 
+  it('names the failed answer a retry goes on with', async () => {
+    const { result } = renderHook(() => useHarness({ agent: true }));
+    seed(result);
+    const body = await send(result, 'Frage', 'u1', undefined, { retryOf: { aiMessageId: 'a1', userMessageId: 'u1' }, regenerateRetry: {} });
+    expect(body.forwardedProps.retryOfMessageId).toBe('a1');
+    expect(body.forwardedProps).not.toHaveProperty('regenerateOfMessageId');
+    expect(body.messages).toEqual([]);
+  });
+
   it('names the message an edited question follows', async () => {
     const { result } = renderHook(() => useHarness({ agent: true }));
     seed(result);

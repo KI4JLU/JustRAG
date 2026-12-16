@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useState } from 'react';
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { WorkLog, type WorkLogProps } from './WorkLog';
+import { buildSteps, summarizeSteps } from './buildSteps';
 import { WorkStartContext } from './workTime';
 import { PendingStepContext, StepApprovalsContext } from './approvals';
 import { WorkCompactingContext, logOpenByDefault } from './workState';
@@ -148,7 +149,8 @@ describe('WorkLog', () => {
         expect(within(search).getByText('Einmal erlaubt')).toBeVisible();
         expect(within(search).getByText('„Wetter Gießen“')).toBeVisible();
         const fetch = rowOf('Abruf der Webseite abgelehnt');
-        expect(within(fetch).getByText('Abgelehnt')).toBeVisible();
+        // The title says it was refused; no second "Abgelehnt" badge.
+        expect(within(fetch).queryByText('Abgelehnt')).not.toBeInTheDocument();
         expect(fetch).toHaveAttribute('data-step-status', 'declined');
         expect(rowOf('Berechnung fehlgeschlagen')).toHaveAttribute('data-step-status', 'failed');
         expect(fetch.querySelector('svg')).not.toHaveClass('text-warning');
@@ -281,5 +283,19 @@ describe('WorkLog code steps', () => {
         render(<Harness trajectory={ran} />);
         fireEvent.click(screen.getByTestId('work-log-header'));
         expect(within(rowOf('Code ausgeführt')).queryByRole('button')).toBeNull();
+    });
+
+    it('shows what the agent said between its steps: short in full, long folded, never in the summary', () => {
+        const long = `Erste Zeile der Erklärung.\n\n${'Wort '.repeat(120)}`;
+        render(<Harness state="working" trajectory={[
+            { stage: 'agent_note', text: 'Ich suche zuerst in der PO.', tool_call_id: 'c1' },
+            { stage: 'decision', decision: 'agent_tool_call', reason: 'web_search', query: 'PO', tool_call_id: 'c1' },
+            { stage: 'agent_note', text: long, tool_call_id: 'c2' },
+        ]} />);
+        expect(rows().map(r => r.getAttribute('data-stage'))).toEqual(['agent_note', 'decision', 'agent_note']);
+        expect(within(rowOf('Ich suche zuerst in der PO.')).queryByRole('button')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /^Erste Zeile/ }));
+        expect(screen.getByText(/Wort Wort/)).toBeInTheDocument();
+        expect(summarizeSteps(buildSteps([{ stage: 'agent_note', text: 'Hallo' }], undefined, k => k), k => k)).toBe('');
     });
 });

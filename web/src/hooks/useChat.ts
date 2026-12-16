@@ -623,7 +623,7 @@ export function useChat({
    *  - „Verzweigen" on an answer — branched at that answer, ready for a
    *    different follow-up;
    *  - „Antwort neu generieren" — branched at the question, which the branch
-   *    then answers (handleRegenerate);
+   *    then answers (handleRegenerate; a failed answer is retried in place);
    *  - editing a question — branched at the turn before it (an empty branch
    *    for the first question), where the edit is then sent.
    * Resolves to the id of the copied message (undefined for an empty branch),
@@ -637,7 +637,8 @@ export function useChat({
     const selection = selectSeqRef.current;
     try {
       const res = await axios.post(`${API_BASE_URL}/api/chats/${chatId}/branch`, messageId ? { messageId } : {});
-      const { copiedMessageId, ...branch } = res.data as ChatEntry & { copiedMessageId?: string };
+      const { copiedMessageId, workspaceOmitted, ...branch } = res.data as ChatEntry & { copiedMessageId?: string; workspaceOmitted?: boolean };
+      if (workspaceOmitted) toast.info(t('chatBranchWithoutFiles'));
       addChat(branch);
       // The user went elsewhere while the branch was made (another chat, a new
       // one, another view): it joins the history, but must not pull them back
@@ -697,6 +698,8 @@ export function useChat({
    * The new answer goes into a branch chat instead (openBranch), so a chat
    * never holds two versions of a turn.
    */
+  // The requests of retries that may have reached the server: the next click repeats the same one.
+  const failedRetries = useRef(new Map<string, RegenerateSend>());
   const regenerating = useRef(new Set<string>());
   const handleRegenerate = useCallback(async (aiMessageId: string) => {
     if (detachedTurnPending || chatSwitchingRef.current || regenerating.current.has(aiMessageId)) return;
@@ -718,6 +721,22 @@ export function useChat({
         const userMessageId = nearestPersistedAncestorId(messageTreeRef.current, aiMsg.parentMessageId);
         const userMsg = userMessageId ? messageTreeRef.current.get(userMessageId) : undefined;
         if (!userMessageId || userMsg?.role !== 'user') return;
+
+        // "Erneut versuchen": a failed answer is no version worth keeping, so the
+        // new one takes its place in this chat and goes on with what was done.
+        if (aiMsg.turnStatus === 'failed') {
+          const chatId = activeChatIdRef.current;
+          const send = failedRetries.current.get(aiMessageId) ?? {};
+          const accepted = await stream.handleSendMessage({ preventDefault() {} } as React.FormEvent, userMsg.content, userMessageId, undefined,
+            { retryOf: { aiMessageId, userMessageId }, regenerateRetry: send, onAccepted: release });
+          if (accepted) failedRetries.current.delete(aiMessageId);
+          else if (send.refusal && activeChatIdRef.current === chatId) {
+            // Refused: a new click is a new request. Without an answer it may have arrived.
+            failedRetries.current.set(aiMessageId, send.ambiguous ? { request: send.request } : {});
+            toast.error(send.refusal);
+          }
+          return;
+        }
 
         const questionId = await openBranch(userMessageId);
         if (!questionId) return;

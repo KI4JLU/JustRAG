@@ -162,8 +162,24 @@ export interface TrajectoryEvent {
     /** An agent chat tool call's id (agent_tool_call and its result): the
      *  step row shows the call's approval by it. */
     tool_call_id?: string;
+    /** The Agent or delegate_ call a sub-agent's step belongs to; its tool_call_id is unique only within that call. */
+    parent_call_id?: string;
     /** An agent chat reasoning event's thinking text: one per stretch of thinking. */
     text?: string;
+    /** A TodoWrite call's task list (agent_tool_call): the whole list as the call set it; absent when empty. */
+    todos?: AgentTodo[];
+    /** An AskUserQuestion call's question texts (agent_tool_call). */
+    questions?: string[];
+    /** The user's answer per question, on the call's result; absent when skipped. */
+    answers?: Record<string, string>;
+}
+
+/** One item of the agent's task list, in Claude's TodoWrite shape. */
+export interface AgentTodo {
+    content: string;
+    /** The task in present continuous form, shown while it is in progress. */
+    activeForm: string;
+    status: 'pending' | 'in_progress' | 'completed';
 }
 
 export interface TableColumn {
