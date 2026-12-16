@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -142,39 +143,41 @@ func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocume
 		t.AddDerived(derived...)
 		return t
 	}
-	turn = build()
-	fits := func() map[int]bool {
-		out := map[int]bool{}
-		for _, m := range turn.Mounts() {
-			if m.DerivedIndex >= 0 && m.Fits {
-				out[m.DerivedIndex] = true
-			}
-		}
-		return out
-	}
-	// A table whose CSV does not fit leaves the index as well. That only makes
-	// the index smaller, so the other files still fit.
-	mounted, dropped := fits(), false
-	for i := range plans {
-		p := &plans[i]
-		var kept []doctables.Table
-		for k, t := range p.tables {
-			switch {
-			case mounted[p.csvs[k]]:
-				kept = append(kept, t)
-				continue
-			case t.Source == "":
-				p.skipped++
-			default:
-				p.outside += len(t.Rows)
-			}
-			dropped = true
-		}
-		p.tables = kept
-	}
-	if dropped {
+	mounted := map[int]bool{}
+	// The index lists the CSVs that fit, under the names they are mounted with.
+	// Both depend on the other files, the index included, so it is made again
+	// until nothing changes; a table that is out stays out.
+	for changed := true; changed; {
+		changed = false
 		turn = build()
-		mounted = fits()
+		clear(mounted)
+		names := map[int]string{}
+		for _, m := range turn.Mounts() {
+			if m.DerivedIndex >= 0 {
+				names[m.DerivedIndex] = m.Name
+				mounted[m.DerivedIndex] = m.Fits
+			}
+		}
+		for i := range plans {
+			p := &plans[i]
+			var kept []doctables.Table
+			for k, t := range p.tables {
+				name := names[p.csvs[k]]
+				switch {
+				case mounted[p.csvs[k]]:
+					changed = changed || name != cmp.Or(t.File, doctables.FileName(p.base, t.N))
+					t.File = name
+					kept = append(kept, t)
+					continue
+				case t.Source == "":
+					p.skipped++
+				default:
+					p.outside += len(t.Rows)
+				}
+				changed = true
+			}
+			p.tables = kept
+		}
 	}
 
 	origName := map[string]string{}

@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -181,5 +182,91 @@ func TestCodeTurnNamesDoubtfulHeader(t *testing.T) {
 	_, manifest, _, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", td)
 	if err != nil || !strings.Contains(manifest, "A1_inv.pdf__table_01.csv: the header may be a row of data (header_may_be_row in the index)\n") {
 		t.Errorf("err %v, manifest:\n%s", err, manifest)
+	}
+}
+
+// indexedFiles returns the CSV names of a document's index and the files the
+// sandbox gets.
+func indexedFiles(t *testing.T, files codeTurnFiles, text string) (names []string, got map[string]string) {
+	t.Helper()
+	h := &Handler{libraryFiles: files}
+	var name string
+	for _, f := range files {
+		name = f.Name
+	}
+	turn, _, _, err := h.codeTurnFor(context.Background(), "u1", &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: name, Text: text}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = sandboxFiles(t, turn, files)
+	for n, data := range got {
+		var idx struct {
+			Tables []struct{ File string } `json:"tables"`
+		}
+		if !strings.HasSuffix(n, ".json") {
+			continue
+		}
+		if err := json.Unmarshal([]byte(data), &idx); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range idx.Tables {
+			names = append(names, e.File)
+		}
+	}
+	return names, got
+}
+
+// The index names the CSVs as the sandbox has them.
+func TestCodeTurnIndexHasMountedNames(t *testing.T) {
+	for name, doc := range map[string]string{
+		"shortened": strings.Repeat("n", 236) + ".pdf",
+		// The original's own name is a CSV's.
+		"taken": "A1_x.pdf",
+	} {
+		file := userfiles.UserFile{ID: "f1", OwnerUserID: "u1", Name: doc, Size: 1, StoragePath: "p/x"}
+		files := codeTurnFiles{"f1": file}
+		if name == "taken" {
+			files["f1"] = userfiles.UserFile{ID: "f1", OwnerUserID: "u1", Name: "A1_" + codeexec.SafeName("t.csv") + "__table_01.csv", Size: 1, StoragePath: "p/x"}
+			h := &Handler{libraryFiles: files}
+			turn, manifest, _, err := h.codeTurnFor(context.Background(), "u1", &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: "t.csv", Text: twoTables}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			idx := sandboxFiles(t, turn, files)["A1_t.csv__tables.json"]
+			if !strings.Contains(idx, `"A1_t.csv__table_01 (2).csv"`) || !strings.Contains(manifest, "A1_t.csv__table_01 (2).csv (") {
+				t.Errorf("index %s\nmanifest:\n%s", idx, manifest)
+			}
+			continue
+		}
+		names, got := indexedFiles(t, files, twoTables)
+		if len(names) != 2 || names[0] == names[1] {
+			t.Errorf("%s: index names %q", name, names)
+		}
+		for _, n := range names {
+			if _, ok := got[n]; !ok {
+				t.Errorf("%s: the index names a file of %d bytes that is not mounted", name, len(n))
+			}
+		}
+	}
+}
+
+// Whatever the room left: a CSV that the index names is mounted.
+func TestCodeTurnIndexFitsAfterRebuild(t *testing.T) {
+	text := "| Pos | Betrag |\n|---|---|\n" + strings.Repeat("| A | 1,00 |\n", 60) + "\nText\n\n| X | Y |\n|---|---|\n" + strings.Repeat("| 1 | 2 |\n", 20)
+	for left := len(text); left < len(text)+4_000; left += 20 {
+		files := codeTurnFiles{"f1": {ID: "f1", OwnerUserID: "u1", Name: "x.pdf", Size: int64(50<<20 - left), StoragePath: "p/x"}}
+		turn, manifest, _, err := (&Handler{libraryFiles: files}).codeTurnFor(context.Background(), "u1", &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: "x.pdf", Text: text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fits := 0
+		for _, m := range turn.Mounts() {
+			if m.Fits && strings.Contains(m.Name, "__table_") {
+				fits++
+			}
+		}
+		if i := strings.Index(manifest, "tables: "); i >= 0 && !strings.HasPrefix(manifest[i:], fmt.Sprintf("tables: %d ", fits)) {
+			t.Fatalf("%d bytes left: %d CSVs mounted, manifest:\n%s", left, fits, manifest)
+		}
 	}
 }

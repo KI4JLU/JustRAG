@@ -5,6 +5,7 @@ package doctables
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -23,6 +24,7 @@ type Table struct {
 	// HeaderMayBeRow: the header holds a number or a date and is not certainly
 	// names of columns (see holdsValue).
 	HeaderMayBeRow bool
+	File           string // the name its CSV is mounted under; "" = FileName
 	Caption        string // nearest non-empty, non-table line above, trimmed, at most 200 runes
 
 	// Only for a table from ExtractTextLines:
@@ -361,7 +363,7 @@ func IndexWithNotes(name string, tables []Table, notes IndexNotes) []byte {
 		if rows == nil {
 			rows = [][]string{}
 		}
-		e := entry{N: t.N, File: FileName(name, t.N), Caption: t.Caption, HeaderRow: t.HeaderMayBeRow, Header: t.Header, Rows: rows}
+		e := entry{N: t.N, File: cmp.Or(t.File, FileName(name, t.N)), Caption: t.Caption, HeaderRow: t.HeaderMayBeRow, Header: t.Header, Rows: rows}
 		if t.Source != "" {
 			e.Source, e.LeftOut, e.CheckRows, e.Signs = t.Source, &t.LeftOut, t.CheckRows, t.SignColumns
 		}
