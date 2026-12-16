@@ -57,8 +57,9 @@ type topicAgentTurn struct {
 // answerWithTopicAgent answers the turn with the topic agent. handled is
 // false only when the agent could not be built: nothing was written and the
 // caller answers on the standard path, reusing the question row through
-// anchor.resolved.
-func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWriter, stream *chatStream, in kbChatInput, anchor *turnAnchor, lang, dateLine string, history []ai.ChatHistoryEntry) (handled bool, err error) {
+// anchor.resolved. earlierOutputs are evidence for the number check, files the
+// turn's file selection (nil = none).
+func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWriter, stream *chatStream, in kbChatInput, anchor *turnAnchor, lang, dateLine string, history []ai.ChatHistoryEntry, earlierOutputs []string, files *topicFileScope) (handled bool, err error) {
 	started := time.Now()
 	body, chatID, kbID, userID := in.body, in.chatID, in.kbID, in.userID
 	log := logctx.From(ctx)
@@ -73,7 +74,7 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 		}
 	}
 
-	cc, inlineTokens, ok := h.topicRulesContext(ctx, kbID, ChatTopicAgentInlineKBTokens(ctx, h.siteConfigReader))
+	cc, inlineTokens, ok := h.topicRulesContext(ctx, kbID, ChatTopicAgentInlineKBTokens(ctx, h.siteConfigReader), files)
 	if ok {
 		cc.SystemPrompt = topicAgentSystemPrompt(kbSystemPrompt, lang, dateLine, cc.Context)
 		// All rules or none: ensureSources would trim them for a large
@@ -135,6 +136,9 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 			Scope:    h.topicAgentScope(ctx, kbID, chatID, userID),
 			CodeTurn: codeTurn,
 			Layouts:  layouts,
+
+			EarlierOutputs: earlierOutputs,
+			Files:          files,
 		},
 		topicInline:   len(cc.Sources),
 		topicAgentOut: out,
@@ -166,6 +170,8 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 		"inline_sources", len(cc.Sources),
 		"fallback", fallback,
 		"check", out.check,
+		"document_unread", out.result.DocumentUnread,
+		"first_call_refused", out.result.FirstCallRefused,
 		"duration_ms", time.Since(started).Milliseconds(),
 	)
 	if fallback {
@@ -174,33 +180,45 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 	return true, err
 }
 
-// selectionNarrowsTopic reports whether a turn's file selection leaves out
-// one of the topic's ready files. The web client sends every selected file
-// on every turn, so a selection of all files is no restriction. Without a
-// usable file list only an empty selection counts as none.
-func (h *Handler) selectionNarrowsTopic(ctx context.Context, kbID string, selected []string) bool {
+// topicFileSelection checks a turn's file selection against the topic's ready
+// files. narrows reports that it leaves one out. The web client sends every
+// selected file on every turn, so a selection of all files is no restriction;
+// scope then keeps the turn to these files (nil without a selection). Without
+// a usable file list only an empty selection counts as none.
+func (h *Handler) topicFileSelection(ctx context.Context, kbID string, selected []string) (scope *topicFileScope, narrows bool) {
 	if len(selected) == 0 {
-		return false
+		return nil, false
 	}
 	if h.topicFiles == nil {
 		logctx.From(ctx).Warn("chat.topic_agent.selection: no topic file lister; selection treated as narrowing", "kb_id", kbID)
-		return true
+		return nil, true
 	}
 	files, err := h.topicFiles.ListReadyFiles(ctx, kbID)
 	if err != nil {
 		logctx.From(ctx).Warn("chat.topic_agent.selection: list files failed; selection treated as narrowing", "kb_id", kbID, "error", err)
-		return true
+		return nil, true
 	}
 	chosen := make(map[string]bool, len(selected))
 	for _, id := range selected {
 		chosen[id] = true
 	}
+	scope = &topicFileScope{}
 	for _, f := range files {
 		if !chosen[f.ID] {
-			return true
+			return nil, true
 		}
+		scope.ids = append(scope.ids, f.ID)
 	}
-	return false
+	return scope, false
+}
+
+// topicAgentTimeLimit is the time limit of a synchronous turn's run, the one
+// the runner gives an async agent turn.
+func (h *Handler) topicAgentTimeLimit(ctx context.Context) time.Duration {
+	if h.topicAgent.totalLimit > 0 {
+		return h.topicAgent.totalLimit
+	}
+	return time.Duration(readInt(ctx, h.siteConfigReader, "chat_turn_max_runtime_agent_seconds", 1200, 60, 3600)) * time.Second
 }
 
 // topicAgentSystemPrompt is the agent's instruction before the agent block:
@@ -276,6 +294,11 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 		wire.chatCtx = &withRetrieved
 		emit(map[string]any{"sources": wire.wireSources()})
 	}
+	if stream.async == nil {
+		var cancel context.CancelFunc
+		genCtx, cancel = context.WithTimeout(genCtx, h.topicAgentTimeLimit(ctx))
+		defer cancel()
+	}
 	content := func(s string) { streamEmit(ai.StreamEvent{Content: s}) }
 	res, err := h.runTopicAgent(genCtx, ap, content, answerToolSteps(emit))
 	if p.topicAgentOut != nil {
@@ -297,8 +320,10 @@ func topicAgentStartReason(lang string) string {
 // file names.
 const topicAgentFilesReason = "code_exec_files"
 
-// finishTopicAgentAnswer runs the number check and lists the files the code
-// wrote, after the answer streamed. It returns the answer to store and the
+// finishTopicAgentAnswer runs the number check, marks an answer for which no
+// program evaluated the document (one with a figure, or any when the endpoint
+// refused to have the model open it) and lists the files the code wrote, after
+// the answer streamed. It returns the answer to store and the
 // ids of those files, which must be linked to the stored message (the orphan
 // sweep deletes unlinked ones after a day). The note streams as the last content
 // frame and is part of the returned answer text, so the stored message and
@@ -318,7 +343,10 @@ func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream
 			docs = append(docs, d.Text)
 		}
 	}
-	note, check := h.topicAgentNumberNote(ctx, p.chatID, p.lang, answer, res.CodeOutputs, sources, docs)
+	note, check := topicAgentNumberNote(ctx, p.lang, answer, slices.Concat(res.CodeOutputs, p.topicAgent.EarlierOutputs), sources, docs)
+	if res.DocumentUnread && (res.FirstCallRefused || hasFigure(answer)) {
+		note = documentUnreadNote(p.lang) + note
+	}
 	if note != "" {
 		answer += note
 		stream.emit(ctx, map[string]string{"content": note})

@@ -34,6 +34,9 @@ import (
 type TopicAgentDeps struct {
 	Registry *mcp.Registry
 	Models   *adkbridge.ModelFactory
+	// idleLimit and totalLimit replace topicAgentIdleLimit and the time limit
+	// of a synchronous turn in tests.
+	idleLimit, totalLimit time.Duration
 	// modelFor replaces Models in tests.
 	modelFor func(ctx context.Context, kbID, reasoning string) (*adkbridge.Model, error)
 }
@@ -61,6 +64,11 @@ type topicAgentParams struct {
 	// Layouts are the line-true texts of the attached PDFs (codeTurnFor), for
 	// the number check.
 	Layouts []string
+	// EarlierOutputs are the outputs of earlier answers on the turn's branch
+	// (earlierCodeOutputs), for the number check.
+	EarlierOutputs []string
+	// Files, when set, are the only files of the topic the agent may read.
+	Files *topicFileScope
 	// SourceBase is the number of sources the turn already has (inlined
 	// rules, attachments); chunks kb_search or chunk_read return are
 	// numbered after them.
@@ -77,10 +85,15 @@ type topicAgentParams struct {
 // topicAgentResult is what the number check and the usage ledger need.
 type topicAgentResult struct {
 	// CodeOutputs is what was computed, in order: the full stdout of each
-	// successful code_exec run and each result of the calculator (the stored
-	// trajectory keeps only a capped copy). CodeRuns counts the former.
+	// code_exec run that ended without an error and each result of the
+	// calculator (the stored trajectory keeps only a capped copy). CodeRuns
+	// counts the former.
 	CodeOutputs []string
 	CodeRuns    int
+	// DocumentUnread: code_exec was offered with a document mounted, and no
+	// program ran to its end. FirstCallRefused: the endpoint turned down the
+	// call that should have opened the document.
+	DocumentUnread, FirstCallRefused bool
 	// Steps counts model calls, ToolCalls the tool calls that ran.
 	Steps, ToolCalls int
 	// ToolCounts counts the calls per tool.
@@ -95,6 +108,12 @@ const (
 	// call without tools has to answer (and, when the run ends without an
 	// answer, one retry of it).
 	topicAgentMaxSteps = 12
+	// topicAgentMaxToolCalls caps the tool calls of a turn: one response can
+	// ask for any number.
+	topicAgentMaxToolCalls = 24
+	// topicAgentIdleLimit ends a model call in which the provider sends
+	// nothing for that long. Thinking streams, so it is no limit on that.
+	topicAgentIdleLimit = 120 * time.Second
 	// topicAgentCodeFirstCalls caps the calls limited to code_exec (see
 	// topicAgentRun.codeFirst), so a turn cannot get stuck in them.
 	topicAgentCodeFirstCalls = 2
@@ -109,8 +128,8 @@ const (
 	topicAgentChunkFrame  = 64
 	topicAgentApp         = "topic_agent"
 	topicAgentName        = "topic_agent"
-	// topicAgentStepsSpentText is the result of a tool call past the step
-	// budget (the tool does not run).
+	// topicAgentStepsSpentText is the result of a tool call past the budget of
+	// steps or calls (the tool does not run).
 	topicAgentStepsSpentText = "Step budget spent: answer now with what you have."
 )
 
@@ -140,7 +159,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
-	tools, err := h.topicAgentToolset(ctx, p.KbID, p.CodeTurn != nil)
+	idle := topicAgentIdleLimit
+	if h.topicAgent.idleLimit > 0 {
+		idle = h.topicAgent.idleLimit
+	}
+	m = m.StreamIdleLimit(idle)
+	tools, err := h.topicAgentToolset(ctx, p.KbID, p.CodeTurn != nil, p.Files)
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
@@ -177,6 +201,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	}
 
 	runCtx := adkbridge.WithResultHook(adkbridge.WithScope(ctx, p.Scope), run.keepStdout)
+	runCtx = ai.WithToolChoiceRejected(runCtx, run.firstCallRefused)
 	if p.CodeTurn != nil {
 		runCtx = codeexec.WithTurn(runCtx, p.CodeTurn)
 	}
@@ -284,24 +309,28 @@ func (h *Handler) topicAgentModel(ctx context.Context, kbID, reasoning string) (
 }
 
 // topicAgentToolset returns the allowlisted tools the registry has for the
-// KB. A missing tool is skipped (debug log), not fatal.
-func (h *Handler) topicAgentToolset(ctx context.Context, kbID string, withCode bool) ([]tool.Tool, error) {
+// KB, limited to files if set. A missing tool is skipped (debug log), not
+// fatal.
+func (h *Handler) topicAgentToolset(ctx context.Context, kbID string, withCode bool, files *topicFileScope) ([]tool.Tool, error) {
 	reg := h.topicAgent.Registry
 	if reg == nil {
 		return nil, errors.New("chat: topic agent has no tool registry")
 	}
-	names := make([]string, 0, len(topicAgentTools))
+	tools := make([]tool.Tool, 0, len(topicAgentTools))
 	for _, n := range topicAgentTools {
 		if n == "code_exec" && !withCode {
 			continue
 		}
-		if _, ok := reg.Get(kbID, n); !ok {
+		t, ok := reg.Get(kbID, n)
+		if !ok {
 			logctx.From(ctx).Debug("topic_agent.tool_skipped", "tool", n, "kb_id", kbID)
 			continue
 		}
-		names = append(names, n)
+		tools = append(tools, adkbridge.NewTool(
+			adkbridge.ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: adkbridge.PolicyFor(n)},
+			files.limit(reg.Dispatch)))
 	}
-	return adkbridge.RegistryTools(reg, kbID, names)
+	return tools, nil
 }
 
 // topicAgentInstruction is the caller's instruction, then the agent block,
@@ -381,10 +410,18 @@ type topicAgentRun struct {
 	toolCalls   int
 	toolCounts  map[string]int
 	codeOutputs []string
-	codeRuns    int // successful code_exec runs
+	codeRuns    int  // code_exec runs that ended without an error
+	refused     bool // see firstCallRefused
 	sources     []ChatSource
-	sourceNum   map[string]int      // chunk key → source number
-	stdout      map[string][]string // function call id → see keepStdout
+	sourceNum   map[string]int             // chunk key → source number
+	stdout      map[string][]codeRunOutput // function call id → see keepStdout
+}
+
+// codeRunOutput is what a program printed, and whether it ran to its end
+// without an error.
+type codeRunOutput struct {
+	text string
+	ok   bool
 }
 
 func (r *topicAgentRun) result() topicAgentResult {
@@ -397,10 +434,14 @@ func (r *topicAgentRun) result() topicAgentResult {
 	return topicAgentResult{
 		CodeOutputs: append([]string(nil), r.codeOutputs...),
 		CodeRuns:    r.codeRuns,
-		Steps:       r.modelCalls,
-		ToolCalls:   r.toolCalls,
-		ToolCounts:  counts,
-		Sources:     append([]ChatSource(nil), r.sources...),
+
+		DocumentUnread:   r.codeFirst && r.codeRuns == 0,
+		FirstCallRefused: r.refused,
+
+		Steps:      r.modelCalls,
+		ToolCalls:  r.toolCalls,
+		ToolCounts: counts,
+		Sources:    append([]ChatSource(nil), r.sources...),
 	}
 }
 
@@ -449,10 +490,25 @@ func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string
 	return out, all
 }
 
-func (r *topicAgentRun) spent() bool {
+// reserveCall takes a tool call out of the budget; false when the steps or
+// the calls are spent. One lock for both: ADK may run the tools of one
+// response concurrently.
+func (r *topicAgentRun) reserveCall() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.modelCalls > topicAgentMaxSteps
+	if r.modelCalls > topicAgentMaxSteps || r.toolCalls >= topicAgentMaxToolCalls {
+		return false
+	}
+	r.toolCalls++
+	return true
+}
+
+// firstCallRefused records that the endpoint turned down a request that had
+// to call a tool; only the calls of codeFirst do.
+func (r *topicAgentRun) firstCallRefused() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused = true
 }
 
 // withoutTools is cfg for a call that has to answer: no tools, and the system
@@ -518,12 +574,14 @@ func (r *topicAgentRun) finalRetry(ctx context.Context) *model.LLMRequest {
 }
 
 // beforeModel counts the call and, with codeFirst, limits the first ones to
-// code_exec. Past topicAgentMaxSteps the call goes without tools and with
-// prompts.TopicAgentFinalBlock; a call after that one ends the run.
+// code_exec. Past topicAgentMaxSteps, or with topicAgentMaxToolCalls spent,
+// the call goes without tools and with prompts.TopicAgentFinalBlock; a call
+// after step topicAgentMaxSteps+1 ends the run.
 func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
 	r.mu.Lock()
 	r.modelCalls++
 	n := r.modelCalls
+	callsSpent := r.toolCalls >= topicAgentMaxToolCalls
 	codeFirst := r.codeFirst && r.codeRuns == 0 && n <= topicAgentCodeFirstCalls
 	if n <= topicAgentMaxSteps+1 {
 		last := *req // before the config is replaced below
@@ -536,7 +594,7 @@ func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*mo
 		r.modelCalls-- // not made
 		r.mu.Unlock()
 		return nil, errTopicAgentStepLimit
-	case n > topicAgentMaxSteps:
+	case n > topicAgentMaxSteps || callsSpent:
 		req.Config = withoutTools(req.Config)
 	case codeFirst:
 		req.Config = onlyCodeExec(req.Config)
@@ -546,12 +604,9 @@ func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*mo
 
 // beforeTool counts and shows a call, or refuses it once the budget is spent.
 func (r *topicAgentRun) beforeTool(_ agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
-	if r.spent() {
+	if !r.reserveCall() {
 		return map[string]any{"error": topicAgentStepsSpentText}, nil
 	}
-	r.mu.Lock()
-	r.toolCalls++
-	r.mu.Unlock()
 	name := t.Name()
 	if !r.offered[name] {
 		// ADK answers a call to an unknown tool itself, without afterTool: its
@@ -585,8 +640,9 @@ const topicAgentCutNote = "Output cut to fit. Ask for less: a narrower query or 
 // afterTool records the result of a call and returns the result the model
 // reads (modelResult). Of code_exec, only what the program printed is evidence
 // for the number check and stored with the step (the report around it also
-// holds limits, file names and stderr), of the calculator its result. Output and arguments are logged at debug
-// level only.
+// holds limits, file names and stderr), and only if it ran to its end without
+// an error: what it printed before may be a part of the sum. Of the calculator
+// it is the result. Output and arguments are logged at debug level only.
 func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
 	if e, _ := result["error"].(string); e == topicAgentStepsSpentText {
 		return nil, nil
@@ -594,12 +650,13 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 	name := t.Name()
 	_, hasErr := result["error"]
 	failed := err != nil || hasErr
-	computed := r.takeStdout(ctx.FunctionCallID())
+	printed := r.takeStdout(ctx.FunctionCallID())
+	computed, computes := printed.text, !failed && name == "code_exec" && printed.ok
 	if name == "calculator" {
 		// Its result alone; the expression is the model's own text.
 		computed, _ = result["result"].(string)
+		computes = !failed
 	}
-	computes := !failed && (name == "code_exec" || name == "calculator")
 	logctx.From(ctx).Debug("topic_agent.tool", "tool", name, "failed", failed, "args", args, "output", result["result"])
 	observability.RecordTopicAgentToolCall(name)
 	r.mu.Lock()
@@ -647,25 +704,26 @@ func (r *topicAgentRun) emitStep(decision, name string, details map[string]any) 
 // keepStdout is the run's adkbridge.ResultHook: it holds what a code_exec
 // program printed until afterTool of the same call takes it.
 func (r *topicAgentRun) keepStdout(callID string, res mcp.ToolResult) {
-	s, ok := res.Meta[mcp.MetaStdout].(string)
-	if !ok {
+	text, isCode := res.Meta[mcp.MetaStdout].(string)
+	if !isCode {
 		return
 	}
+	ok, _ := res.Meta[mcp.MetaRunOK].(bool)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stdout == nil {
-		r.stdout = map[string][]string{}
+		r.stdout = map[string][]codeRunOutput{}
 	}
 	// A list: a provider may give two calls the same id.
-	r.stdout[callID] = append(r.stdout[callID], s)
+	r.stdout[callID] = append(r.stdout[callID], codeRunOutput{text, ok})
 }
 
-func (r *topicAgentRun) takeStdout(callID string) string {
+func (r *topicAgentRun) takeStdout(callID string) codeRunOutput {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	kept := r.stdout[callID]
 	if len(kept) == 0 {
-		return ""
+		return codeRunOutput{}
 	}
 	r.stdout[callID] = kept[1:]
 	return kept[0]

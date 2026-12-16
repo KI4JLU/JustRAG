@@ -1391,34 +1391,3 @@ func (s *PGStore) StarterContext(ctx context.Context, kbID string, limit int) (S
 	}
 	return src, nil
 }
-
-// LoadChatCodeOutputs returns the stdout of the topic agent's code_exec runs
-// and its calculator results, as stored in the trajectories of this chat's AI
-// messages (capped copies), in message order: steps of these tools that have an
-// output, whatever their stage
-// (answers from before the steps used stage "decision" have
-// "topic_agent_tool"). It feeds the number check as earlier evidence. Branches
-// and regenerated siblings of a message are messages of the same chat, so
-// their outputs count as evidence too.
-func (s *PGStore) LoadChatCodeOutputs(ctx context.Context, chatID string) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT e->>'output'
-		FROM messages m, jsonb_array_elements(CASE WHEN jsonb_typeof(m.trajectory) = 'array' THEN m.trajectory ELSE '[]'::jsonb END) WITH ORDINALITY AS t(e, n)
-		WHERE m.chat_id = $1::uuid AND m.role = 'ai'
-		  AND (m.trajectory @> '[{"reason":"code_exec"}]' OR m.trajectory @> '[{"reason":"calculator"}]')
-		  AND e->>'reason' IN ('code_exec', 'calculator') AND COALESCE(e->>'output', '') <> ''
-		ORDER BY m.created_at, m.id, t.n`, chatID)
-	if err != nil {
-		return nil, fmt.Errorf("LoadChatCodeOutputs: %w", err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var o string
-		if err := rows.Scan(&o); err != nil {
-			return nil, fmt.Errorf("LoadChatCodeOutputs scan: %w", err)
-		}
-		out = append(out, o)
-	}
-	return out, rows.Err()
-}

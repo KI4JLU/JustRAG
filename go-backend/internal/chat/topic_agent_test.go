@@ -33,7 +33,7 @@ func topicAgentRegistry(t *testing.T, skip ...string) *mcp.Registry {
 		}
 		res := mcp.ToolResult{Text: name + " result"}
 		if name == "code_exec" {
-			res = mcp.ToolResult{Text: "The code ran.\n" + topicAgentStdout, Meta: map[string]any{mcp.MetaStdout: topicAgentStdout}}
+			res = mcp.ToolResult{Text: "The code ran.\n" + topicAgentStdout, Meta: map[string]any{mcp.MetaStdout: topicAgentStdout, mcp.MetaRunOK: true}}
 		}
 		reg.RegisterBuiltin(mcp.Tool{Name: name, Description: name, InputSchema: schema, Origin: "builtin",
 			Handler: mcp.ToolHandlerFunc(func(context.Context, json.RawMessage) (mcp.ToolResult, error) {

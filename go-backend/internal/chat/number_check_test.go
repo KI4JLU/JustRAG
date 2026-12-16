@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"context"
 	"strings"
 	"testing"
 )
@@ -72,26 +71,6 @@ func TestAttachmentAmountIsEvidence(t *testing.T) {
 	att := "15.01.2026 Miete Büro  -1.234,50 EUR\n20.01.2026 Gutschrift 99,00 EUR"
 	if bad := unsupportedNumbers("Die Miete war 1.234,50 €.", nil, []string{att}); len(bad) != 0 {
 		t.Fatalf("got %+v", bad)
-	}
-}
-
-type fakeOutputs struct {
-	out []string
-	err error
-}
-
-func (f fakeOutputs) LoadChatCodeOutputs(context.Context, string) ([]string, error) {
-	return f.out, f.err
-}
-
-func TestEarlierCodeOutputIsEvidence(t *testing.T) {
-	h := &Handler{codeOutputs: fakeOutputs{out: []string{"sum=7777.77"}}}
-	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil, nil, nil); note != "" {
-		t.Fatalf("note %q", note)
-	}
-	h = &Handler{}
-	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil, nil, nil); note == "" {
-		t.Fatal("no loader: want flagged")
 	}
 }
 
@@ -192,5 +171,40 @@ func TestCodeOutputDottedThousands(t *testing.T) {
 	}
 	if got := ParseAmountCents("43.476.10 und 43.476.10 €"); len(got) != 0 {
 		t.Errorf("an answer's 43.476.10 is read as an amount: %+v", got)
+	}
+}
+
+// A number is evidence as a whole: parts of "1,234.56" are no numbers the
+// program printed.
+func TestCodeOutputNumbersAreWhole(t *testing.T) {
+	for _, tc := range []struct {
+		out     string
+		yes, no []string
+	}{
+		{"total 1,234.56", []string{"1.234,56 €"}, []string{"234,56 €", "1,00 €"}},
+		{"total 1.234,56 EUR", []string{"1.234,56 €"}, []string{"234,56 €", "1,23 €", "56,00 €"}},
+		{"total 1,234", []string{"1.234,00 €"}, []string{"1,00 €", "234,00 €"}},
+		{"total 2,345,678.9", []string{"2.345.678,90 €"}, []string{"2,00 €", "345,00 €", "678,90 €"}},
+		{"total 43.476.10", []string{"43.476,10 €"}, []string{"43,48 €", "10,00 €"}},
+		{"1,234,56", nil, []string{"234,00 €", "56,00 €", "1,00 €", "234,56 €"}},
+		{"7,1,234.56", nil, []string{"234,56 €", "1,00 €"}},
+		{"31.01.2025", nil, []string{"31,01 €", "2.025,00 €"}},
+		{"77,5", nil, []string{"77,00 €", "5,00 €"}},
+		// Lines of a CSV file.
+		{"Miete,1500,50.10", []string{"1.500,00 €", "50,10 €"}, []string{"1.500,50 €"}},
+		{"100.00,200.25,3", []string{"100,00 €", "200,25 €", "3,00 €"}, nil},
+		{"31.01.2025,812.40", []string{"812,40 €"}, []string{"31,01 €"}},
+		{"(12, 13.5) [14,15,16] 17. 1.85e3", []string{"12,00 €", "13,50 €", "14,00 €", "15,00 €", "16,00 €", "17,00 €", "1.850,00 €"}, []string{"1,85 €"}},
+	} {
+		for _, a := range tc.yes {
+			if bad := unsupportedNumbers(a, []string{tc.out}, nil); len(bad) != 0 {
+				t.Errorf("%q does not support %s", tc.out, a)
+			}
+		}
+		for _, a := range tc.no {
+			if bad := unsupportedNumbers(a, []string{tc.out}, nil); len(bad) != 1 {
+				t.Errorf("%q supports %s", tc.out, a)
+			}
+		}
 	}
 }

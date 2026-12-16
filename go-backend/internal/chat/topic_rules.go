@@ -34,13 +34,13 @@ func WithTopicFileLister(l TopicFileLister) HandlerOption {
 }
 
 // topicRulesContext returns a ChatContext whose Sources are the topic's ready
-// files in full (one source per file, numbered 1..N in lister order, text =
+// files in full (those of scope; one source per file, numbered 1..N in lister order, text =
 // leaf chunks in order without contextual prefixes) and whose Context renders
 // them like the standard path does. ok is false when the limit is 0, the
 // topic has no ready file with text, a file cannot be read or has no rows in
 // the chunk table (a partial rule set would mislead the agent), or the total
 // exceeds limit tokens; then nothing is inlined. tokens is the total of the inlined text.
-func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int) (cc *ChatContext, tokens int, ok bool) {
+func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int, scope *topicFileScope) (cc *ChatContext, tokens int, ok bool) {
 	if limit <= 0 || h.topicFiles == nil || h.corpusChunks == nil || h.aiResolver == nil {
 		return nil, 0, false
 	}
@@ -50,6 +50,7 @@ func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int)
 		log.Warn("chat.topic_rules: list files failed", "kb_id", kbID, "error", err)
 		return nil, 0, false
 	}
+	files = scope.only(files)
 	if len(files) == 0 {
 		return nil, 0, false
 	}

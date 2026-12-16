@@ -168,7 +168,6 @@ func TestCutOffAmounts(t *testing.T) {
 }
 
 func TestCutOffNoteCopy(t *testing.T) {
-	h := &Handler{}
 	docs := []string{ledgerText}
 	code := []string{"9777.97\n6584.14\n"}
 	for _, tc := range []struct{ lang, answer, note, outcome string }{
@@ -182,7 +181,7 @@ func TestCutOffNoteCopy(t *testing.T) {
 	} {
 		counter := observability.TopicAgentNumberCheckTotalForTest().WithLabelValues(tc.outcome)
 		before := testutil.ToFloat64(counter)
-		note, outcome := h.topicAgentNumberNote(context.Background(), "c1", tc.lang, tc.answer, code, nil, docs)
+		note, outcome := topicAgentNumberNote(context.Background(), tc.lang, tc.answer, code, nil, docs)
 		if note != tc.note || outcome != tc.outcome {
 			t.Errorf("%s %q: %q, %s", tc.lang, tc.answer, note, outcome)
 		}
@@ -193,21 +192,21 @@ func TestCutOffNoteCopy(t *testing.T) {
 
 	// A rule's amount is whole; it is no document whose amounts get cut.
 	rules := []string{"Grenze 9.777,97 €, sonst 15.000,00 €"}
-	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", "9.777,97 € und 5.000,00 €", []string{"5000"}, rules, docs); note != "" {
+	if note, _ := topicAgentNumberNote(context.Background(), "de", "9.777,97 € und 5.000,00 €", []string{"5000"}, rules, docs); note != "" {
 		t.Errorf("rules: note = %q", note)
 	}
 
 	// Code that prints the raw lines does not switch the check off; an answer
 	// that shows the full amount does, and then needs code for the difference.
 	raw := []string{ledgerText + "\n9777.97"}
-	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", "9.777,97 €", raw, nil, docs); !strings.Contains(note, "abgeschnitten") {
+	if note, _ := topicAgentNumberNote(context.Background(), "de", "9.777,97 €", raw, nil, docs); !strings.Contains(note, "abgeschnitten") {
 		t.Errorf("raw lines printed: note = %q", note)
 	}
 	over := "19.777,97 € liegt 9.777,97 € darüber"
-	if note, outcome := h.topicAgentNumberNote(context.Background(), "c1", "de", over, code, nil, docs); note != "" || outcome != "pass" {
+	if note, outcome := topicAgentNumberNote(context.Background(), "de", over, code, nil, docs); note != "" || outcome != "pass" {
 		t.Errorf("both shown: %q, %s", note, outcome)
 	}
-	if note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", over, nil, nil, docs); note != "\n\n⚠ Nicht per Code berechnet: 9.777,97 €" {
+	if note, _ := topicAgentNumberNote(context.Background(), "de", over, nil, nil, docs); note != "\n\n⚠ Nicht per Code berechnet: 9.777,97 €" {
 		t.Errorf("both shown, not computed: %q", note)
 	}
 
@@ -217,7 +216,7 @@ func TestCutOffNoteCopy(t *testing.T) {
 		answer.WriteString(d + "00,00 €, ")
 		doc.WriteString("7." + d + "00,00 ")
 	}
-	note, _ := h.topicAgentNumberNote(context.Background(), "c1", "de", answer.String(), nil, nil, []string{doc.String()})
+	note, _ := topicAgentNumberNote(context.Background(), "de", answer.String(), nil, nil, []string{doc.String()})
 	if strings.Count(note, "im Dokument") != 5 || !strings.HasPrefix(note, "\n\n⚠ Nicht per Code berechnet: 600,00 €\n\n") {
 		t.Errorf("note = %q", note)
 	}
@@ -230,7 +229,7 @@ func TestTopicAgentWarnsAboutCutOffAmount(t *testing.T) {
 	answer := "Über der Grenze: 9.777,97 €."
 	fc := &agentFakeClient{turns: [][]ai.StreamChunk{topicToolTurn("call-1", "code_exec", `{"code":"print(1)"}`), agentTextTurn(answer)}}
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
-		reg: codeReportRegistry("ok", "9777.97\n"), executor: codeexec.NewExecutor(nil, nil, nil, nil),
+		reg: codeReportRegistry("ok", "9777.97\n", true), executor: codeexec.NewExecutor(nil, nil, nil, nil),
 		settings: map[string]*string{"chat_code_exec_enabled": strPtr("true")}})
 	src := &layoutLibText{layout: ledgerLayout}
 	tw.h.libraryFiles = codeTurnFiles{"uf-A1": {ID: "uf-A1", OwnerUserID: "user1", Name: "auszug.pdf"}}
@@ -297,7 +296,7 @@ func TestTopicAgentCalculatorResultIsEvidence(t *testing.T) {
 			if ans.Content != want {
 				t.Errorf("stored answer = %q, want %q", ans.Content, want)
 			}
-			// Stored for the follow-ups (LoadChatCodeOutputs).
+			// Stored for the follow-ups (earlierCodeOutputs).
 			var outputs []string
 			for _, e := range ans.Trajectory {
 				if e.Output != "" {

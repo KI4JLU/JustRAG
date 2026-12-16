@@ -95,7 +95,7 @@ func TestTopicRulesInlinesSmallTopic(t *testing.T) {
 	}}
 	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a.pdf"}, {ID: "f2", Name: "b.pdf"}}, chunks)
 
-	cc, tokens, ok := h.topicRulesContext(context.Background(), "kb1", 1000)
+	cc, tokens, ok := h.topicRulesContext(context.Background(), "kb1", 1000, nil)
 	if !ok || cc == nil {
 		t.Fatal("expected the topic to be inlined")
 	}
@@ -131,12 +131,12 @@ func TestTopicRulesSkipsLargeTopic(t *testing.T) {
 		"f2": {{Content: strings.Repeat("y", 60)}},
 	}}
 	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}, {ID: "f2", Name: "b"}}, chunks)
-	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 100)
+	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 100, nil)
 	if ok || cc != nil {
 		t.Fatalf("120 tokens over a limit of 100 must not inline, got ok=%v cc=%v", ok, cc)
 	}
 	// Exactly at the limit still fits.
-	if _, _, ok := h.topicRulesContext(context.Background(), "kb1", 120); !ok {
+	if _, _, ok := h.topicRulesContext(context.Background(), "kb1", 120, nil); !ok {
 		t.Fatal("a total equal to the limit must inline")
 	}
 }
@@ -144,14 +144,14 @@ func TestTopicRulesSkipsLargeTopic(t *testing.T) {
 func TestTopicRulesZeroLimitNeverInlines(t *testing.T) {
 	chunks := &fakeTopicChunks{byFile: map[string][]vector.FileChunkRow{"f1": {{Content: "x"}}}}
 	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}}, chunks)
-	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 0); ok || cc != nil {
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 0, nil); ok || cc != nil {
 		t.Fatal("limit 0 must never inline")
 	}
 }
 
 func TestTopicRulesNoReadyFile(t *testing.T) {
 	h := newTopicRulesHandler(nil, &fakeTopicChunks{})
-	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000); ok || cc != nil {
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000, nil); ok || cc != nil {
 		t.Fatal("a topic without ready files must not inline")
 	}
 }
@@ -161,7 +161,7 @@ func TestTopicRulesPartialFileNeverInlines(t *testing.T) {
 		"f1": {{Content: "a"}}, "f2": {{Content: "b"}},
 	}}
 	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}, {ID: "f2", Name: "b", Partial: true}}, chunks)
-	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000); ok || cc != nil {
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000, nil); ok || cc != nil {
 		t.Fatal("a partial file must disable inlining")
 	}
 }
@@ -176,7 +176,7 @@ func TestTopicRulesHugeFileSkipsTokenCounting(t *testing.T) {
 		calls++
 		return 1, nil
 	}
-	if _, _, ok := h.topicRulesContext(context.Background(), "kb1", 100); ok {
+	if _, _, ok := h.topicRulesContext(context.Background(), "kb1", 100, nil); ok {
 		t.Fatal("1000 bytes over a 100-token limit (800 byte bound) must not inline")
 	}
 	if calls != 0 {
@@ -193,7 +193,7 @@ func (*failingTopicChunks) GetLeafChunksByFileID(context.Context, string, string
 func TestTopicRulesReadErrorNeverInlines(t *testing.T) {
 	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}}, &fakeTopicChunks{})
 	h.corpusChunks = &failingTopicChunks{}
-	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000); ok || cc != nil {
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000, nil); ok || cc != nil {
 		t.Fatal("a read error must disable inlining")
 	}
 }
@@ -203,7 +203,7 @@ func TestTopicRulesBlankFileIsSkipped(t *testing.T) {
 		"f1": {{Content: "  \n "}}, "f2": {{Content: "Regel"}},
 	}}
 	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "leer"}, {ID: "f2", Name: "voll"}}, chunks)
-	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000)
+	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000, nil)
 	if !ok || len(cc.Sources) != 1 || cc.Sources[0].Index != 1 || cc.Sources[0].FileID != "f2" {
 		t.Fatalf("blank file must be skipped and numbering stay dense: ok=%v cc=%+v", ok, cc)
 	}
@@ -225,7 +225,7 @@ func TestTopicRulesContextFindsTableWithAutoEmbeddingSize(t *testing.T) {
 	if err != nil || cfg.EmbeddingDimensions != 0 {
 		t.Fatalf("resolver must report auto dims (0), got %v, %v", cfg, err)
 	}
-	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000)
+	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000, nil)
 	if !ok || cc == nil || len(cc.Sources) != 1 {
 		t.Fatalf("expected the rules inlined from the 2560 table, ok=%v cc=%+v", ok, cc)
 	}

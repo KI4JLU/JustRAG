@@ -15,19 +15,6 @@ import (
 	"github.com/justrag/go-backend/internal/observability"
 )
 
-// CodeOutputLoader reads the code_exec stdout and calculator results the
-// earlier turns of a chat stored in their trajectories. *PGStore implements it.
-type CodeOutputLoader interface {
-	LoadChatCodeOutputs(ctx context.Context, chatID string) ([]string, error)
-}
-
-// WithCodeOutputLoader wires the loader the number check reads earlier code
-// outputs of the chat from. Optional: without it only this turn's outputs
-// count as evidence.
-func WithCodeOutputLoader(l CodeOutputLoader) HandlerOption {
-	return func(h *Handler) { h.codeOutputs = l }
-}
-
 // Amount is a money amount found in a text.
 type Amount struct {
 	Text  string // as written, with an adjacent €/EUR
@@ -41,9 +28,16 @@ var (
 	amountDE    = regexp.MustCompile(`^\d{1,3}(?:\.\d{3})*,\d{2}$|^\d+,\d{2}$`)
 	amountEN    = regexp.MustCompile(`^\d{1,3}(?:,\d{3})*\.\d{2}$|^\d+\.\d{2}$`)
 	amountInt   = regexp.MustCompile(`^\d{1,3}(?:[.,]\d{3})*$`)
-	// codeNumber is a number token in code output: an integer, a decimal or
-	// a float in exponent form (print(4.1267420000000004e4)).
-	codeNumber = regexp.MustCompile(`\d+(?:\.\d+)?(?:[eE][-+]?\d+)?`)
+	// codeRun is a whole run of digits, dots and commas in code output, with
+	// its exponent (print(4.1267420000000004e4)). See codeNumbers.
+	codeRun   = regexp.MustCompile(`\d(?:[\d.,]*\d)?(?:[eE][-+]?\d+)?`)
+	codeExp   = regexp.MustCompile(`\d(?:[\d.,]*\d)?[eE][-+]?\d+`)
+	codePlain = regexp.MustCompile(`^\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$`)
+	// codeGrouped is what f'{x:,}' prints: 1,234 or 1,234.5.
+	codeGrouped = regexp.MustCompile(`^\d{1,3}(?:,\d{3})+(?:\.\d+)?$`)
+	// codeNoList are runs with a comma that may be one number rather than a
+	// list: 77,5 and 1.234,5 and anything with a group of thousands in it.
+	codeNoList = regexp.MustCompile(`^\d+,\d+$|(?:^|,)\d{1,3},\d{3}(?:[.,]|$)|(?:^|,)\d{1,3}(?:\.\d{3})+,`)
 	// dottedThousands is "43.476.10", which Python's
 	// f'{x:,.2f}'.replace(',', '.') prints for 43476.10. It must be a whole
 	// run of digits, dots and commas (dottedRun), and the text around it must
@@ -223,30 +217,63 @@ func dottedThousandsCents(s string) []int64 {
 	return out
 }
 
+// codeNumbers returns the numbers in code output s, each read as a whole: an
+// integer, a decimal, an exponent float or one with grouped thousands. A part
+// of a longer number is none ("234.56" of "1,234.56", "31.01" of a date).
+// Commas without a blank also separate the fields of a CSV line
+// ("Miete,1500,50.10"); where they could as well be part of one number, the
+// run gives nothing. Amounts in German format are ParseAmountCents's.
+func codeNumbers(s string) []float64 {
+	var out []float64
+	add := func(tok string) {
+		if f, err := strconv.ParseFloat(tok, 64); err == nil && !math.IsInf(f, 0) {
+			out = append(out, f)
+		}
+	}
+	for _, run := range codeRun.FindAllString(s, -1) {
+		switch {
+		case codePlain.MatchString(run):
+			add(run)
+		case codeGrouped.MatchString(run):
+			add(strings.ReplaceAll(run, ",", ""))
+		case codeNoList.MatchString(run):
+		default:
+			for _, field := range strings.Split(run, ",") {
+				if codePlain.MatchString(field) {
+					add(field)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // evidenceCents is the set of absolute cent values the evidence contains.
 // The sign is dropped: "Ausgaben 1.200,00 €" is supported by a stdout of
-// -1200.00. Code output also counts every plain number token (integer,
-// decimal, exponent float, rounded to cents), since a script prints
-// print(12) or 41267.420000000004, and 43.476.10 as 43476.10; the other
+// -1200.00. Code output also counts every whole number (codeNumbers, rounded
+// to cents), since a script prints print(12) or 41267.420000000004, and
+// 43.476.10 as 43476.10; the other
 // texts (attachments, rules, sources) count only as amounts, so a year or a
 // count there supports nothing.
 func evidenceCents(codeOutputs, texts []string) map[int64]bool {
 	set := map[int64]bool{}
-	for _, e := range append(append([]string(nil), codeOutputs...), texts...) {
-		for _, a := range ParseAmountCents(e) {
+	amounts := func(s string) {
+		for _, a := range ParseAmountCents(s) {
 			set[abs64(a.Cents)] = true
 		}
 	}
+	for _, e := range texts {
+		amounts(e)
+	}
 	for _, e := range codeOutputs {
+		amounts(codeExp.ReplaceAllString(e, " ")) // 1.85e3 is not 1.85
 		for _, c := range dottedThousandsCents(e) {
 			set[c] = true
 		}
-		for _, tok := range codeNumber.FindAllString(e, -1) {
-			f, err := strconv.ParseFloat(tok, 64)
-			if err != nil || math.IsInf(f, 0) || f >= 1e13 {
-				continue
+		for _, f := range codeNumbers(e) {
+			if f < 1e13 {
+				set[int64(math.Round(f*100))] = true
 			}
-			set[int64(math.Round(f*100))] = true
 		}
 	}
 	return set
@@ -392,23 +419,49 @@ func cutOffNote(lang string, cut []cutOffAmount) string {
 	return prefix + strings.Join(parts, "; ")
 }
 
+// earlierCodeOutputs returns what the code_exec runs and the calculator of
+// earlier answers returned, as their steps store it (capped copies; a failed
+// run stores none). rows is the history the turn answers from, so only answers
+// on its branch count: not the one being regenerated, not its siblings.
+func earlierCodeOutputs(rows []MessageRow) []string {
+	var out []string
+	for _, r := range rows {
+		for _, e := range r.Trajectory {
+			if e.Output != "" && (e.Reason == "code_exec" || e.Reason == "calculator") {
+				out = append(out, e.Output)
+			}
+		}
+	}
+	return out
+}
+
+// citationMark is a citation in an answer, "[1]" or "[2, 3]".
+var citationMark = regexp.MustCompile(`\[\d+(?:\s*,\s*\d+)*\]`)
+
+// hasFigure reports a digit in the answer, citations aside.
+func hasFigure(answer string) bool {
+	return strings.ContainsFunc(citationMark.ReplaceAllString(answer, ""), unicode.IsDigit)
+}
+
+// documentUnreadNote is the line appended to an answer for which no program
+// evaluated the attached document.
+func documentUnreadNote(lang string) string {
+	if strings.HasPrefix(strings.ToLower(lang), "de") {
+		return "\n\n⚠ Das angehängte Dokument wurde nicht per Code ausgewertet. Bitte die Angaben prüfen."
+	}
+	return "\n\n⚠ The attached document was not evaluated by code. Please check the details."
+}
+
 // topicAgentNumberNote runs the number check of a topic-agent answer. It
 // returns the note to append ("" = nothing) and the outcome it recorded: pass,
 // flagged, cut_off (wins over flagged) or no_amounts. codeOutputs are what this
-// turn computed, sources the rule and source contents, docs the attached
-// documents' texts; earlier code outputs of the chat are added here. Earlier
-// answer text is never evidence.
-func (h *Handler) topicAgentNumberNote(ctx context.Context, chatID, lang, answer string, codeOutputs, sources, docs []string) (note, outcome string) {
+// turn and the earlier answers of its branch computed, sources the rule and
+// source contents, docs the attached documents' texts. Earlier answer text is
+// never evidence.
+func topicAgentNumberNote(ctx context.Context, lang, answer string, codeOutputs, sources, docs []string) (note, outcome string) {
 	defer func() { observability.RecordTopicAgentNumberCheck(outcome) }()
 	if len(ParseAmountCents(answer)) == 0 {
 		return "", "no_amounts"
-	}
-	if h.codeOutputs != nil && chatID != "" {
-		earlier, err := h.codeOutputs.LoadChatCodeOutputs(ctx, chatID)
-		if err != nil {
-			logctx.From(ctx).Warn("chat.topic_agent.earlier_outputs", "error", err)
-		}
-		codeOutputs = append(append([]string(nil), codeOutputs...), earlier...)
 	}
 	cut := cutOffAmounts(answer, sources, docs)
 	cut = cut[:min(len(cut), cutOffMaxListed)]

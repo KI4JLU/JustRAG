@@ -493,10 +493,15 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	//
 	// The rule reads the documents from a ctx, as codeTurnFor's caller does:
 	// ctx itself gets them only below, after the reformat route.
+	var agentFiles *topicFileScope
 	topicAgent := streamMode && ChatTopicAgentEnabled(ctx, h.siteConfigReader) &&
 		!h.comparisonTurn(ctx, body) &&
-		hasTurnDocument(withTurnDocuments(ctx, turnDocs())) &&
-		!h.selectionNarrowsTopic(ctx, kbID, body.SelectedFileIDs)
+		hasTurnDocument(withTurnDocuments(ctx, turnDocs()))
+	if topicAgent {
+		var narrows bool
+		agentFiles, narrows = h.topicFileSelection(ctx, kbID, body.SelectedFileIDs)
+		topicAgent = !narrows
+	}
 
 	// Transform follow-up: "kannst du das als Tabelle erstellen?" asks to
 	// reformat the PREVIOUS ANSWER. Re-retrieving here is wrong twice over —
@@ -533,7 +538,7 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// turn continues below as if the mode were off (the question row it
 	// wrote is reused through anchor.resolved).
 	if topicAgent {
-		if handled, err := h.answerWithTopicAgent(ctx, w, stream, in, &anchor, lang, dateLine, answerHistory); handled {
+		if handled, err := h.answerWithTopicAgent(ctx, w, stream, in, &anchor, lang, dateLine, answerHistory, earlierCodeOutputs(convRows), agentFiles); handled {
 			return err
 		}
 	}
