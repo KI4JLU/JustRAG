@@ -31,6 +31,10 @@ If staging uses compose files other than `docker-compose.yml` +
 `docker-compose.production.yml`, adjust `COMPOSE_FILE` in the `.service`
 file (colon-separated, read by `docker compose` itself).
 
+For the code execution sandbox, set `SANDBOX_TOKEN` in `.env` and append
+`:deploy/staging/docker-compose.sandbox.yml` to `COMPOSE_FILE` (needs Docker
+28 or newer). It is for staging only, see the comment in that file.
+
 ## Day to day
 
 ```bash

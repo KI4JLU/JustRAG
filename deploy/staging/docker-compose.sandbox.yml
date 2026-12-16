@@ -1,0 +1,60 @@
+# Code execution sandbox for the STAGING server. Overlay, use it last:
+#   docker-compose.yml:docker-compose.production.yml:deploy/staging/docker-compose.sandbox.yml
+#
+# Not for production. One long-lived container serves all runs, one after the
+# other (SANDBOX_REUSE): /tmp is not cleaned between runs, so a run can read
+# what another user's run left there, and a second run at the same time fails
+# with "not available". Production runs every request in a fresh gVisor pod
+# (k8s/sandbox.yml, docs/runbooks/code-exec-sandbox.md).
+#
+# .env:
+#   SANDBOX_TOKEN     required: openssl rand -hex 32
+#   SANDBOX_VERSION   image tag, default `development`; use the RC's tag when
+#                     staging runs a release candidate
+#   SANDBOX_RUNTIME   default runc; `runsc` once gVisor is installed in Docker
+
+services:
+  go-server:
+    environment:
+      - SANDBOX_URL=http://sandbox:8080
+      - SANDBOX_TOKEN=${SANDBOX_TOKEN:?set a random token in .env}
+    networks:
+      - default
+      - sandbox
+
+  sandbox:
+    image: ghcr.io/ki4jlu/justrag-sandbox:${SANDBOX_VERSION:-development}
+    runtime: ${SANDBOX_RUNTIME:-runc}
+    restart: unless-stopped
+    environment:
+      SANDBOX_REUSE: "true"
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?set a random token in .env}
+    networks:
+      - sandbox
+    read_only: true
+    tmpfs:
+      - /work:mode=1777,size=512m
+      - /tmp:mode=1777,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  # No way out: the code reaches neither the internet nor the databases nor
+  # the host, only go-server's port 3000. `isolated` (Docker 28 or newer) takes
+  # the host's own address off this network; without it the code could reach
+  # services on the host, such as SSH.
+  sandbox:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
