@@ -2,6 +2,7 @@ package chat
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -765,10 +766,12 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 		// When the agent cannot be built nothing was written, and the normal
 		// answer below uses the same search results and question row.
 		if handled, err := h.answerQuestionWithTopicAgent(ctx, stream, rp, topicAgentParams{
-			UserID:         userID,
-			EarlierOutputs: earlierCodeOutputs(convRows),
-			EarlierSources: earlierSourceTexts(convRows),
-			Files:          selectedFileScope(body.SelectedFileIDs),
+			UserID:           userID,
+			FirstQuery:       cmp.Or(enhancedQuery, searchQuery),
+			EarlierOutputs:   earlierCodeOutputs(convRows),
+			EarlierSources:   earlierSourceTexts(convRows),
+			EarlierQuestions: earlierQuestionTexts(convRows),
+			Files:            selectedFileScope(body.SelectedFileIDs),
 		}); handled {
 			return err
 		}

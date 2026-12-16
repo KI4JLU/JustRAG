@@ -331,10 +331,7 @@ func (h *Handler) classifyQuery(ctx context.Context, searchQuery, enhance, kbID,
 // session memory, then the KB prompt body, so the LLM reads identity
 // facts before transient state.
 func (h *Handler) assembleSystemPrompt(ctx context.Context, chatID, kbID, userID, lang, searchQuery string) (context.Context, string) {
-	var kbSystemPrompt string
-	if sp, err := h.store.GetChatSystemPrompt(ctx, kbID, chatID); err == nil && sp != nil {
-		kbSystemPrompt = *sp
-	}
+	kbSystemPrompt := h.rolePrompt(ctx, kbID, chatID)
 
 	if h.sessionMemory != nil && ChatSessionMemoryEnabled(ctx, h.siteConfigReader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
@@ -369,6 +366,15 @@ func (h *Handler) assembleSystemPrompt(ctx context.Context, chatID, kbID, userID
 	}
 
 	return ctx, kbSystemPrompt
+}
+
+// rolePrompt is the KB's system prompt in the role of the chat; "" when there
+// is none or it cannot be read.
+func (h *Handler) rolePrompt(ctx context.Context, kbID, chatID string) string {
+	if sp, err := h.store.GetChatSystemPrompt(ctx, kbID, chatID); err == nil && sp != nil {
+		return *sp
+	}
+	return ""
 }
 
 // recallUserMemory picks between ANN-based RecallSemantic (T1-2) and

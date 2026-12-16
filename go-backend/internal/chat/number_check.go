@@ -492,6 +492,18 @@ func earlierSourceTexts(rows []MessageRow) []string {
 	return out
 }
 
+// earlierQuestionTexts returns the user's messages in rows, the history the
+// turn answers from (see earlierCodeOutputs).
+func earlierQuestionTexts(rows []MessageRow) []string {
+	var out []string
+	for _, r := range rows {
+		if r.Role == "user" {
+			out = append(out, r.Content)
+		}
+	}
+	return out
+}
+
 // citationMark is a citation in an answer, "[1]" or "[2, 3]".
 var citationMark = regexp.MustCompile(`\[\d+(?:\s*,\s*\d+)*\]`)
 
@@ -521,8 +533,8 @@ func topicAgentNumberNote(ctx context.Context, lang, answer string, codeOutputs,
 // ("" = nothing) and the outcome: pass, flagged, cut_off (wins over flagged)
 // or no_amounts. codeOutputs are what this turn and the earlier answers of its
 // branch computed, sources the rule and source contents (on a question turn
-// also those of the earlier answers), docs the attached documents' texts.
-// Earlier answer text is never evidence.
+// also what amountEvidence adds), docs the attached documents' texts. Earlier
+// answer text is never evidence.
 func numberNote(ctx context.Context, lang, answer string, codeOutputs, sources, docs []string) (note, outcome string) {
 	if len(ParseAmountCents(answer)) == 0 {
 		return "", "no_amounts"

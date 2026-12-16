@@ -163,6 +163,9 @@ func TestBuildRequestMapsSystemToolsSchemaAndHistory(t *testing.T) {
 	if got.Messages[3].ToolCallID != "c1" {
 		t.Fatalf("tool response not paired: %+v", got.Messages[3])
 	}
+	if got.Temperature == nil || *got.Temperature != 0.2 {
+		t.Fatalf("temperature = %v, want 0.2", got.Temperature)
+	}
 	if got.ResponseFormat == nil || got.ResponseFormat.Type != "json_schema" ||
 		!strings.Contains(string(got.ResponseFormat.JSONSchema.Schema), `"type":"object"`) {
 		t.Fatalf("schema not lower-cased JSON schema: %+v", got.ResponseFormat)

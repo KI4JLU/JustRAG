@@ -346,20 +346,32 @@ func topicAgentStartReason(lang string, questions bool) string {
 	return "Agent prüft die Dokumente"
 }
 
-// topicAgentFilesReason names the step that lists the files the code wrote.
+// IsAgentQuestionStart reports whether reason is that of the step with which
+// the topic agent starts on a question without a document. The step shares its
+// decision with the Supervisor's, so cmd/eval-chat tells them apart by it.
+func IsAgentQuestionStart(reason string) bool {
+	return reason == topicAgentStartReason("de", true) || reason == topicAgentStartReason("en", true)
+}
+
+// TopicAgentFilesReason names the step that lists the files the code wrote.
 // The web app has no title for it and shows "Werkzeug genutzt" with Args, the
 // file names.
-const topicAgentFilesReason = "code_exec_files"
+const TopicAgentFilesReason = "code_exec_files"
 
 // amountEvidence is what the number check of p's answer accepts as evidence,
 // the arguments of numberNote: what was computed, the source texts and the
-// attached documents.
+// attached documents. On a question turn the sources include what the user and
+// the topic's role named, and the first search's context, whose blocks hold a
+// Context line that the sources do not.
 func amountEvidence(ctx context.Context, p chatResponseParams, res topicAgentResult) (computed, sources, docs []string) {
 	sources = make([]string, 0, len(p.chatCtx.Sources))
 	for _, s := range p.chatCtx.Sources {
 		sources = append(sources, s.Content)
 	}
-	sources = append(sources, p.topicAgent.EarlierSources...)
+	if ap := p.topicAgent; ap.Questions {
+		sources = append(sources, p.chatCtx.Context, p.userMessage, ap.RolePrompt)
+		sources = slices.Concat(sources, ap.EarlierSources, ap.EarlierQuestions)
+	}
 	computed = slices.Concat(res.CodeOutputs, p.topicAgent.EarlierOutputs)
 	if table := p.chatCtx.TabularResult; table != nil {
 		computed = append(computed, table.Numbers...)
@@ -411,7 +423,7 @@ func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream
 			emitTrajectory(func(pl map[string]any) { stream.emit(ctx, pl) }, TrajectoryEvent{
 				Stage:    "decision",
 				Decision: "agent_tool_call",
-				Reason:   topicAgentFilesReason,
+				Reason:   TopicAgentFilesReason,
 				Args:     stripNUL(strings.Join(names, ", ")),
 			}, nil)
 		}

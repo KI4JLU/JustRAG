@@ -58,6 +58,9 @@ type topicAgentParams struct {
 	// Questions: the turn has no attached document and was searched before;
 	// the block is prompts.TopicAgentQuestionsBlock, else TopicAgentBlock.
 	Questions bool
+	// FirstQuery is the query that search used; the model is told not to repeat
+	// it. Read with Questions only.
+	FirstQuery string
 	// Manifest lists the files the sandbox mounts (codeTurnFor); empty
 	// without a code turn.
 	Manifest string
@@ -76,6 +79,11 @@ type topicAgentParams struct {
 	// (earlierSourceTexts), for the number check of a question turn; nil with
 	// a document.
 	EarlierSources []string
+	// EarlierQuestions are the user's messages before this one
+	// (earlierQuestionTexts) and RolePrompt is the topic prompt of the chat's
+	// role, for the same check: an amount they name needs no calculation.
+	EarlierQuestions []string
+	RolePrompt       string
 	// Files, when set, are the only files of the topic the agent may read.
 	Files *topicFileScope
 	// SourceBase is the number of sources the turn already has (inlined
@@ -186,6 +194,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	}
 	run.codeFirst = run.offered["code_exec"] && p.CodeTurn != nil && len(p.CodeTurn.Mounts()) > 0
 	instruction := topicAgentInstruction(p)
+	var genConfig *genai.GenerateContentConfig
+	if p.Questions {
+		// As the normal answer; finalRetry sends the same config again.
+		genConfig = &genai.GenerateContentConfig{Temperature: genai.Ptr(float32(ChatAnswerTemperature(ctx, h.siteConfigReader)))}
+	}
 	a, err := llmagent.New(llmagent.Config{
 		Name:        topicAgentName,
 		Description: "Answers a topic question step by step with tools.",
@@ -193,11 +206,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		// A provider, not Instruction: the topic prompt and the attachment
 		// names may hold braces, which Instruction would treat as state
 		// placeholders.
-		InstructionProvider:  func(agent.ReadonlyContext) (string, error) { return instruction, nil },
-		Tools:                tools,
-		BeforeModelCallbacks: []llmagent.BeforeModelCallback{run.beforeModel},
-		BeforeToolCallbacks:  []llmagent.BeforeToolCallback{run.beforeTool},
-		AfterToolCallbacks:   []llmagent.AfterToolCallback{run.afterTool},
+		InstructionProvider:   func(agent.ReadonlyContext) (string, error) { return instruction, nil },
+		GenerateContentConfig: genConfig,
+		Tools:                 tools,
+		BeforeModelCallbacks:  []llmagent.BeforeModelCallback{run.beforeModel},
+		BeforeToolCallbacks:   []llmagent.BeforeToolCallback{run.beforeTool},
+		AfterToolCallbacks:    []llmagent.AfterToolCallback{run.afterTool},
 	})
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
@@ -345,13 +359,15 @@ func (h *Handler) topicAgentToolset(ctx context.Context, kbID string, withCode b
 	return tools, nil
 }
 
-// topicAgentInstruction is the caller's instruction, then the agent block,
-// then the sandbox manifest.
+// topicAgentInstruction is the caller's instruction, then the agent block (on
+// a question turn after the query that was searched), then the sandbox
+// manifest.
 func topicAgentInstruction(p topicAgentParams) string {
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(p.Instruction, "\n"))
 	b.WriteString("\n\n")
 	if p.Questions {
+		b.WriteString(firstSearchLine(p.FirstQuery))
 		b.WriteString(prompts.TopicAgentQuestionsBlock)
 	} else {
 		b.WriteString(prompts.TopicAgentBlock)

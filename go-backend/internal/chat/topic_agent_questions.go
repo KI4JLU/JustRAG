@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/prompts"
@@ -34,6 +35,7 @@ func (h *Handler) answerQuestionWithTopicAgent(ctx context.Context, stream *chat
 	}
 	p.chatCtx = questionContext(p.chatCtx, p.lang)
 	ap.Questions = true
+	ap.RolePrompt = h.rolePrompt(ctx, p.kbID, p.chatID)
 	h.addCodeTurn(ctx, &ap)
 	return h.runTopicAgentTurn(ctx, stream, p, ap, 0, started)
 }
@@ -97,6 +99,30 @@ func sourceIDs(sources []ChatSource) string {
 		return ""
 	}
 	return "\n\n" + prompts.TopicAgentSourceIDsHeading + b.String()
+}
+
+// firstSearchQueryRunes caps the query in firstSearchLine.
+const firstSearchQueryRunes = 300
+
+// firstSearchLine tells the agent which query was searched; "" without one.
+// The query is user text: it is put on one line and cannot end its quotes.
+func firstSearchLine(query string) string {
+	query = strings.Map(func(r rune) rune {
+		switch {
+		case r == '"':
+			return '\''
+		case unicode.IsSpace(r): // line breaks of every kind
+			return ' '
+		case unicode.In(r, unicode.Cc, unicode.Cf): // control and invisible format characters
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(query, ""))
+	query = truncateRunes(strings.Join(strings.Fields(query), " "), firstSearchQueryRunes)
+	if query == "" {
+		return ""
+	}
+	return "The search that already ran: \"" + query + "\"\n"
 }
 
 // selectedFileScope keeps the agent to the files the user selected; nil

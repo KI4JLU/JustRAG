@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -213,6 +214,78 @@ func TestAmountFromEarlierSourceNotFlagged(t *testing.T) {
 		out := tw.send(t, sendMessageRequest{Message: simpleQuestion, ParentMessageID: parityParent})
 		if got := strings.Contains(out, numberNoteDE); got != c.want {
 			t.Errorf("%s: flagged = %v, want %v:\n%s", c.name, got, c.want, out)
+		}
+	}
+}
+
+// amountRoleStore is a topic whose role prompt names an amount.
+type amountRoleStore struct{ parityStore }
+
+func (s *amountRoleStore) GetChatSystemPrompt(context.Context, string, string) (*string, error) {
+	return strPtr("Du prüfst Reisen. Die Obergrenze ist 1.500 €."), nil
+}
+
+// What the user or the topic named needs no calculation: the question, the
+// user's earlier messages, the role prompt and the Context line of a source.
+// None of it supports another figure, and neither does an earlier answer.
+func TestNamedAmountsAreEvidence(t *testing.T) {
+	const named = "Ja, 1.500 € sind erlaubt [1]."
+	asked := func(question, answer string) *parityStore {
+		return &parityStore{history: []MessageRow{
+			{ID: "q1", ChatID: "chat1", Role: "user", Content: question},
+			{ID: parityParent, ChatID: "chat1", Role: "ai", Content: answer},
+		}}
+	}
+	for _, c := range []struct {
+		name, question string
+		store          Store
+		prefix         string
+		historyOff     bool
+		answer, note   string
+	}{
+		{name: "question", question: "Darf ich 1.500 € für eine Reise ausgeben?", answer: named},
+		{name: "earlier question", store: asked("Ich habe 1.500 € beantragt.", "Gut."), answer: named},
+		{name: "earlier question the model does not see", store: asked("Ich habe 1.500 € beantragt.", "Gut."), historyOff: true, answer: named},
+		{name: "role prompt", store: &amountRoleStore{}, answer: named},
+		{name: "context line", prefix: "Abschnitt zur Grenze von 1.500 €", answer: named},
+		{name: "nowhere", answer: named, note: "1.500 €"},
+		{name: "earlier answer", store: asked("Was gilt?", "Erlaubt sind 1.500 €."), answer: named, note: "1.500 €"},
+		{name: "wrong sum", question: "Ich habe 100 € und 200 € ausgegeben, wie viel ist das?", answer: "100 € und 200 € sind 350 €.", note: "350 €"},
+		// A bare number is no amount, as in every source.
+		{name: "year", question: "Was galt 1500?", answer: named, note: "1.500 €"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			history := "true"
+			if c.historyOff {
+				history = "false"
+			}
+			tw, _, search := questionWiring(t, topicWiringOpts{store: c.store, settings: map[string]*string{"chat_answer_history_enabled": &history}}, agentTextTurn(c.answer))
+			search.chunks[0].ContextualPrefix = c.prefix
+			out := tw.send(t, sendMessageRequest{Message: cmp.Or(c.question, simpleQuestion), ParentMessageID: parityParent})
+			want := ""
+			if c.note != "" {
+				want = numberNoteDE + c.note
+			}
+			got := ""
+			for _, f := range topicSSEFrames(t, out) {
+				if text, _ := f["content"].(string); strings.Contains(text, numberNoteDE) {
+					got = strings.TrimSpace(text)
+				}
+			}
+			if got != want {
+				t.Errorf("note = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A rewrite may name what the user named, too.
+func TestRewriteMayNameTheUsersAmount(t *testing.T) {
+	for question, kept := range map[string]bool{"Darf ich 1.500 € ausgeben?": false, simpleQuestion: true} {
+		tw, _, _ := questionWiring(t, topicWiringOpts{replies: rewriteReplies("Ja, 1.500 € sind erlaubt [1]."), settings: rewriteSettings()}, agentTextTurn("Ja [1]."))
+		out := tw.send(t, sendMessageRequest{Message: question})
+		if got := strings.Contains(out, `"reason":"unchanged"`); got != kept || strings.Contains(out, `"refined_text":"Ja, 1.500 €`) == kept {
+			t.Errorf("%s: rewrite dropped = %v, want %v:\n%s", question, got, kept, out)
 		}
 	}
 }

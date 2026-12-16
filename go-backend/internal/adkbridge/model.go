@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -325,7 +326,8 @@ func (m *Model) buildRequest(req *model.LLMRequest) (ai.ChatRequest, error) {
 			}
 		}
 		if cfg.Temperature != nil {
-			t := float64(*cfg.Temperature)
+			// The shortest decimal: 0.3, not 0.30000001192092896.
+			t, _ := strconv.ParseFloat(strconv.FormatFloat(float64(*cfg.Temperature), 'g', -1, 32), 64)
 			out.Temperature = &t
 		}
 		if cfg.MaxOutputTokens > 0 {
