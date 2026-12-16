@@ -117,6 +117,10 @@ func (m *mockStore) GetChatSystemPrompt(_ context.Context, _, _ string) (*string
 	return nil, nil
 }
 
+func (m *mockStore) ChatRoleRequiresReasoning(_ context.Context, _, _ string) (bool, error) {
+	return false, nil
+}
+
 func (m *mockStore) KBHasRole(_ context.Context, _, _ string) (bool, error) {
 	return false, nil
 }
