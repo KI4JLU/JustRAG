@@ -139,7 +139,8 @@ func diff(a, b Snapshot, lang string, categoryName func(*string) string) []Chang
 		switch {
 		case !ok:
 			out = append(out, Change{Area: AreaBehavior, Field: "customRole", Added: sp(r.Name)})
-		case old.Name != r.Name || old.Prompt != r.Prompt || old.Description != r.Description || old.Icon != r.Icon:
+		case old.Name != r.Name || old.Prompt != r.Prompt || old.Description != r.Description || old.Icon != r.Icon ||
+			old.RequiresReasoning != r.RequiresReasoning:
 			out = append(out, Change{Area: AreaBehavior, Field: "customRoleEdited", Ref: r.Name})
 		}
 	}
