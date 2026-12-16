@@ -17,10 +17,13 @@ const maxCaptionRunes = 200
 
 // Table is one table of a document, from markdown or from aligned text lines.
 type Table struct {
-	N       int // 1-based, document order after merging
-	Header  []string
-	Rows    [][]string
-	Caption string // nearest non-empty, non-table line above, trimmed, at most 200 runes
+	N      int // 1-based, document order after merging
+	Header []string
+	Rows   [][]string
+	// HeaderMayBeRow: the header holds a number or a date and is not certainly
+	// names of columns (see holdsValue).
+	HeaderMayBeRow bool
+	Caption        string // nearest non-empty, non-table line above, trimmed, at most 200 runes
 
 	// Only for a table from ExtractTextLines:
 	Source    string // SourceTextLines
@@ -138,7 +141,8 @@ func Extract(markdown string) []Table {
 // table, and merged, if its header repeats the previous table's, or if it has
 // the same width and no header of its own (headerIsData, or a blank one).
 // Anything else is a table of its own: another header read as a row would mix
-// two tables.
+// two tables. A header that is certainly a row (isBooking) becomes one, under
+// the names column_1, column_2, …; one that may be a row is marked.
 func ExtractWithSkipped(markdown string) (tables []Table, skipped int) {
 	lines := strings.Split(markdown, "\n")
 	var out []Table
@@ -190,7 +194,18 @@ func ExtractWithSkipped(markdown string) (tables []Table, skipped int) {
 			out[n-1].Rows = append(out[n-1].Rows, rows...)
 			cells += width * (nrows + 1)
 		default:
-			out = append(out, Table{N: n + 1, Header: header, Rows: rows, Caption: caption(lines, lower, start)})
+			t := Table{N: n + 1, Header: header, Rows: rows, Caption: caption(lines, lower, start)}
+			if isBooking(header) {
+				t.Rows = slices.Insert(rows, 0, header)
+				t.Header = make([]string, width)
+				for c := range t.Header {
+					t.Header[c] = columnName(c)
+				}
+				cells += width
+			} else {
+				t.HeaderMayBeRow = slices.ContainsFunc(header, holdsValue)
+			}
+			out = append(out, t)
 			cells += width * (nrows + 1)
 		}
 	}
@@ -199,6 +214,31 @@ func ExtractWithSkipped(markdown string) (tables []Table, skipped int) {
 
 func isBlankRow(cells []string) bool {
 	return !slices.ContainsFunc(cells, func(c string) bool { return c != "" })
+}
+
+// columnName is the name of column i of a table without a header.
+func columnName(i int) string { return fmt.Sprintf("column_%d", i+1) }
+
+// isBooking reports a header that is a row of data: it has a cell with nothing
+// but a date and one with nothing but an amount.
+func isBooking(header []string) bool {
+	date, amount := false, false
+	for _, c := range header {
+		switch kindOf(c) {
+		case kindDate:
+			date = true
+		case kindNumber:
+			amount = amount || len(decimals(c, true)) > 0
+		}
+	}
+	return date && amount
+}
+
+// holdsValue reports a cell that is a number or date, or has an amount or a
+// full date in its text.
+func holdsValue(cell string) bool {
+	k := kindOf(cell)
+	return k == kindNumber || k == kindDate || len(decimals(cell, true)) > 0 || fullDateRe.MatchString(cell)
 }
 
 // cellKind is what a cell holds, as far as it tells a row from a header.
@@ -213,7 +253,9 @@ const (
 )
 
 var (
-	numberCellRe = regexp.MustCompile(`^[-+−–(]?\s*\d[\d.,'’ ]*[-+−–)]?$`)
+	// With an optional mark for debit or credit.
+	numberCellRe = regexp.MustCompile(`^[-+−–(]?\s*\d[\d.,'’ ]*[-+−–)]?\s*(?:[SHCD]|[CD]R\.?)?$`)
+	fullDateRe   = regexp.MustCompile(`\b(?:\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})\b`)
 	yearCellRe   = regexp.MustCompile(`^(?:19|20)\d\d$`)
 	unitRe       = regexp.MustCompile(`€|EUR|%|\pZ+$|^\pZ+`)
 )
@@ -221,7 +263,7 @@ var (
 func kindOf(cell string) cellKind {
 	c := strings.TrimSpace(unitRe.ReplaceAllString(cell, ""))
 	switch {
-	case strings.TrimSpace(cell) == "":
+	case strings.Trim(c, "-−–—") == "": // a dash stands for no value
 		return kindBlank
 	case yearCellRe.MatchString(c):
 		return kindYear
@@ -235,12 +277,14 @@ func kindOf(cell string) cellKind {
 
 // headerIsData reports whether the header of a table of the same width reads
 // as a row of t: a number or date where t has such values below a label, and
-// nothing that does not fit a column of numbers or dates. Without rows in t,
-// the labels alone decide.
+// nothing that does not fit a column of numbers or dates. A date and a number
+// that both fit outweigh a cell that does not ("A1003" among numbers). Without
+// rows in t, the labels alone decide.
 func (t Table) headerIsData(header []string) bool {
 	const sample = 50 // rows; keeps many continuations linear
 	rows := t.Rows[:min(len(t.Rows), sample)]
-	data := false
+	var fits [kindYear + 1]bool
+	misfit := false
 	for i, h := range header {
 		kind := kindOf(h)
 		if kind == kindBlank || kind == kindYear {
@@ -253,14 +297,14 @@ func (t Table) headerIsData(header []string) bool {
 		for _, only := range []cellKind{kindNumber, kindDate} {
 			other := kindNumber + kindDate - only
 			if has[only] && !has[kindText] && !has[other] && kind != only {
-				return false
+				misfit = true
 			}
 		}
 		if kind != kindText && kindOf(t.Header[i]) != kind && (len(rows) == 0 || has[kind]) {
-			data = true
+			fits[kind] = true
 		}
 	}
-	return data
+	return fits[kindNumber] && fits[kindDate] || !misfit && (fits[kindNumber] || fits[kindDate])
 }
 
 // CSV renders the table as RFC 4180 CSV, header first.
@@ -301,6 +345,7 @@ func IndexWithNotes(name string, tables []Table, notes IndexNotes) []byte {
 		N         int        `json:"n"`
 		File      string     `json:"file"`
 		Caption   string     `json:"caption"`
+		HeaderRow bool       `json:"header_may_be_row,omitempty"`
 		Source    string     `json:"source,omitempty"`
 		LeftOut   *int       `json:"lines_left_out,omitempty"`
 		CheckRows []int      `json:"check_rows,omitempty"`
@@ -314,7 +359,7 @@ func IndexWithNotes(name string, tables []Table, notes IndexNotes) []byte {
 		if rows == nil {
 			rows = [][]string{}
 		}
-		e := entry{N: t.N, File: FileName(name, t.N), Caption: t.Caption, Header: t.Header, Rows: rows}
+		e := entry{N: t.N, File: FileName(name, t.N), Caption: t.Caption, HeaderRow: t.HeaderMayBeRow, Header: t.Header, Rows: rows}
 		if t.Source != "" {
 			e.Source, e.LeftOut, e.CheckRows, e.Signs = t.Source, &t.LeftOut, t.CheckRows, t.SignColumns
 		}

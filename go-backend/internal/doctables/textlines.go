@@ -28,7 +28,7 @@ const (
 // ExtractTextLines finds runs of record lines in layout-preserving text (a
 // ledger printed without a grid: pdftotext -layout) and returns them as
 // tables, numbered after known. known are the document's markdown tables; a
-// run with a row of theirs (knownRows) is left out, so no row is in two CSVs.
+// run with a row of theirs (coveredBy) is left out, so no row is in two CSVs.
 // outside is the number of lines with an amount, or of a booking whose amount
 // cannot be read, or with a number that may be an amount or a date, that are in
 // no table of either kind.
@@ -203,19 +203,23 @@ func (s *scanner) lex() {
 	for from := 0; from < len(s.info); {
 		to := from
 		german, english := false, false
+		atEnd := 0 // lines that end in a number like "15.02"
 		for ; to < len(s.info) && !s.info[to].blank(); to++ {
 			l := &s.info[to]
 			if l.hasAmount() && l.prose() {
 				continue // a sentence above the block
 			}
 			german = german || hasGerman(s.lines[to])
+			if l.endsLikeDate() {
+				atEnd++
+			}
 			english = english || slices.ContainsFunc(l.amounts, func(a amountSpan) bool { return englishRe.MatchString(l.cut(a.digits)) })
 		}
 		for i := from; i < to; i++ {
 			if english && !german && !(s.info[i].hasAmount() && s.info[i].prose()) {
 				s.info[i] = lexLine(s.lines[i], false)
 			} else {
-				s.info[i].doubt = s.info[i].mayBeAmount()
+				s.info[i].doubt = s.info[i].mayBeAmount() || atEnd >= minTextRows && s.info[i].endsLikeDate()
 			}
 		}
 		from = to + 1
@@ -231,12 +235,19 @@ func hasGerman(line string) bool {
 // apart from the text before it, as amounts are.
 func (l *textLine) mayBeAmount() bool {
 	for i := 1; i < len(l.words); i++ {
-		word := strings.Trim(strings.ReplaceAll(l.cut(l.words[i]), "EUR", ""), "€+-−–()")
-		if l.words[i].start-l.words[i-1].end > 1 && dayMonRe.MatchString(word) {
+		if l.words[i].start-l.words[i-1].end > 1 && l.likeDate(i) {
 			return true
 		}
 	}
 	return false
+}
+
+// endsLikeDate reports a line that ends in a number like "15.02" after other
+// words. One may be a sentence, several in a block are a column.
+func (l *textLine) endsLikeDate() bool { return len(l.words) > 1 && l.likeDate(len(l.words)-1) }
+
+func (l *textLine) likeDate(i int) bool {
+	return dayMonRe.MatchString(strings.Trim(strings.ReplaceAll(l.cut(l.words[i]), "EUR", ""), "€+-−–()"))
 }
 
 func isDash(s string) bool { return s == "-" || s == "−" || s == "–" || s == "+" }
@@ -1359,7 +1370,7 @@ func (b *block) columns(records []*textLine, amounts []span) ([]column, bool) {
 func unnamed(cols []column) []column {
 	for i := range cols {
 		if cols[i].label == "" {
-			cols[i].label = "column_" + strconv.Itoa(i+1)
+			cols[i].label = columnName(i)
 		}
 	}
 	return cols
@@ -1676,9 +1687,9 @@ func (k *knownRow) covers(digits, letters []string, exact bool) bool {
 // taken for one the tables do not have.
 const maxRowChecks = 2_000_000
 
-// coveredBy matches the lines that count with the rows of tables (headers
-// included: Docling may take a first row for one), a row with one line, and
-// reports the lines that found theirs. Equal rows go first, so that a line
+// coveredBy matches the lines that count with the rows of tables, a row with
+// one line, and reports the lines that found theirs. A header covers none: a
+// booking in one is in no row (see Table.HeaderMayBeRow). Equal rows go first, so that a line
 // with fewer numbers does not take the row of another one. Numbers found in
 // several rows make no line known.
 func (s *scanner) coveredBy(tables []Table) []bool {
@@ -1707,7 +1718,6 @@ func (s *scanner) coveredBy(tables []Table) []bool {
 		}
 	}
 	for _, t := range tables {
-		add(t.Header)
 		for _, r := range t.Rows {
 			add(r)
 		}

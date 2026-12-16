@@ -274,3 +274,65 @@ func TestExtractMergesOnlyContinuations(t *testing.T) {
 		}
 	}
 }
+
+// Every booking is a row, or its header is marked, or its line is counted.
+func TestNoBookingIsLostInAHeader(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first, second []string
+		tables        int
+		rows          int // in all tables
+		marked        int // headers that may be a row
+		outside       int
+	}{
+		"dash in a number column": {
+			[]string{"Datum|Text|Soll|Haben", "01.02.2025|Rent|10,00|2,00", "02.02.2025|Power|20,00|3,00"},
+			[]string{"03.02.2025|Fee|-|5,00", "04.02.2025|Post|40,00|6,00"}, 1, 4, 0, 0},
+		"dash, no date": {
+			[]string{"Text|Soll|Haben", "Rent|10,00|2,00", "Power|20,00|3,00"},
+			[]string{"Fee|-|5,00", "Post|40,00|6,00"}, 1, 4, 0, 1}, // a row, but a line with one number is always counted
+		"date in a text, no amount": {
+			[]string{"Text|Betrag", "Rent 01.02.2025|10,00"},
+			[]string{"Fee 03.02.2025|offen", "Post 04.02.2025|40,00"}, 2, 2, 1, 0},
+		"no plain date or number": {
+			[]string{"Datum|Text|Betrag", "1 Feb|Rent|10,00 S", "2 Feb|Power|20,00 S"},
+			[]string{"3 Feb|Fee|30,00 S", "4 Feb|Post|40,00 S"}, 1, 4, 0, 0},
+		"no header at all": {
+			[]string{"01.02.2025|Rent|10,00", "02.02.2025|Power|20,00"},
+			[]string{"03.02.2025|Fee|30,00", "04.02.2025|Post|40,00"}, 1, 4, 0, 0},
+		"letters in a reference": {
+			[]string{"Datum|Beleg|Betrag", "01.02.2025|1001|10,00", "02.02.2025|1002|20,00"},
+			[]string{"03.02.2025|A1003|30,00", "04.02.2025|A1004|40,00"}, 1, 4, 0, 0},
+		// Unclear: marked and, with the printed lines, counted.
+		"unknown unit": {
+			[]string{"Datum|Text|Betrag", "1 Feb|Rent|10,00 xy", "2 Feb|Power|20,00 xy"},
+			[]string{"3 Feb|Fee|30,00 xy", "4 Feb|Post|40,00 xy"}, 2, 3, 1, 1},
+		"another table without a header": {
+			[]string{"Konto|Inhaber|Bank", "Giro|Muster|Muster AG"},
+			[]string{"03.02.2025|Fee|30,00", "04.02.2025|Post|40,00"}, 2, 3, 0, 0},
+		"a second table": {
+			[]string{"Datum|Text|Betrag", "01.02.2025|Rent|10,00"},
+			[]string{"Konto|Inhaber|Saldo", "4711|Muster|40,00"}, 2, 2, 0, 0},
+	} {
+		tabs := Extract(mdTable(tc.first...) + "\n" + mdTable(tc.second...))
+		var text strings.Builder
+		rows := 0
+		for _, r := range append(tc.first[:len(tc.first):len(tc.first)], tc.second...) {
+			text.WriteString(strings.ReplaceAll(r, "|", "   ") + "\n")
+		}
+		for _, tb := range tabs {
+			rows += len(tb.Rows)
+		}
+		_, outside := ExtractTextLines(text.String(), tabs)
+		marked := strings.Count(string(Index("d", tabs)), `"header_may_be_row":true`)
+		if len(tabs) != tc.tables || rows != tc.rows || marked != tc.marked || outside != tc.outside {
+			t.Errorf("%s: %d tables, %d rows, %d marked, %d outside, want %d, %d, %d, %d: %+v", name, len(tabs), rows, marked, outside, tc.tables, tc.rows, tc.marked, tc.outside, tabs)
+		}
+	}
+}
+
+func TestHeaderlessTableGetsColumnNames(t *testing.T) {
+	tabs := Extract(mdTable("01.02.2025|Rent|10,00", "02.02.2025|Power|20,00"))
+	if len(tabs) != 1 || !reflect.DeepEqual(tabs[0].Header, []string{"column_1", "column_2", "column_3"}) || len(tabs[0].Rows) != 2 || tabs[0].Rows[0][1] != "Rent" {
+		t.Errorf("%+v", tabs)
+	}
+}

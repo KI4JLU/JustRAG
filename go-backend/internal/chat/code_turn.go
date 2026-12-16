@@ -213,6 +213,9 @@ func (h *Handler) codeTurnFor(ctx context.Context, userID string, td *turnDocume
 			fmt.Fprintf(&out, "tables: %d (see /work/in/%s)\n", len(p.tables), derivedName[p.index])
 		}
 		for k, t := range p.tables {
+			if t.HeaderMayBeRow {
+				fmt.Fprintf(&out, "%s: the header may be a row of data (header_may_be_row in the index)\n", derivedName[p.csvs[k]])
+			}
 			if t.Source == "" {
 				continue
 			}

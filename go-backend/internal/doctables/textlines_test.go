@@ -884,6 +884,8 @@ func TestTextLinesDecimalStylePerBlock(t *testing.T) {
 		"no comma at all":                   {rent, 1, 0},
 		"unclear block is counted":          {"Rate 0,50 applies.\n\n" + rent, 0, 4},
 		"unclear block below the sentence":  {"Rate 0,50 applies.\n" + rent, 0, 4},
+		"unclear block, one blank":          {"Rate 0,50 applies.\n\nRent 15.02\nFuel 16.03\nFees 17.04\n", 0, 4},
+		"one date at the end of a line":     {"Rate 0,50 applies.\n\nText vom 15.02\nnoch mehr Text\n", 0, 1},
 		"block with a clear amount":         {"Rate 0,50 applies.\n\n" + rent + lay("Post", "", "99.80"), 1, 1},
 		"clear amount, no blank line":       {"Rate 0,50 applies.\n" + rent + lay("Post", "", "99.80"), 1, 1},
 		"dates in a german ledger":          {labels + lay("01.01.2025", "Re 15.02", "10,00") + lay("02.01.2025", "Re 16.03", "20,00") + lay("03.01.2025", "Re 17.04", "30,00"), 1, 0},

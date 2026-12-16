@@ -173,3 +173,13 @@ func TestCodeTurnIndexFileNamesAreCSVMounts(t *testing.T) {
 		}
 	}
 }
+
+// A header that may be a booking is named in the manifest.
+func TestCodeTurnNamesDoubtfulHeader(t *testing.T) {
+	text := "| 3 Feb | Fee | 30,00 xy |\n|---|---|---|\n| 4 Feb | Post | 40,00 xy |\n"
+	td := &turnDocuments{all: []turnDocument{{DocID: "A1", UserFileID: "f1", Name: "inv.pdf", Text: text}}}
+	_, manifest, _, err := codeTurnHandler().codeTurnFor(context.Background(), "u1", td)
+	if err != nil || !strings.Contains(manifest, "A1_inv.pdf__table_01.csv: the header may be a row of data (header_may_be_row in the index)\n") {
+		t.Errorf("err %v, manifest:\n%s", err, manifest)
+	}
+}
