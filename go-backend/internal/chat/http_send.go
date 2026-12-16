@@ -512,9 +512,20 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// positive saves the condense LLM call.
 	// A question that brings new attachments is never a reformat of the
 	// previous answer.
-	if !topicAgent && body.Enhance == "" && len(in.attachments) == 0 && ChatTransformFollowupEnabled(ctx, h.siteConfigReader) && IsTransformFollowUpQuery(body.Message) {
-		if prev := lastAIMessage(convRows); prev != nil {
-			return h.handleTransformFollowUp(ctx, w, body, chatID, kbID, lang, userID, anchor, prev, convRows, stream)
+	transformCtx := ctx // without the documents
+	transform := func() (bool, error) {
+		if body.Enhance != "" || len(in.attachments) != 0 || !ChatTransformFollowupEnabled(transformCtx, h.siteConfigReader) || !IsTransformFollowUpQuery(body.Message) {
+			return false, nil
+		}
+		prev := lastAIMessage(convRows)
+		if prev == nil {
+			return false, nil
+		}
+		return true, h.handleTransformFollowUp(transformCtx, w, body, chatID, kbID, lang, userID, anchor, prev, convRows, stream)
+	}
+	if !topicAgent {
+		if done, err := transform(); done {
+			return err
 		}
 	}
 
@@ -539,6 +550,9 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// wrote is reused through anchor.resolved).
 	if topicAgent {
 		if handled, err := h.answerWithTopicAgent(ctx, w, stream, in, &anchor, lang, dateLine, answerHistory, earlierCodeOutputs(convRows), agentFiles); handled {
+			return err
+		}
+		if done, err := transform(); done {
 			return err
 		}
 	}

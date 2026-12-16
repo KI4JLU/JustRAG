@@ -3,11 +3,13 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -338,5 +340,19 @@ func TestTopicAgentParallelCallsInLastRound(t *testing.T) {
 	res, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), topicAgentTestParams(false), rec.onContent, rec.onStep)
 	if err != nil || res.ToolCalls != topicAgentMaxSteps+1 || !slices.Equal(rec.content, []string{"Fertig."}) {
 		t.Errorf("err %v, %d calls, content %q", err, res.ToolCalls, rec.content)
+	}
+}
+
+// When the agent cannot start, a reformat question is answered as with the
+// mode off: from the previous answer, without a search.
+func TestTopicAgentFallbackKeepsTransformRoute(t *testing.T) {
+	for i := range 4 {
+		on, early := i&1 == 1, i&2 == 2
+		tw, _ := documentWiring(t, topicWiringOpts{agentOn: on, modelErr: errors.New("no model"),
+			settings: map[string]*string{"chat_sse_early_open_enabled": strPtr(strconv.FormatBool(early))}}, &conversationFiles{msgID: "q1"})
+		out := runKBChat(t, tw, "Kannst du das als Tabelle erstellen?", nil, nil)
+		if n := tw.searches.Load(); n != 0 || !strings.Contains(out, "Standard answer") || strings.Count(out, "data: [DONE]") != 1 || storedQuestions(tw) != 1 {
+			t.Errorf("agent on %v, early open %v: %d searches, %d questions stored:\n%s", on, early, n, storedQuestions(tw), out)
+		}
 	}
 }
