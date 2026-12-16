@@ -351,6 +351,9 @@ type Store interface {
 	// GetChatSystemPrompt is GetKBSystemPrompt in the role chatID was
 	// started in (kbbehavior.SystemPrompt); "" is the KB's active role.
 	GetChatSystemPrompt(ctx context.Context, kbID, chatID string) (*string, error)
+	// ChatRoleRequiresReasoning reports whether the role GetChatSystemPrompt
+	// answers in requires reasoning (kbbehavior.RoleRequiresReasoning).
+	ChatRoleRequiresReasoning(ctx context.Context, kbID, chatID string) (bool, error)
 	// KBHasRole reports whether the KB can answer in roleID: a catalog
 	// template or one of its own roles.
 	KBHasRole(ctx context.Context, kbID, roleID string) (bool, error)

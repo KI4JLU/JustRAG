@@ -13,6 +13,12 @@ describe('detectFormat', () => {
     expect(detectFormat('Hello friend\nif you could help me.').kind).toBe('plain');
   });
 
+  it('keeps prose with optional endings, brackets or semicolons prose', () => {
+    expect(detectFormat('Alle Mitarbeiter(innen) sind herzlich zur Feier eingeladen.').kind).toBe('plain');
+    expect(detectFormat('Sehr geehrte(r) Frau/Herr Muster, vielen Dank für Ihre Nachricht.').kind).toBe('plain');
+    expect(detectFormat('Einzureichen sind:\n- ein Lebenslauf;\n- ein Anschreiben;\n- Zeugnisse.').kind).toBe('markdown');
+  });
+
   it('reads a text of many blank lines in linear time', () => {
     const text = `word${'\n'.repeat(30000)}end`;
     const start = performance.now();
@@ -205,6 +211,13 @@ describe('sentences in the formatted view', () => {
     expect(applyRunEdits(js, runs, new Map([[0, 'Hallo du ']]))).toBe('console.log(`Hallo du ${name}, welcome back!`);');
     const sql = "SELECT 'it''s a long sentence for people' FROM t; -- a comment for people";
     expect(renderFormatted(sql, { kind: 'code', language: 'sql' }).runs.map((run) => run.text)).toEqual(['a comment for people']);
+  });
+
+  it.each(['shell', 'yaml'] as const)('keeps single-quoted strings of %s as they are, double-quoted ones editable', (language) => {
+    const raw = language === 'shell'
+      ? `echo 'Das ist ein guter Text \\'\necho "Noch ein guter Text"`
+      : `a: 'Das ist ein guter Text \\'\nb: "Noch ein guter Text"`;
+    expect(renderFormatted(raw, { kind: 'code', language }).runs.map((run) => run.text)).toEqual(['Noch ein guter Text']);
   });
 
   it('escapes quotes and trailing backslashes in an edited string, and leaves a template with code in it alone', () => {

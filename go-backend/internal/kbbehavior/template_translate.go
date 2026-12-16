@@ -155,7 +155,8 @@ func scanTemplate(row pgx.Row) (AdminTemplate, error) {
 		disabled bool
 	)
 	err := row.Scan(&t.ID, &t.Icon, &t.IsDefault, &disabled, &t.Name.DE, &t.Name.EN,
-		&t.Description.DE, &t.Description.EN, &t.Prompt.DE, &t.Prompt.EN, &t.Cover.From, &t.Cover.To, &t.Start, &t.Rules)
+		&t.Description.DE, &t.Description.EN, &t.Prompt.DE, &t.Prompt.EN, &t.Cover.From, &t.Cover.To, &t.Start, &t.Rules,
+		&t.RequiresReasoning)
 	t.Enabled = !disabled
 	return t, err
 }

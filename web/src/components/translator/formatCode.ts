@@ -176,13 +176,15 @@ export function renderCode(raw: string, language: CodeLanguage | null): Rendered
       // A single quote between letters is an apostrophe in a word, not a string (`don't` in shell text).
       if (quote === "'" && /\w/.test(raw[i - 1] ?? '') && /\w/.test(raw[i + 1] ?? '')) continue;
       let end = i + quote.length;
+      // Shell and YAML know no escapes in single quotes: a backslash is itself, and `\'` ends the string.
+      const literal = quote === "'" && (language === 'shell' || language === 'yaml');
       // A template's `${…}` may hold strings and templates of its own: their quotes do not end it.
       // A template with any of them is not edited (`nested`).
       const interpolates = quote === '`' && language !== 'go';
       let depth = 0;
       let nested = false;
       while (end < raw.length && (depth > 0 || !raw.startsWith(quote, end))) {
-        if (raw[end] === '\\') end += 1;
+        if (raw[end] === '\\' && !literal) end += 1;
         else if (quote.length === 1 && quote !== '`' && raw[end] === '\n') break;
         else if (interpolates && raw.startsWith('${', end)) {
           depth++;
@@ -201,8 +203,8 @@ export function renderCode(raw: string, language: CodeLanguage | null): Rendered
       const contentStart = i + quote.length;
       const content = raw.slice(contentStart, end);
       code(quote, LITERAL);
-      // SQL doubles its quotes and a Go raw string has no escapes: such strings stay as they are.
-      const readOnly = language === 'sql' || (language === 'go' && quote === '`') || nested;
+      // SQL doubles its quotes, and Go raw strings and literal ones have no escapes: such strings stay as they are.
+      const readOnly = literal || language === 'sql' || (language === 'go' && quote === '`') || nested;
       if (readOnly || proseWeight(content) < 4) code(content, LITERAL);
       else if (quote === '`' && language !== 'go') template(contentStart, end);
       else run(contentStart, end, stringEncoder(quote));

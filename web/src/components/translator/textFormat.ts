@@ -1,3 +1,4 @@
+import { hasCode } from './codeLines';
 import type { RequestFormat } from './types';
 
 /*
@@ -54,10 +55,6 @@ const LATEX_DOCUMENT = /\\documentclass\b|\\begin\{document\}/;
 const LATEX_COMMAND =
   /\\(?:(?:sub)*section|chapter|paragraph|begin|end|textbf|textit|emph|item|cite|label|ref|usepackage|footnote|caption|maketitle|title|author|includegraphics|href|url|frac|newcommand)\*?(?=[{[\s\\]|$)/g;
 
-/** Signs that a line is code: statement ends, operators, calls, declarations. */
-const CODE_LINE =
-  /[;{}]\s*$|=>|[=!]==?|:=|\+=|&&|\|\||\w\(|^\s*(?:import|export|const|let|var|def|class|return|if|for|while|function|func|fn|package|public|private|#include|using|SELECT|INSERT|UPDATE)\b/;
-
 /** Markdown's marks: headings, lists, quotes, emphasis, links, fences, tables. */
 const MARKDOWN =
   /^#{1,6}[ \t]+\S|^[ \t]*[-*+][ \t]+\S|^[ \t]*\d+[.)][ \t]+\S|^>[ \t]?\S|\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\n]+\)|^(```|~~~)|^\|.+\|[ \t]*$/m;
@@ -102,14 +99,6 @@ export function codeLanguage(text: string): CodeLanguage | null {
     }
   }
   return bestScore >= 3 ? best : null;
-}
-
-function hasCode(text: string): boolean {
-  const lines = text.split('\n').filter((line) => line.trim());
-  if (lines.length === 0) return false;
-  // A keyword alone opens prose too („if you could …"): a line counts once it has code's punctuation.
-  const code = lines.filter((line) => CODE_LINE.test(line) && /[;{}()=[\]<>:$#]/.test(line)).length;
-  return lines.length === 1 ? code === 1 && /[;{}()=]/.test(lines[0]!) : code / lines.length >= 0.3;
 }
 
 /**

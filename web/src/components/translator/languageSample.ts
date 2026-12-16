@@ -9,6 +9,7 @@
  * for every language the translator offers.
  */
 
+import { hasCode, isCodeLine } from './codeLines';
 import { renderLatex } from './formatLatex';
 import { detectFormat } from './textFormat';
 
@@ -30,9 +31,6 @@ const DOCSTRING = /("""|''')([\s\S]*?)\1/g;
 /** String literals on one line, in double, single or back quotes. */
 const STRING_LITERAL = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
 
-/** Signs that a line is code: statement ends, operators, calls, declarations. */
-const CODE_LINE =
-  /[;{}]\s*$|=>|[=!]==?|:=|\+=|&&|\|\||\w\(|^\s*(?:import|export|const|let|var|def|class|return|if|for|while|function|func|fn|package|public|private|#include|using|SELECT|INSERT|UPDATE)\b/;
 /** Scripts written without spaces between words: one "word" may be a whole sentence. */
 const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Tibetan}]/u;
 const LETTER = /\p{L}/u;
@@ -41,31 +39,9 @@ const CODE_TOKEN = /[{}[\]<>=;$\\|&*+/@#`_~^]|\p{Ll}\p{Lu}|\p{L}\.\p{L}|\p{L}\d|
 /** Punctuation that may stand around a word of prose. */
 const WORD_EDGES = /^[\s"'„“”«»‚‘’(¿¡[]+|[\s"'„“”«»‚‘’),.;:!?…\]]+$/gu;
 
-/**
- * Whether a text is program code or markup rather than prose: it keeps its form as typed, never
- * read as markdown. The last answer is kept, since the board asks on every render.
- */
-let lastCodeCheck: { text: string; code: boolean } | null = null;
-export function looksLikeCode(text: string): boolean {
-  if (lastCodeCheck?.text === text) return lastCodeCheck.code;
-  const body = text.replace(MD_FENCE, ' ').trim();
-  const code = !!body && (hasMarkup(body) || hasCode(body.replace(CODE_BLOCKS, ' ')));
-  lastCodeCheck = { text, code };
-  return code;
-}
-
 /** Whether the text contains markup: two tags at least. */
 function hasMarkup(text: string): boolean {
   return (text.match(TAG)?.length ?? 0) >= 2;
-}
-
-/** Whether most of the text's lines look like code. */
-function hasCode(text: string): boolean {
-  const lines = text.split('\n').filter((line) => line.trim());
-  if (lines.length === 0) return false;
-  // As `detectFormat` counts them: a keyword alone opens prose too („if you could …").
-  const code = lines.filter((line) => CODE_LINE.test(line) && /[;{}()=[\]<>:$#]/.test(line)).length;
-  return lines.length === 1 ? code === 1 && /[;{}()=]/.test(lines[0]!) : code / lines.length >= 0.3;
 }
 
 /** `&auml;`, `&#228;`, `&nbsp;` and the like as the characters they stand for. */
@@ -177,7 +153,7 @@ export function languageSample(text: string, max: number): string {
 
   // In code with markup in it (JSX, templates) the text between tags holds the code as well: its
   // lines that look like code are not prose.
-  const between = markup ? markupPieces(body).filter((piece) => !code || !CODE_LINE.test(piece)) : [];
+  const between = markup ? markupPieces(body).filter((piece) => !code || !isCodeLine(piece)) : [];
   const pieces = [...between, ...(code ? codePieces(body) : [])];
   return proseSample(pieces, max);
 }

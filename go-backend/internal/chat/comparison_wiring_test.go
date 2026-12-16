@@ -166,6 +166,9 @@ func (s *wiringStore) GetChatSystemPrompt(context.Context, string, string) (*str
 	return nil, nil
 }
 func (s *wiringStore) KBHasRole(context.Context, string, string) (bool, error) { return false, nil }
+func (s *wiringStore) ChatRoleRequiresReasoning(context.Context, string, string) (bool, error) {
+	return false, nil
+}
 func (s *wiringStore) CreateChatWithRole(context.Context, string, string, string, string, string) (*ChatRow, error) {
 	return nil, nil
 }

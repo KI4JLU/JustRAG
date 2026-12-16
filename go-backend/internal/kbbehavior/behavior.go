@@ -47,6 +47,12 @@ type Role struct {
 	Description string `json:"description,omitempty"`
 	Prompt      string `json:"prompt,omitempty"`
 	Icon        string `json:"icon,omitempty"`
+	// RequiresReasoning: every answer in the role thinks, whatever the
+	// turn's reasoning toggle says (RequiresReasoning, ReasoningLevelFor). For
+	// a role whose prompt is a procedure the model must work through before
+	// it writes the requested sections: with thinking off it works through it
+	// in the answer.
+	RequiresReasoning bool `json:"requiresReasoning,omitempty"`
 }
 
 // CustomRule is one of a KB's own rules: one sentence, on or off.
@@ -174,7 +180,8 @@ func Effective(stored *Behavior, legacyPrompt *string, lang string) Behavior {
 }
 
 func legacyRole(stored Role, prompt *string, lang string) Role {
-	r := Role{ID: LegacyRoleID, Name: legacyRoleName.in(lang), Description: legacyRoleDescription.in(lang), Icon: legacyIcon}
+	r := Role{ID: LegacyRoleID, Name: legacyRoleName.in(lang), Description: legacyRoleDescription.in(lang), Icon: legacyIcon,
+		RequiresReasoning: stored.RequiresReasoning}
 	if prompt != nil {
 		r.Prompt = *prompt
 	}
@@ -271,6 +278,34 @@ func Compile(eff Behavior, roleID, lang string) (prompt string, found bool) {
 		return rules, found
 	}
 	return rolePrompt + "\n\n" + rules, found
+}
+
+// RequiresReasoning reports whether the role an answer in roleID uses (""
+// or a role the KB no longer has = the active role, as Compile resolves it)
+// has every answer think.
+func RequiresReasoning(eff Behavior, roleID string) bool {
+	if roleID == "" || !eff.HasRole(roleID) {
+		roleID = eff.ActiveRoleID
+	}
+	if t, ok := findTemplateRole(roleID); ok {
+		return t.requiresReasoning
+	}
+	for _, r := range eff.CustomRoles {
+		if r.ID == roleID {
+			return r.RequiresReasoning
+		}
+	}
+	return false
+}
+
+// ReasoningLevelFor is the reasoning level of a turn that asked for level
+// ("" = reasoning off) in a role that does (required) or does not require
+// reasoning: such a role thinks at "medium" when the turn asked for none.
+func ReasoningLevelFor(level string, required bool) string {
+	if level == "" && required {
+		return "medium"
+	}
+	return level
 }
 
 // withLegacyIdentity is a pre-roles prompt followed by the identity the fixed
@@ -441,6 +476,7 @@ func ForStorage(b Behavior) (stored Behavior, legacyPrompt *string) {
 			}
 			stored.CustomRoles = append(stored.CustomRoles, Role{
 				ID: LegacyRoleID, Name: strings.TrimSpace(r.Name), Description: strings.TrimSpace(r.Description),
+				RequiresReasoning: r.RequiresReasoning,
 			})
 			continue
 		}
