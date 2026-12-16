@@ -92,7 +92,8 @@ type topicAgentResult struct {
 	CodeOutputs []string
 	CodeRuns    int
 	// DocumentUnread: code_exec was offered with a document mounted, and no
-	// program ran to its end. FirstCallRefused: the endpoint turned down the
+	// program ran to its end. False does not prove that one read the document:
+	// nothing watches what a program opens. FirstCallRefused: the endpoint turned down the
 	// call that should have opened the document.
 	DocumentUnread, FirstCallRefused bool
 	// Steps counts model calls, ToolCalls the tool calls that ran.
