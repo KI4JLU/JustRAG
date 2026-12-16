@@ -38,6 +38,8 @@ const minK = 10
 var (
 	errUnauthorized = errors.New("token expired")
 	errNoDone       = errors.New("stream ended without [DONE]")
+	errEmptyAnswer  = errors.New("empty answer")
+	errNoIDs        = errors.New("turn ended without chatId or aiMessageId")
 )
 
 // turnResult is what one streamed turn delivered.
@@ -104,6 +106,9 @@ func readTurn(r io.Reader, start time.Time) (turnResult, error) {
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
 			finish()
+			if strings.TrimSpace(res.Answer) == "" {
+				return res, errEmptyAnswer
+			}
 			return res, nil
 		}
 		var f struct {
@@ -231,7 +236,12 @@ func (c *client) askTurn(ctx context.Context, kbID, question, lang, chatID, pare
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return turnResult{}, fmt.Errorf("chat: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	return readTurn(resp.Body, start)
+	res, err := readTurn(resp.Body, start)
+	if err == nil && (res.ChatID == "" || res.AnswerID == "") {
+		// The next turn would silently start a new chat or lose its history.
+		err = errNoIDs
+	}
+	return res, err
 }
 
 // runConversation asks the turns of one golden row in order, in one chat. It
@@ -384,6 +394,26 @@ func writeReport(path, goldenPath string, reps []eval.QuestionReport) error {
 	return os.WriteFile(path, b, 0o600)
 }
 
+// summarize prints how many questions failed and, when answers came back but
+// none cited anything, a warning: a token whose user may not see citations
+// gets the markers stripped by the server and scores 0 across the run.
+func summarize(w io.Writer, reps []eval.QuestionReport) {
+	failed, answered, cited := 0, 0, 0
+	for _, r := range reps {
+		switch {
+		case r.Error != "":
+			failed++
+		default:
+			answered++
+			cited += len(r.Retrieved)
+		}
+	}
+	fmt.Fprintf(w, "%d questions written, %d of %d failed\n", len(reps), failed, len(reps))
+	if answered > 0 && cited == 0 {
+		fmt.Fprintln(w, "warning: no answer cited a source; check that the token's user may see citations (seeCitations)")
+	}
+}
+
 func main() {
 	golden := flag.String("golden", "", "golden set (JSONL)")
 	base := flag.String("base-url", "http://localhost:3000", "server base URL")
@@ -407,7 +437,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "out:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("%d questions written\n", len(reps))
+	summarize(os.Stdout, reps)
 	if runErr != nil {
 		fmt.Fprintln(os.Stderr, runErr)
 		os.Exit(1)

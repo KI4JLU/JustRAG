@@ -27,6 +27,7 @@ Black-box driver that asks a golden set through the real web chat route (`POST /
 - A single question is a new chat. A row with `turns` is one chat: each turn sends `chatId` and `parentMessageId` of the answer the server really gave (ids `<id>#t<n>`, as `ExpandTurns`).
 - Per question: `Judge.Answer` = the answer, `LatencyMs` = total time, `Retrieved` = the files of the sources whose number the final answer cites (`chat.ExtractCitationSpans`, in order of first use, against the last `sources` frame), so recall reads as "expected sources cited". `replaceText` and a refined answer replace the text collected so far.
 - A failed question is recorded with `Error` and the run goes on; a failed turn ends its conversation (the later turns get `earlier turn failed`). A 401 stops the run at once (`token expired`); what is done is still written.
+- A blank answer, or a turn that ends without `chatId` or `aiMessageId`, is an error (the next turn would lose its chat). At the end the driver prints how many questions failed; if answers came but none cited a source it warns, because a token whose user may not see citations gets the markers stripped by the server and scores 0.
 - Stdout carries only the question id, seconds and cited/expected counts, never a question or an answer: the sets are confidential, and so are the reports.
 
 ## Document check over HTTP (`cmd/eval-docs`)

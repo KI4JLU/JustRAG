@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -198,7 +199,7 @@ func TestKBOverride(t *testing.T) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
-		fmt.Fprint(w, sse(`{"content":"x"}`))
+		fmt.Fprint(w, sse(`{"content":"x","chatId":"c","aiMessageId":"m"}`))
 	}))
 	defer ts.Close()
 	rows := goldenRows()[:1]
@@ -328,5 +329,65 @@ func TestReportReadableByEval(t *testing.T) {
 	}
 	if res == nil {
 		t.Fatal("no pairwise result")
+	}
+}
+
+func TestBlankAnswerIsError(t *testing.T) {
+	got, err := readTurn(strings.NewReader(sse(`{"content":"  \n"}`)), time.Now())
+	if err == nil || !strings.Contains(err.Error(), "empty answer") {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func idServer(frames func(n int) []string) (*httptest.Server, *int) {
+	n := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		fmt.Fprint(w, sse(frames(n)...))
+	}))
+	return ts, &n
+}
+
+func TestMissingIDsFailTurn(t *testing.T) {
+	for name, frames := range map[string][]string{
+		"chatId":      {`{"content":"a"}`, `{"aiMessageId":"m"}`},
+		"aiMessageId": {`{"content":"a","chatId":"c"}`},
+	} {
+		ts, n := idServer(func(int) []string { return frames })
+		reps, err := run(context.Background(), newClient(ts), goldenRows()[1:], "", 1)
+		ts.Close()
+		if err != nil || len(reps) != 2 {
+			t.Fatalf("%s: %v %d", name, err, len(reps))
+		}
+		if !strings.Contains(reps[0].Error, "chatId or aiMessageId") || reps[1].Error != "earlier turn failed" || *n != 1 {
+			t.Fatalf("%s: %q / %q, requests %d", name, reps[0].Error, reps[1].Error, *n)
+		}
+	}
+	ts, _ := idServer(func(int) []string { return []string{`{"content":"a"}`} })
+	defer ts.Close()
+	reps, _ := run(context.Background(), newClient(ts), goldenRows()[:1], "", 1)
+	if reps[0].Error == "" {
+		t.Fatal("single question without ids must fail")
+	}
+}
+
+func TestSummarizeWarnsWithoutCitations(t *testing.T) {
+	cited := eval.QuestionReport{Retrieved: []eval.RetrievedChunk{{FileID: "f"}}}
+	plain := eval.QuestionReport{}
+	failed := eval.QuestionReport{Error: "x"}
+	var b bytes.Buffer
+	summarize(&b, []eval.QuestionReport{plain, failed})
+	if !strings.Contains(b.String(), "1 of 2 failed") || !strings.Contains(b.String(), "warning") {
+		t.Fatalf("out %q", b.String())
+	}
+	b.Reset()
+	summarize(&b, []eval.QuestionReport{plain, cited})
+	if strings.Contains(b.String(), "warning") {
+		t.Fatalf("out %q", b.String())
+	}
+	b.Reset()
+	summarize(&b, []eval.QuestionReport{failed})
+	if strings.Contains(b.String(), "warning") {
+		t.Fatalf("all failed must not warn: %q", b.String())
 	}
 }
