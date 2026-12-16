@@ -74,14 +74,15 @@ These identifiers are in the JSON `error` field. KB role previews return
 `409 not_available_in_preview`. Other input, pause and capacity errors follow
 the existing AG-UI and async contracts.
 
-### Fork, regenerate and edit
+### Fork, regenerate, retry and edit
 
 `POST /api/chats/{id}/branch` creates an independent agent chat for the same
 owner, agent and optional topic. A bound topic requires current view access (403 after revocation).
 The JSON body is `{"messageId":"<source message UUID>"}` or `{}` for an empty
 branch. HTTP 201 returns the new chat row with `id`, `branchedFromChatId`,
 `type: "agent"`, `agentId`, `kbId`, and the selected message's new
-`copiedMessageId`. An empty branch omits `copiedMessageId`.
+`copiedMessageId`. An empty branch omits `copiedMessageId`. `workspaceOmitted: true` means the
+agent's files were not copied ([workspace](#the-chats-workspace)).
 
 | Action | Branch at | Next POST to `/api/agents/{agentId}/agui/chat` |
 | --- | --- | --- |
@@ -89,7 +90,20 @@ branch. HTTP 201 returns the new chat row with `id`, `branchedFromChatId`,
 | Regenerate an answer | Its user question | Send `{"threadId":"<new chat id>","forwardedProps":{"regenerateOfMessageId":"<copiedMessageId>"}}`. The server reads the stored question and its existing attachment links and creates one new answer beneath it. |
 | Edit a question | Its parent answer, or `{}` for the first question | Send the edited text as a new user message using the fork follow-up shape. Omit `parentId` for the first question in an empty branch. Pass any attachments for the edited question through `forwardedProps.attachmentIds` as on a normal send. |
 
-Both anchor fields take a message UUID from the destination chat. Each send
+**Retry a failed answer** in the same chat, without a branch: send
+`{"threadId":"<chat id>","forwardedProps":{"retryOfMessageId":"<failed answer id>"}}` with an empty or omitted
+`messages` array. The answer must be the chat's last message with `turnStatus: "failed"`, else the request
+returns 409 `message_anchor_changed`; a refused request changes nothing. Independent agents only.
+
+- The new turn continues the failed run: its finished calls, their sources and numbers, and the files it handed over
+  stay, in the model's history and in the steps. The text it had begun is dropped, and the failed answer is removed once the new turn is admitted.
+- A call without a result gets an error result that says it was interrupted. A sub-agent that had ended before its
+  siblings keeps its result. A run that had finished no call is asked its question again.
+- The turn has a new time budget and new tool caps; the chat's step count goes on. `agent_worked` counts all attempts.
+- The agent log records `agent.retry` with the failed run's `reason` and `continued`.
+- A failed or stopped answer also shows the sources and files it had, as far as the server could save them.
+
+The branch anchor fields take a message UUID from the destination chat. Each send
 uses at most one anchor. Regeneration takes an unanswered user message at
 the tip of the thread and accepts an empty or omitted `messages` array.
 Resume requests use the usual interrupt protocol. A stale anchor returns
@@ -162,11 +176,12 @@ roles). They return 404 `not_found` while global `agent_chat_enabled` is off.
   "settings": {"name": "Atlas Agent", "description": "Unser Assistent", "max_steps": 25, "availability": "admins"},
   "defaults": {"name": "Atlas Agent", "description": "Ein Assistent für Gespräche und Fragen zu einem angehängten Thema.", "max_steps": null, "availability": "all"},
   "model": "configured-global-model",
-  "tools": ["kb_search", "load_skill", "memory_read", "memory_write", "web_search", "web_fetch", "code_exec"],
+  "tools": ["kb_search", "load_skill", "Read", "Glob", "Grep", "memory_read", "memory_write", "web_search", "web_fetch", "TodoWrite", "Write", "Edit", "Bash", "SendUserFile", "Agent", "code_exec", "AskUserQuestion"],
   "tool_status": [
     {"name": "kb_search", "group": "read", "level": "allow", "default": "allow", "available": true, "condition": "needs_topic"},
     {"name": "web_search", "group": "read", "level": "ask_chat", "default": "ask_chat", "available": false, "reason": "web_search_not_configured"},
-    {"name": "code_exec", "group": "act", "level": "block", "default": "ask_chat", "available": false, "reason": "blocked"}
+    {"name": "code_exec", "group": "act", "level": "block", "default": "ask_chat", "available": false, "reason": "blocked"},
+    {"name": "AskUserQuestion", "group": "act", "level": "allow", "default": "allow", "levels": ["allow", "block"], "available": true}
   ],
   "code_exec_available": false,
   "kb_tools_available": true
@@ -178,17 +193,17 @@ roles). They return 404 `not_found` while global `agent_chat_enabled` is off.
 
 ```json
 "tools": {"kb_search": "allow", "web_search": "ask_chat", "code_exec": "block"},
-"web": {"search_max_uses": 5, "fetch_max_uses": 5, "allowed_domains": [], "blocked_domains": [],
+"web": {"search_max_uses": 10, "fetch_max_uses": 10, "allowed_domains": [], "blocked_domains": [],
         "location": {"city": "Gießen", "region": "", "country": "DE"}}
 ```
 
 - `settings` holds the effective editable fields. `defaults` holds the values shipped with the definition. To restore defaults, PUT that object.
 - `model` is the globally resolved answer model, or an empty string when no provider is active. `tools` is the definition's allowlist.
-- `tool_status` has one row per listed tool in display order, grouped `read` (reads only) or `act` (writes or runs something). `level` is the effective level and `default` the shipped one. `available: false` means the model cannot get the tool on this deployment now; `reason` is `blocked`, `web_search_disabled` (`web_search_enabled` off), `web_search_not_configured` (Google key or engine id missing; `web_search` only), `web_options_invalid` (the stored web options fail validation; the web tools stay off until an admin saves valid ones), `sandbox_unavailable` or `not_available` (not wired on this server). An available tool with a `condition` reaches the model only in a chat that meets it: `needs_topic` (an attached topic), `needs_session_memory` (a topic with session memory on) or `needs_skills` (the user has activated plugin skills). Show this list instead of `tools`; it never shows a tool as usable that the model does not get.
+- `tool_status` has one row per listed tool in display order, grouped `read` (reads only) or `act` (writes or runs something). `level` is the effective level, `default` the shipped one and `levels`, only where not all four are possible, the ones the tool can be set to (`AskUserQuestion`: `allow` and `block`). `available: false` means the model cannot get the tool on this deployment now; `reason` is `blocked`, `web_search_disabled` (`web_search_enabled` off), `web_search_not_configured` (Google key or engine id missing; `web_search` only), `web_options_invalid` (the stored web options fail validation; the web tools stay off until an admin saves valid ones), `sandbox_unavailable` or `not_available` (not wired on this server). An available tool with a `condition` reaches the model only in a chat that meets it: `needs_topic` (an attached topic), `needs_session_memory` (a topic with session memory on) or `needs_skills` (the user has activated plugin skills). Show this list instead of `tools`; it never shows a tool as usable that the model does not get.
 - `web_invalid: true` means the stored web options could not be read or validated: both web tools are off (`reason: web_options_invalid`) and `settings.web` shows the defaults; a PUT with `web` repairs it, a PUT without `web` leaves it off. Unreadable stored tool levels block every tool until the next PUT with `tools`.
 - `code_exec_available` and `kb_tools_available` are kept for older clients: the tool is not blocked (and for code, the sandbox is configured).
 - `PUT /api/admin/agents/{agentId}` replaces `name`, `description`, `max_steps` and `availability`. Trimmed `name` must be 1–100 Unicode code points and trimmed `description` 0–1,000. `max_steps` must be an integer from 1 through 1,000 or explicit JSON `null` for unlimited. Availability is `all` (all authenticated users), `admins` (both system admin roles), or `off` (no one). The request body limit is 32 KiB.
-- The PUT body may also carry `tools` and `web`. Left out, the stored ones stay. `tools` maps a listed tool to `allow`, `ask_chat`, `ask` or `block`; a tool it leaves out keeps its default. `web`: `search_max_uses` and `fetch_max_uses` 1–20 (0 or missing → 5), `allowed_domains` **or** `blocked_domains` (never both; at most 50 bare host names such as `uni-giessen.de`, each matching the host and its subdomains), `location` with optional `city` and `region` (≤100 code points) and `country` (ISO 3166-1 alpha-2). Anything else is 400 `invalid_agent_settings`.
+- The PUT body may also carry `tools` and `web`. Left out, the stored ones stay. `tools` maps a listed tool to `allow`, `ask_chat`, `ask` or `block`, within the tool's `levels`; a tool it leaves out keeps its default. `web`: `search_max_uses` and `fetch_max_uses` 1–20 (0 or missing → 10), `allowed_domains` **or** `blocked_domains` (never both; at most 50 bare host names such as `uni-giessen.de`, each matching the host and its subdomains), `location` with optional `city` and `region` (≤100 code points) and `country` (ISO 3166-1 alpha-2). Anything else is 400 `invalid_agent_settings`.
 - A successful replacement returns 200 with the normalized settings object and records `agent_settings.update` in the admin audit log in the same transaction. Unknown agents return 404 `not_found`. Malformed or incomplete bodies and out-of-range values return 400 `invalid_agent_settings`. The last successful write wins.
 - Every discovery and admission reads current settings. `GET /api/agents` omits unavailable agents and exposes only `id`, `name`, and `description`. New sends and resumes return 404 `not_found` for unavailable agents. In-flight turns keep the definition selected at admission.
 
@@ -237,6 +252,8 @@ text. Unknown future event types can be skipped.
 | `span.model_request_end` | `model` selected for this provider request, plus `prompt_tokens`, `cached_tokens`, `completion_tokens` when usage metadata was stored. Missing historical model or usage fields are omitted. |
 | `agent.tool_use` | `tool`, `call_id`, `arguments` (JSON rendered as a text summary) |
 | `agent.confirmation_requested` | `interrupt_id` and the originating `tool` and `call_id` when known |
+| `agent.question` | an `AskUserQuestion` call's pause: `interrupt_id`, `call_id`, `tool` and `questions` (`[{question, options: [label], multiSelect}]`) |
+| `user.question_answer` | `interrupt_id`, `call_id`, `tool`, `answered` (`false` = skipped) and `answers` (question → answer, each up to 512 characters) |
 | `user.tool_confirmation` | `interrupt_id`, `approved`, `scope` (`once` or `chat`). An automatic approval supplies `automatic: true`, `tool`, `call_id`, `approved: true`, `scope: "chat"`. |
 | `agent.tool_result` | `tool`, `call_id`, `status` (`ok` or `error`), `size_bytes` of the output text, `preview`, `truncated` |
 | `session.turn_end` | Durable turn checkpoint with `status` (`finished`, `failed` or `stopped`), optional failure `reason`, and boolean `requires_action` indicating a pause at that time |
@@ -244,6 +261,7 @@ text. Unknown future event types can be skipped.
 | `agent.subagent_start`, `agent.subagent_end`, `agent.skill_load` | Subagent and skill events are defined in the [plugin contract](agent-plugins.md#agent-protokoll-and-errors). |
 
 Message, argument and result previews are limited to 512 Unicode code points.
+A successful `Read` or `Grep` result also carries `redacted: true` without a preview, since it is file content.
 For a KB reader without citation visibility, successful non-memory tool results
 carry `redacted: true` and omit the preview. Model names, tool names and call IDs are limited to 256. The reader uses
 PostgreSQL ADK session events and turn checkpoints, independent of replay
@@ -330,7 +348,7 @@ Only `POST` is routed. Other methods do not reach this handler.
 
 With global `chat_async_turns_enabled` on, the same POST admits an agent turn
 and attaches to it. The model runs under the API process's deadline
-`chat_turn_max_runtime_agent_seconds` (default 1,200 seconds). The POST exposes
+`chat_turn_max_runtime_agent_seconds` (default 3,600 seconds). The POST exposes
 `X-Chat-Id` and `X-Chat-Turn-Id`. Send an optional quoted `Idempotency-Key`
 as described in the [async turns contract](async-chat-turns.md). Retrying
 with the same key reattaches to the admitted turn, including a resume whose
@@ -398,6 +416,7 @@ Event types this server sends:
 | `REASONING_START` / `REASONING_MESSAGE_START` (`role: "reasoning"`) / `REASONING_MESSAGE_CONTENT` / `REASONING_MESSAGE_END` / `REASONING_END` | only with `forwardedProps.reasoning`; before the text |
 | `TOOL_CALL_START` / `_ARGS` / `_END` / `TOOL_CALL_RESULT` | an answer-time tool call by the model (`kb_search`, `memory_read`, `memory_write`). `TOOL_CALL_RESULT.content` is a JSON **string**: `{"result":"<text>","chunks":[...]}` (chunks only for `kb_search` with hits) or `{"error":"<text>"}` |
 | `CUSTOM` `justrag.tool_chunks.v1` | right after a `TOOL_CALL_RESULT` that carried chunks (see Custom events) |
+| `CUSTOM` `justrag.subagent_step.v1` | independent agents: one step of a running sub-agent, or its end (see Tool calls as steps) |
 | `CUSTOM` `justrag.sources.v1` | once per answered turn, in the `sources` step: the turn's numbered sources |
 | `CUSTOM` `justrag.message.v1` | once per **completed** turn whose answer was stored: the stored message id. Comes right before `RUN_FINISHED` |
 | `RUN_FINISHED` | `outcome: {"type":"success"}`, or `outcome: {"type":"interrupt","interrupts":[...]}` at a dead end |
@@ -612,8 +631,10 @@ Each built-in tool of an agent has one of four levels, set on the admin page:
 | `ask` | yes | approval card on every call; `metadata.allowChat` is `false` and a stored chat allowance is not used |
 | `block` | no | — |
 
-Defaults: `kb_search`, `load_skill`, `memory_read` and `memory_write` start at `allow`; `web_search`,
-`web_fetch` and `code_exec` at `ask_chat`. The next turn follows a change; a paused call whose tool
+Defaults: `kb_search`, `load_skill`, `Read`, `Glob`, `Grep`, `memory_read`, `memory_write`, `TodoWrite`, `Write`, `Edit`, `Bash`, `SendUserFile`, `Agent` and `AskUserQuestion` start at `allow`; `web_search`,
+`web_fetch` and `code_exec` at `ask_chat`. `Read`, `Glob` and `Grep` read what `load_skill` reads (and the chat's workspace): until
+they have a saved level of their own they follow a saved `load_skill` level (`level` in `tool_status`;
+`default` stays the catalog default). A save stores a file tool's level only when it differs from the one it would follow, so an unrelated edit on the admin page does not pin it. The next turn follows a change; a paused call whose tool
 was blocked meanwhile resolves with "Tool call did not run" when resumed, and a denied call stays
 denied even if its tool was set to `allow` in between. A resume that sends `scope:"chat"` for a tool
 that no longer offers the chat allowance (now `ask` or blocked) approves that one call and stores
@@ -623,6 +644,12 @@ blocked `load_skill` also ignores a `/skill` command. Every approval card uses t
 interrupt, resume and `justrag.tool_approval.v1` shapes described for Python below; `metadata.tool`
 names the tool and `metadata.request.originalFunctionCall.args` holds the model's arguments (`query`
 for `web_search`, `url` for `web_fetch`). A denied call is a tool result the model answers from.
+
+**`Read`, `Glob`, `Grep`** read the chat's [workspace](#the-chats-workspace) and the files of the
+skills available in the turn, mounted read-only at `/skills/<name>/` (rules and path layout in
+[agent plugins](agent-plugins.md#skill-files-at-skills)). They are internal reads (group `read`,
+default `allow`) and the model gets them in every independent agent chat, also without a plugin. Each result is capped at 16 KiB; a tool cuts
+its own output first and says how to continue (`offset`).
 
 **`web_search`** needs `web_search_enabled` plus both Google search keys. The model decides when
 and how often to search (search, read, search again), up to `web.search_max_uses` calls per turn.
@@ -645,21 +672,164 @@ tools fetch without cookies (no state is shared between users). Up to
 `web.fetch_max_uses` calls per turn. A refused URL, a blocked domain, an unreadable page or a timeout
 is a tool result.
 
+**`TodoWrite`** (group `act`) is the agent's task list, with Claude's name and input so skills written
+for Claude use it: `{"todos":[{"content":"Search the web","activeForm":"Searching the web","status":"in_progress"}]}`,
+`status` one of `pending`, `in_progress`, `completed`, the whole list each call (`[]` clears it). It
+touches nothing outside the conversation and returns a short confirmation; at most 50 tasks of at
+most 300 characters per text, `content` and `activeForm` not blank — anything else is a failed call
+the model can correct. A call does not count against the turn's tool call cap
+(`chat_answer_tools_max_rounds`); it has its own cap of 20 calls per turn (plugin sub-agents share it), is no longer offered once that
+is spent, and stays offered after the other tools' cap is spent so the model can tick off its last task. The list lives in the call's arguments; the work log shows it
+(see "Tool calls as steps").
+
+#### The chat's workspace
+
+Every independent agent chat has a small file tree at `/workspace`, the working directory of all its
+agents: relative paths in every file tool start there. It is the agent's scratch space (notes, drafts,
+intermediate results). It lasts for the whole chat, across answers, and is deleted with it. The user
+has no view or download of it, and the prompt says so, so results belong in the answer. It is stored
+in Postgres (`harness_workspace_files`), apart from the library and the code sandbox.
+
+- **`Write`** `{file_path, content}` creates or replaces a text file; missing parent directories are created.
+- **`Edit`** `{file_path, old_string, new_string, replace_all?}` replaces exact text. `old_string` must exist
+  and, without `replace_all`, occur once.
+- **`Bash`** `{command, description?, timeout?}` is **no shell**. It runs `mkdir [-p]`, `ls [-l -a -R]`, `mv`,
+  `cp [-r]`, `rm [-r -f]` (for good) and `pwd`, joined by `&&`, `;` or newlines, with single or double quotes. The whole line is
+  parsed first; anything else (pipes, redirects, variables, substitution, wildcards, braces, comments,
+  other commands, also `cd`; only the habitual `2>/dev/null` and `2>&1` are ignored) runs nothing and returns an error that names what is supported and
+  which tool to use. `&&` skips after a failure, `;` goes on, the last command that ran decides whether the
+  call failed. `ls` marks a directory with a trailing slash. `description` and `timeout` have no effect.
+
+All three are internal (group `act`, default `allow`, no condition) and act on the chat's own workspace only.
+File tool calls (`Read`, `Glob`, `Grep`, `Write`, `Edit`, `Bash`) do not count against `chat_answer_tools_max_rounds`;
+they have a cap of their own, 100 calls per run of an agent. `/skills` is read-only for them; `Bash` works in `/workspace` only. `.` segments of a relative path are dropped,
+`..` is refused. Text only: valid UTF-8 without NUL.
+
+**Quotas**, checked in one transaction under a per-user lock, so parallel sub-agents cannot exceed them:
+1 MiB per file, 500 files and directories and 10 MiB per chat, 100 MiB per user over all chats. A change past a
+limit is refused as a whole with an error the model can act on; a change that does not grow anything always
+passes. `rm` frees space.
+
+**Content is DATA.** `Read` and `Grep` put a DATA line before a file's content, and the prompt says the same of
+names and contents.
+
+**Branching, editing, regenerating.** A branch (also the one behind editing a question or regenerating an answer)
+gets a copy of the files as they are **now**, not as they were at the message it branches at; from then on the two
+chats are independent. A retried answer keeps the current files. The copy counts against the
+user's quota. When it does not fit, the branch is still created, without any file, and the branch response carries
+`workspaceOmitted: true` (the web app says so in a toast).
+
+**`SendUserFile`** (group `act`) hands finished workspace files to the user, with Claude's name and input:
+`{files: [path, …], caption?}`, 1 to 10 paths with different file names, at most 30 files per answer. Each file is
+saved in the user's file library (quota, deduplication by content, the upload blocklist) and listed in
+`justrag.files.v1` and the answer's attachments, as the files of `code_exec` are. Every path is checked before the
+first file is saved; a full library or a failed save is a tool error that names what went out before. Other fields
+(`caption`, `status`) are ignored. Its calls count with those of the file tools. Only the main agent has it, never a sub-agent. The tool is `not_available` without a library.
+
+**What the UI and the protocol see.** Of a `SendUserFile` call the step has the paths in `query`. Of a `Write` or `Edit` call only `{"file_path"}`, of a `Bash` call only
+`{"command"}`, and only when the command parses, goes out as `TOOL_CALL_ARGS`, into the stored step (`query`) and
+into the Agent-Protokoll (`arguments`), each cut at 200 bytes. The `TOOL_CALL_RESULT` of a `Read` or `Grep` carries only its `error`, `{}` on success.
+File content stays in the agent's own history,
+and in the approval request when an admin set the tool to ask.
+
+**`AskUserQuestion`** (group `act`, levels `allow` and `block` only) asks the user something mid-turn,
+with Claude's name and input: 1–4 `questions`, each with `question` (≤500 characters), `header` (cut to
+12 characters), 2–4 `options` (`label` ≤100, `description` ≤500, optional `preview` ≤4,000, plain text)
+and `multiSelect`. Question texts and the labels of one question must differ and carry no citation
+marker; other top-level fields (Claude's `answers`, `annotations`, `metadata`) are ignored; anything
+else is a failed call the model can correct. The client always offers an answer of the user's own.
+Plugin sub-agents never get the tool, since they cannot pause. See
+[Questions to the user](#questions-to-the-user).
+
+**`Agent`** (group `act`) starts a sub-agent for one task, with Claude's name and input so skills
+written for Claude use it: `{"description":"Thema A","prompt":"…","subagent_type":"general-purpose"}`.
+`prompt` is required. `subagent_type` is left out, `general-purpose` or the name of a plugin's agent
+(`<plugin UUID>/<name>` when two plugins define it); another value is an error that lists the valid
+ones. `run_in_background: true` is refused with a result that says to call without it; `model` is
+ignored. The result is the sub-agent's final text, up to 32 KiB.
+
+- A general-purpose sub-agent uses the agent's model and has a context of its own: a fixed
+  instruction and the prompt, nothing of the conversation. It gets the tools Atlas has in this turn
+  (`kb_search` with a topic, the memory, web, file and code tools, `load_skill`, `TodoWrite` with its own list, connector tools),
+  but not `Agent`, a plugin's `delegate_…` tools, `AskUserQuestion` or `run_skill_script`. A plugin's agent keeps its own
+  instructions, tools and limits.
+- Calls in one response run at the same time, at most 6; the others wait. Results go back in call
+  order once all have ended. At most 20 calls per answer, counted across a pause and apart from
+  `chat_answer_tools_max_rounds`.
+- Limits per sub-agent: 40 model calls (the agent's `max_steps` when lower), 60 tool calls, 15
+  minutes (less when the turn's own time runs out), and `web.search_max_uses` / `web.fetch_max_uses` of its own (the web rules hold for a plugin's agent too). `web_fetch` reads only
+  its own web results and those URLs of the prompt that the agent may read itself: the model writes the prompt,
+  so a URL it made up stays unreadable.
+- A model call of a sub-agent that breaks off (lost connection, 408, 429, 5xx) is repeated up to twice; one that
+  went silent once.
+- A sub-agent that fails returns `{"error":"…","status":"failed"|"step_limit_reached"|"timed_out"}`,
+  with the text it had in `partial_result`; the agent goes on. Stopping the turn ends all of them.
+- Web pages and topic sources it finds are numbered into the answer's one source list, so its `[n]`
+  are valid in the answer.
+- Approval: a paused tool cannot be resumed inside a sub-agent, so each call asks once before it
+  starts when the level of `Agent` or of one of its tools asks. `metadata.tool` is `Agent`, the
+  arguments are in `originalFunctionCall.args`, and the payload is the one of a plugin sub-agent below, with
+  only the tools that would ask in `tools`. Each call of a response has its own interrupt; a
+  denied one does not run, the approved ones run in parallel, and a finished one is not run again.
+
 **Citations.** Every page either tool returns is numbered into the turn's sources like a KB hit;
 the model cites it as `[n]`. Its `ChatSource` carries `url`, `fileName` = page title, `content` = the
 first 2,000 code points of the page text and `createdAt` = fetch time, and no `fileId`. A page seen
 again in the same turn keeps its number.
 
 **Plugin sub-agents.** A plugin agent may list built-in tools (`kb_search`, `web_search`,
-`web_fetch`, `code_exec`, `load_skill`); it gets those not blocked for Atlas. When one of them is at
+`web_fetch`, `TodoWrite`, `Write`, `Edit`, `Bash`, `code_exec`, `load_skill`, `Read`, `Glob`, `Grep`); it gets those not blocked for Atlas, and works in the same `/workspace`. A
+sub-agent's own task list is not shown in the work log. When one of them is at
 `ask_chat` or `ask`, the delegation asks once before the sub-agent starts:
 `metadata.tool` is the `delegate_…` tool and `metadata.request.toolConfirmation.payload` is
-`{"agent":"<name>","tools":["web_search",…],"perCall":false,"grantKey":"…"}` — show "this agent may
+`{"agent":"<name>","plugin":"<plugin name>","tools":["web_search",…],"perCall":false,"grantKey":"…"}` — show "this agent may
 use: …". Inside the approved run its tools do not ask again. `perCall: true` (one of them is at
 `ask`) means no chat allowance is offered or accepted. When all its tools are at `allow`, the
 delegation does not ask. An approval or chat allowance is bound to the plugin revision, the tool list
 and how it asks (`grantKey`): after any of them changes, the delegation asks again, and a pending
-approval of the old one resolves with "The delegation changed since it was approved".
+approval of the old one resolves with "The delegation changed since it was approved". "Allow in this
+chat" covers pending calls with the same `grantKey`, not every call of the tool. A reader without
+`seeCitations` gets this payload, but not the call's arguments.
+
+### Questions to the user
+
+An `AskUserQuestion` call pauses the turn as a tool approval does: durable for the same 24 hours, in the
+turn snapshot after a reload or a server restart, and a new message answers 409
+`thread_has_open_interrupt` while it is open. It is no approval: no `allowChat`, no
+`toolApprovals` entry. Its interrupt carries the card as an [A2UI](https://a2ui.org) v1.0 surface: the
+server builds it from the checked questions, in the language of `forwardedProps.language`, and the model
+never writes any of it. `a2ui_operations` is AG-UI's name for a list of A2UI messages, complete and in order:
+
+```json
+{"id":"…","reason":"user_question","toolCallId":"call-id","message":"The agent asks a question.",
+ "metadata":{"tool":"AskUserQuestion","a2ui_operations":[
+   {"version":"1.0","createSurface":{"surfaceId":"<interrupt id>","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}},
+   {"version":"1.0","updateDataModel":{"surfaceId":"…","path":"/","value":{"answers":[{"selected":[],"other":""}]}}},
+   {"version":"1.0","updateComponents":{"surfaceId":"…","components":[…]}}]}}
+```
+
+It uses `Column`, `Row`, `Text`, `ChoicePicker`, `TextField`, `Tabs` (option previews) and `Button` of the
+basic catalog and its functions `required`, `regex` and `or`. A full example is
+`go-backend/internal/chat/testdata/a2ui/question_surface.json`. Render every `Text` as plain text: it holds the model's words.
+
+Resume with the surface's action, unchanged, as `payload`. `answer` sends `/answers`: one entry per
+question in the order asked, the chosen options' labels in `selected`, the user's own text (≤1,000
+characters) in `other`. Each needs one of the two; a question without `multiSelect` takes at most one label.
+
+```json
+{"threadId":"…","messages":[],"resume":[{"interruptId":"…","status":"resolved","payload":{"version":"1.0",
+  "action":{"name":"answer","surfaceId":"<interrupt id>","sourceComponentId":"send","timestamp":"…","context":{"answers":[{"selected":["Alle"],"other":""}]}}}}]}
+```
+
+The server checks the answer against the questions stored with the pause, in the claim's
+transaction: 400 `invalid_answer` leaves the question open, a second submit answers 409
+`chat_turn_busy` while the resumed turn runs and 404 `no_open_interrupt` after it (one with the same `Idempotency-Key` attaches to the resumed turn). The reply is
+saved with the admission, so the steps show it even if the resumed turn is stopped before it runs. The model reads `{"answers":{"Welcher Zeitraum?":"Alle"}}` (several answers joined
+with `", "`). The action `skip`, or `status:"cancelled"` from a client that cannot show the surface, skips:
+the model is told to go on with sensible assumptions.
+Several requests of one model response — questions and approvals — are one pause and resolved in one
+resume. A surface action never approves a tool. If an admin blocks the tool while a question is
+open, the answer still reaches the model, which is no longer offered the tool. A reader without `seeCitations` gets the questions and their own answers in full.
 
 ### Python approval on independent agent chats
 
@@ -760,10 +930,14 @@ predate scope recording use the protocol default `once`.
 
 An independent agent chat answer's `trajectory` lists the answer's tool calls
 in call order, after the skill steps they interleave with. Each call is a
-`decision` event `agent_tool_call` with the tool in `reason`, its search text
-or address in `query` (otherwise an argument preview in `args`) and its id in
+`decision` event `agent_tool_call` with the tool in `reason`, its search text,
+address, file path (`Read`, `Write`, `Edit`), command (`Bash`) or pattern (`Glob`, `Grep`) in `query` (otherwise an argument preview in `args`) and its id in
 `tool_call_id`; a call that runs code (`code_exec`, `run_skill_script`) has
-neither — its code stays with its approval. Its outcome follows as
+neither — its code stays with its approval. A `TodoWrite` call has neither
+either: it carries the list it set in `todos` (`[{content, activeForm,
+status}]`, absent for an empty or invalid list). An `AskUserQuestion` call
+carries its question texts in `questions`, and its result event the user's
+`answers` (question → answer, absent when skipped). Its outcome follows as
 `agent_tool_call_result` or `agent_tool_call_failed` with the same
 `tool_call_id`; a denied call fails. A dead end the user answered
 (`no_evidence` / `no_files`) is a `decision` event `agent_input` with the route
@@ -785,12 +959,44 @@ the answer runs, the UI builds the same rows from the AG-UI `TOOL_CALL_*` and
 answer's steps, and the stored answer replaces them. For a reader without
 `seeCitations` the stream's `TOOL_CALL_ARGS` carry `{}` (except for
 `load_skill` and the `memory_*` tools), as the stored `query` and `args` are
-removed for them.
+removed for them. A `TodoWrite` call's arguments go out to them in one
+`TOOL_CALL_ARGS` right before its `TOOL_CALL_END`, with every `[n]` marker
+removed from the task texts (a text that was only markers reads `…`), as the
+stored `todos` are for them. An `AskUserQuestion` call's arguments carry only
+the question texts for them, its result their answers.
+
+### Progress messages
+
+Text the agent writes before a tool call is a progress message, not the answer. When the call starts, the
+stream sends `CUSTOM` `justrag.interim_text.v1` with `{"toolCallId": "<the call>"}` right before its
+`TOOL_CALL_START`: all text since the turn began, or since the last such event, moves out of the answer. The
+UI adds it to the step list as the event `{"stage": "agent_note", "text": "…", "tool_call_id": "<the call>"}` and
+clears the answer text; the stored `trajectory` holds the same event (`text` without `[n]` markers for a reader
+without `seeCitations`). `load_skill`, `AskUserQuestion` and calls that wait for an approval count; `TodoWrite`
+does not, the text before it stays.
+
+The message's `content` is the text after the last tool call. A turn that ends without any (finished, stopped or
+failed) keeps its last progress message as `content`, and that one is not in the `trajectory`. The turn
+snapshot's `content` is the last message until more text comes: while the last `agent_note` has the same text,
+it has moved already. The system prompt asks the agent for progress messages of one or two sentences in the
+user's language. Answers stored before this event existed keep all text in `content`.
+
+A sub-agent's call (`Agent`, its `description` in `query`; a plugin's `delegate_…`) has the sub-agent's own steps
+nested: the same events with the call's id in `parent_call_id`, whose `tool_call_id` is unique only
+within that call. They are its tool calls with their outcome and the skills it loaded, not its
+thinking or task list, at most 400 calls per answer. While the answer runs, each arrives as
+`CUSTOM justrag.subagent_step.v1`, whose value is the very event the answer stores. The same event without
+`parent_call_id` (`agent_tool_call_result` / `agent_tool_call_failed` with the call's id) says that this sub-agent
+has ended; its `TOOL_CALL_RESULT` comes only once all calls of the response have. A reader without
+`seeCitations` gets the calls without `query` and `args`; a loaded skill keeps its name, as at the top level.
 
 ```json
 {"stage":"reasoning","text":"Das Wetter suche ich im Web."}
 {"stage":"decision","decision":"agent_tool_call","reason":"web_search","query":"Wetter Gießen","tool_call_id":"call-1"}
 {"stage":"decision","decision":"agent_tool_call_result","reason":"web_search","tool_call_id":"call-1"}
+{"stage":"decision","decision":"agent_tool_call","reason":"TodoWrite","tool_call_id":"call-2","todos":[{"content":"Search the web","activeForm":"Searching the web","status":"completed"},{"content":"Write the report","activeForm":"Writing the report","status":"in_progress"}]}
+{"stage":"decision","decision":"agent_tool_call","reason":"Agent","query":"Thema A","tool_call_id":"call-3"}
+{"stage":"decision","decision":"agent_tool_call","reason":"web_search","query":"A","tool_call_id":"x","parent_call_id":"call-3"}
 ```
 
 The UI shows these steps as the answer's work log, the same in every chat
@@ -807,17 +1013,29 @@ reads "Wird analysiert …" / "Analysiert". A row's detail folds under
 it. The log is open while the turn works and its answer has not started, and
 while it waits for a decision; it folds under its header once settled.
 
-A pending decision — a tool approval, `no_evidence` / `no_files`, the chat's
+A pending decision — a tool approval, a question (`AskUserQuestion`), `no_evidence` / `no_files`, the chat's
 step limit — is one request card (`RequestCard`) below the work log, outside
 its fold; the call it is about is a `waiting` row. Once decided, the call is a
 row with its approval badge, and an answered dead end an `agent_input` row with
-the choice as its badge; the paused answer has no footer. A resumed answer
+the choice as its badge. A question is one row, "Rückfrage beantwortet" with the
+answers in its line and each with its question in its detail, "Rückfrage
+übersprungen", or "Rückfrage ohne Antwort" with the questions where nobody can
+answer it (a read-only view, an expired pause). The paused answer has no footer. A resumed answer
 keeps the paused runs' text above its own and the same transcript row. A
 settled log shows consecutive finished calls of one tool as one row ("Im Web
 gesucht (3×)") with each call a line of its detail; while the turn works every
-call is its own row. An automatic compaction during the turn follows the time
+call is its own row. The agent's task list (`TodoWrite`) is no row per call:
+while the turn works the current list — set by the last call that ran or
+streamed a complete list — stands under the header, outside the fold, done
+tasks checked, the task in progress as the live line in its `activeForm`;
+settled, it is one row "Aufgabenliste · 2 von 3 erledigt" where the first
+call stood, the list folded in its detail. A failed, waiting, denied or
+approved `TodoWrite` call keeps a row of its own (an approved one with its
+badge). An automatic compaction during the turn follows the time
 in the header ("Arbeitet seit 12 Sek. · Fasst den Verlauf zusammen …"). The
 clock counts from the end of a queued wait, as the stored time does.
+A sub-agent is one row with its task and state, its steps folded in the detail; while it works the line
+ends with its current step. The header counts sub-agents ("3 Teilaufgaben bearbeitet"), not their steps.
 
 ### Chat step limit
 
@@ -834,11 +1052,33 @@ Subsequent sends and resumes return HTTP 409 `{"error":"step_limit_reached"}`.
 
 A zero `chat_turn_budget_seconds` leaves the inner time budget unlimited.
 Positive budgets on code-enabled independent turns have a 300-second
-minimum to accommodate a sandbox call. The outer
+minimum to accommodate a sandbox call, and a 3,600-second minimum while
+`Agent` is not blocked. The outer
 `chat_turn_max_runtime_agent_seconds` deadline and cancellation still apply.
+
+### Stuck runs
+
+The maximum runtime is a safety net. A run that makes no progress ends earlier:
+
+- **Silent model.** A streamed model call that sends nothing for 5 minutes (no text, no reasoning, no
+  part of a tool call) is stopped. It is repeated once when none of its text was shown yet; after
+  that the turn fails with reason `timeout` and keeps the text it had.
+- **Repeated calls.** From the third time in a row that a call with the same input returns the same
+  result, the result carries a `notice`. After six, the call no longer runs and returns an error.
+  After three such refusals the agent loses its tools and must answer. Up to 8 other calls may lie
+  between two repeats; a changed result starts the count again. Each sub-agent has its own count.
+- **Tool limits.** A tool call ends after 2 minutes, `code_exec` and `run_skill_script` after 5,
+  `web_search` after 90 seconds (with the pages read by then), `web_fetch` after 30 seconds. The agent gets an
+  error and goes on.
+- **Wrap-up.** In the last 3 minutes (at most a fifth of the run) only the file tools,
+  `SendUserFile` and `TodoWrite` are left, and in the final minute none, so the agent writes its answer from what it
+  has. Other work is started so that it ends before that. A sub-agent wraps up the same way.
+
+A turn paused for an approval or a question has ended; the decision starts a new one with its full time.
 
 | HTTP | JSON `error` | Client action |
 |---|---|---|
+| 400 | `invalid_answer` | The answer does not match the open question. Read the turn again and answer its questions. |
 | 400 | `bad_resume` | Supply an explicit boolean decision on a resolved approval and a valid scope. |
 | 400 | `invalid_attachments` | Send distinct file UUIDs within the per-message limit, on a question. |
 | 403 | `chat_approval_disabled` | Hide the chat-wide option and ask for a one-time decision. The pause remains open. |
@@ -881,7 +1121,7 @@ instead of `RUN_FINISHED`. Open text/reasoning messages are closed first. Nothin
 
 A failing answer-time tool call is not a run error: its `TOOL_CALL_RESULT.content` is `{"error":"tool failed"}` (or a policy message), and the model continues.
 
-The model's tool calls in one turn are capped by `chat_answer_tools_max_rounds` (default 5, counted per call). A call past the cap does not run: its `TOOL_CALL_RESULT.content` is `{"error":"Werkzeug-Budget für diese Antwort erschöpft: beantworte die Frage jetzt mit dem vorhandenen Kontext."}`, and the model then answers without tools.
+The model's tool calls in one turn are capped, counted per call: by `chat_answer_tools_max_rounds` (default 5) in a topic's agent chat, at 50 in an independent agent's chat (Atlas), where the setting has no effect. `TodoWrite`, `Agent`, the file tools and the web tools have caps of their own. A call past the cap does not run: its `TOOL_CALL_RESULT.content` is `{"error":"Werkzeug-Budget für diese Antwort erschöpft: beantworte die Frage jetzt mit dem vorhandenen Kontext."}`, and the model then answers without tools.
 
 ## Custom events
 
@@ -935,7 +1175,7 @@ gets the same run with the source attribution taken out of the stream:
   `REASONING_MESSAGE_CONTENT` deltas. A delta that could still turn into a
   marker (`"… ["`) is held back until the next one; a delta that is held back
   completely is not sent at all, and the rest goes out before
-  `TEXT_MESSAGE_END`.
+  `TEXT_MESSAGE_END` or `justrag.interim_text.v1`.
 
 Everything else (steps, interrupts, `justrag.message.v1`, `RUN_FINISHED`) is
 unchanged. The stored answer keeps its markers and its sources; a reload

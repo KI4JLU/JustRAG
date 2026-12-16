@@ -8,6 +8,8 @@ import (
 
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/logctx"
+
+	"github.com/justrag/go-backend/internal/chatturn"
 )
 
 // ---------------------------------------------------------------------------
@@ -32,6 +34,9 @@ import (
 type regenerateTurn struct {
 	// UserMsg is the existing user row the new answer hangs under.
 	UserMsg MessageRow
+	// FailedID is the answer named when it failed. It goes once the new turn is
+	// admitted: it is retried, not kept beside the new answer.
+	FailedID string
 	// HistoryParentID anchors the conversation-history lookup at the turn
 	// *before* the question, so the answer being replaced is not fed back in
 	// as context. nil means the question is the start of the chat.
@@ -110,7 +115,12 @@ func resolveRegenerateTurn(rows []MessageRow, aiMessageID string) (*regenerateTu
 		history = append(history, r)
 	}
 
+	failed := ""
+	if target.TurnStatus != nil && *target.TurnStatus == string(chatturn.Failed) {
+		failed = target.ID
+	}
 	return &regenerateTurn{
+		FailedID:        failed,
 		UserMsg:         userMsg,
 		HistoryParentID: userMsg.ParentMessageID,
 		HistoryRows:     history,

@@ -157,7 +157,7 @@ func TestRunnerAdmissionDecisions(t *testing.T) {
 				require.Equal(t, tc.kind, in.Kind)
 				require.Equal(t, 3, limit)
 				if in.Kind == Agent {
-					require.Equal(t, 1200*time.Second, runtime)
+					require.Equal(t, time.Hour, runtime)
 				} else {
 					require.Equal(t, 42*time.Second, runtime)
 				}

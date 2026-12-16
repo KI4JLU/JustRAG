@@ -305,10 +305,10 @@ func generateCompletionStructuredInner(ctx context.Context, config *ResolvedConf
 				req.ResponseFormat = &ResponseFormat{Type: "json_object"}
 				// A rejected schema is deterministic: try the looser
 				// contract straight away instead of after a backoff.
-				skipBackoff = !retryableCompletionError(err)
+				skipBackoff = !RetryableError(err)
 				continue
 			}
-			if !retryableCompletionError(err) {
+			if !RetryableError(err) {
 				return nil, fmt.Errorf("ai: completion failed: %w", err)
 			}
 			continue
@@ -347,10 +347,10 @@ func generateCompletionStructuredInner(ctx context.Context, config *ResolvedConf
 	return nil, fmt.Errorf("ai: all %d attempts failed: %w", maxAttempts, lastErr)
 }
 
-// retryableCompletionError reports whether another attempt can succeed. A
+// RetryableError reports whether another attempt can succeed. A
 // 4xx other than 408/429 is deterministic (context too long, bad request,
 // unknown model): retrying it only adds the backoff to the turn.
-func retryableCompletionError(err error) bool {
+func RetryableError(err error) bool {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		return apiErr.StatusCode == 408 || apiErr.StatusCode == 429 || apiErr.StatusCode >= 500

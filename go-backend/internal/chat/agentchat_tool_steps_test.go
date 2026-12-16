@@ -90,3 +90,72 @@ func TestAnswerStepBuilderRecordsDeadEndAnswers(t *testing.T) {
 		{Stage: "decision", Decision: AgentInputDecision, Reason: "no_files"},
 	}, b.steps)
 }
+
+// The file tools' rows carry their path or pattern as the step's query, as
+// the live rows do (web/src/chatTurns/toolSteps.ts); Grep's pattern wins
+// over its path.
+func TestAnswerStepBuilderFileToolQueries(t *testing.T) {
+	var b answerStepBuilder
+	add := func(payload string) { b.add("part", []byte(payload)) }
+	add(`{"functionCall":{"id":"r1","name":"Read","args":{"file_path":"/skills/research/references/researcher.md","offset":5}}}`)
+	add(`{"functionResponse":{"id":"r1","name":"Read","response":{"result":"     5\tx"}}}`)
+	add(`{"functionCall":{"id":"g1","name":"Glob","args":{"pattern":"**/*.md","path":"/skills"}}}`)
+	add(`{"functionCall":{"id":"g2","name":"Grep","args":{"pattern":"needle","path":"/skills/research","-i":true}}}`)
+	add(`{"functionResponse":{"id":"g2","name":"Grep","response":{"error":"No file or directory at /skills/research."}}}`)
+	require.Equal(t, []TrajectoryEvent{
+		{Stage: "decision", Decision: "agent_tool_call", Reason: "Read", Query: "/skills/research/references/researcher.md", ToolCallID: "r1"},
+		{Stage: "decision", Decision: "agent_tool_call_result", Reason: "Read", ToolCallID: "r1"},
+		{Stage: "decision", Decision: "agent_tool_call", Reason: "Glob", Query: "**/*.md", ToolCallID: "g1"},
+		{Stage: "decision", Decision: "agent_tool_call", Reason: "Grep", Query: "needle", ToolCallID: "g2"},
+		{Stage: "decision", Decision: "agent_tool_call_failed", Reason: "Grep", ToolCallID: "g2"},
+	}, b.steps)
+}
+
+// The oracle is the stream's InterimTextEvent: text before a tool call is a
+// note at that call, text after the last one is the answer and no step. The
+// task list does not end a text.
+func TestAnswerStepBuilderNotes(t *testing.T) {
+	var b answerStepBuilder
+	add := func(payload string) { b.add("part", []byte(payload)) }
+	add(`{"text":"Ich suche zuerst."}`)
+	add(`{"functionCall":{"id":"t1","name":"TodoWrite","args":{"todos":[]}}}`)
+	add(`{"text":"Dann lese ich."}`)
+	add(`{"functionCall":{"id":"c1","name":"web_search","args":{"query":"q"}}}`)
+	add(`{"functionCall":{"id":"x","name":"` + toolconfirmation.FunctionCallName + `","args":{}}}`)
+	add(`{"functionResponse":{"id":"c1","name":"web_search","response":{"result":"…"}}}`)
+	add(`{"text":"Skill laden."}`)
+	add(`{"functionCall":{"id":"s1","name":"load_skill","args":{"name":"werktage"}}}`)
+	add(`{"text":"Die Antwort."}`)
+
+	var notes []TrajectoryEvent
+	for _, s := range b.finish() {
+		if s.Stage == AgentNoteStage {
+			notes = append(notes, s)
+		}
+	}
+	require.Equal(t, []TrajectoryEvent{
+		{Stage: AgentNoteStage, Text: "Ich suche zuerst.\n\nDann lese ich.", ToolCallID: "c1"},
+		{Stage: AgentNoteStage, Text: "Skill laden.", ToolCallID: "s1"},
+	}, notes)
+}
+
+// An ended answer is never empty while the agent said something.
+func TestAnswerOrLastNote(t *testing.T) {
+	steps := []TrajectoryEvent{{Stage: AgentNoteStage, Text: "eins"}, {Stage: AgentNoteStage, Text: "zwei"}, {Stage: "decision"}}
+	text, rest := answerOrLastNote("", steps)
+	require.Equal(t, "zwei", text)
+	require.Equal(t, []TrajectoryEvent{{Stage: AgentNoteStage, Text: "eins"}, {Stage: "decision"}}, rest)
+	require.Len(t, steps, 3)
+
+	text, rest = answerOrLastNote("Antwort", steps)
+	require.Equal(t, "Antwort", text)
+	require.Equal(t, steps, rest)
+
+	// A stopped turn's saved text is its last note.
+	text, rest = answerOrLastNote("zwei ", steps)
+	require.Equal(t, "zwei", text)
+	require.Len(t, rest, 2)
+
+	text, _ = answerOrLastNote("", nil)
+	require.Empty(t, text)
+}

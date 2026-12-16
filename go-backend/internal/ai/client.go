@@ -597,6 +597,7 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 		// pool's doc comment).
 		defer streamScannerBufPool.Put(bufPtr)
 		scanner.Buffer((*bufPtr)[:0], 1024*1024)
+		finished := false // the provider gave a finish reason
 		for scanner.Scan() {
 			// Every send to ch must select on ctx.Done() — otherwise a
 			// downstream consumer that exits (e.g. HTTP client disconnect)
@@ -659,6 +660,7 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 			delta := sr.Choices[0].Delta
 			hasTools := len(delta.ToolCalls) > 0
 			finishReason := sr.Choices[0].FinishReason
+			finished = finished || finishReason != ""
 			if delta.Content == "" && delta.ReasoningContent == "" && delta.Reasoning == "" && !hasTools && finishReason == "" {
 				continue
 			}
@@ -734,6 +736,9 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 			return
 		}
 
+		if !finished && requiresCompleteStream(ctx) {
+			terminal = StreamChunk{Done: true, Err: errStreamCutOff}
+		}
 		// Scanner exhausted without [DONE] — send Done anyway.
 		select {
 		case ch <- terminal:

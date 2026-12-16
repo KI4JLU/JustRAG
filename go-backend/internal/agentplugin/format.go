@@ -17,7 +17,11 @@ import (
 
 // SubagentTools are the built-in tools a plugin agent may list. A tool that
 // asks for approval makes the delegation ask once (internal/chat).
-var SubagentTools = []string{"kb_search", "load_skill", "web_search", "web_fetch", "code_exec"}
+var SubagentTools = []string{"kb_search", "load_skill", "Read", "Glob", "Grep", "web_search", "web_fetch", "TodoWrite", "Write", "Edit", "Bash", "code_exec"}
+
+// DefaultSubagentTools are what a plugin agent without a tools list gets:
+// reading its own plugin's skills and the chat's workspace.
+var DefaultSubagentTools = []string{"load_skill", "Read", "Glob", "Grep"}
 
 const MaxFiles = 128
 const MaxFile = 64 << 10
@@ -164,18 +168,81 @@ func markdown(src string, dst any) (string, error) {
 	if !ok || !end || len(head) > 4096 || strings.TrimSpace(body) == "" {
 		return "", errors.New("expected bounded frontmatter and a nonempty body")
 	}
+	// Keys Atlas does not use (Claude's license, allowed-tools, metadata,
+	// model, color …) are ignored, so a skill or agent written for Claude
+	// loads as is. A repeated key stays an error, in any letter case, and so
+	// does another spelling of a field Atlas reads (`Tools:` would otherwise
+	// be ignored and give the default tools) or a YAML merge key.
+	var doc yaml.Node
 	dec := yaml.NewDecoder(strings.NewReader(head))
-	dec.KnownFields(true)
-	if err := dec.Decode(dst); err != nil {
+	if err := dec.Decode(&doc); err != nil {
 		return "", err
 	}
 	if dec.Decode(new(any)) != io.EOF {
 		return "", errors.New("expected one YAML document")
 	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return "", errors.New("expected a frontmatter mapping")
+	}
+	fields := doc.Content[0]
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(fields.Content); i += 2 {
+		// An alias or a tagged key (!!binary) would hide the key it stands for
+		// from this check.
+		if fields.Content[i].Kind != yaml.ScalarNode || fields.Content[i].ShortTag() != "!!str" {
+			return "", errors.New("expected plain frontmatter keys")
+		}
+		raw := fields.Content[i].Value
+		key := strings.ToLower(raw)
+		if seen[key] || raw == "<<" || slices.Contains(frontmatterFields, key) && raw != key {
+			return "", errors.New("duplicate or misspelled frontmatter key")
+		}
+		seen[key] = true
+	}
+	if err := fields.Decode(dst); err != nil {
+		return "", err
+	}
 	return body, nil
 }
+
+// frontmatterFields are the frontmatter keys Atlas reads, spelled as it reads them.
+var frontmatterFields = []string{"name", "description", "max_steps", "tools"}
+
+// UnmarshalYAML reads an agent's frontmatter. Tools is a YAML list or
+// Claude's comma-separated string ("Read, Grep"); left out or null it stays
+// nil (the default tools), and an empty list or string means none.
+func (a *Agent) UnmarshalYAML(n *yaml.Node) error {
+	var raw struct {
+		Name        string    `yaml:"name"`
+		Description string    `yaml:"description"`
+		MaxSteps    *int      `yaml:"max_steps"`
+		Tools       yaml.Node `yaml:"tools"`
+	}
+	if err := n.Decode(&raw); err != nil {
+		return err
+	}
+	a.Name, a.Description, a.MaxSteps, a.Tools = raw.Name, raw.Description, raw.MaxSteps, nil
+	switch t := &raw.Tools; {
+	case t.Kind == 0 || t.ShortTag() == "!!null":
+	case t.Kind == yaml.ScalarNode && t.ShortTag() == "!!str":
+		a.Tools = []string{}
+		for _, name := range strings.Split(t.Value, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				a.Tools = append(a.Tools, name)
+			}
+		}
+	default:
+		return t.Decode(&a.Tools)
+	}
+	return nil
+}
+
+// MaxDescription is the longest agent, skill or connector description in
+// runes: the Agent Skills limit, so a skill written for Claude loads as is.
+const MaxDescription = 1024
+
 func metadata(name, desc string) bool {
-	return slug.MatchString(name) && strings.TrimSpace(desc) != "" && !strings.ContainsRune(desc, 0) && utf8.RuneCountInString(desc) <= 500
+	return slug.MatchString(name) && strings.TrimSpace(desc) != "" && !strings.ContainsRune(desc, 0) && utf8.RuneCountInString(desc) <= MaxDescription
 }
 
 func Parse(files map[string]string) (Snapshot, error) {

@@ -99,7 +99,7 @@ const protocolRowsSQL = `SELECT ts,source,id,actor,detail,call_ids FROM (
         AND finished_at IS NOT NULL AND (finished_at,1,id::text) >= ($5,$6,$7)
     UNION ALL
     SELECT ts,2,id::text,actor,jsonb_build_object('type',kind,'details',details),NULL::jsonb
-    FROM harness_plugin_events WHERE chat_id=$3::text::uuid AND (ts,2,id::text) >= ($5,$6,$7)
+    FROM harness_plugin_events WHERE chat_id=$3::text::uuid AND kind<>'` + toolResultKind + `' AND (ts,2,id::text) >= ($5,$6,$7)
 ) events ORDER BY ts,source,id LIMIT 32`
 
 func readProtocolRows(ctx context.Context, tx pgx.Tx, user, agentID string, page *protocolPage, cursor protocolCursor, limit int) error {
@@ -158,6 +158,9 @@ func (r protocolRow) project() ([]protocolEvent, error) {
 		var e protocolEvent
 		if err := json.Unmarshal(r.Body, &e); err != nil {
 			return nil, err
+		}
+		if e.Type == subagentStepKind {
+			e.Details = projectSubagentStep(e.Details)
 		}
 		return []protocolEvent{e}, nil
 	}

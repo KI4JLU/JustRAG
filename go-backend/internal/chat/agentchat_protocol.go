@@ -17,6 +17,7 @@ import (
 	"google.golang.org/adk/v2/workflow"
 	"google.golang.org/genai"
 
+	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 )
@@ -112,6 +113,10 @@ func (h *AgentChatHandler) AgentEvents(w http.ResponseWriter, r *http.Request) {
 	if !citations {
 		for _, e := range page.Events {
 			name, _ := e.Details["tool"].(string)
+			if _, ok := e.Details["arguments"]; ok && (e.Type == subagentStepKind || isDelegation(name)) {
+				delete(e.Details, "arguments")
+				e.Details["redacted"] = true
+			}
 			if e.Type == "agent.tool_result" && !strings.HasPrefix(name, "memory_") && e.Details["status"] == "ok" {
 				delete(e.Details, "preview")
 				e.Details["redacted"] = true
@@ -156,6 +161,9 @@ func protocolToolUse(fc *genai.FunctionCall) (protocolEvent, bool) {
 	case toolconfirmation.FunctionCallName:
 		details := map[string]any{"interrupt_id": truncateRunes(fc.ID, 256)}
 		if orig, err := toolconfirmation.OriginalCallFrom(fc); err == nil && orig != nil {
+			if orig.Name == agui.UserQuestionTool {
+				return questionAsked(fc, orig), true
+			}
 			if orig.Name == skillScriptTool {
 				path, _ := orig.Args["path"].(string)
 				details["path"] = truncateRunes(path, 240)
@@ -165,7 +173,11 @@ func protocolToolUse(fc *genai.FunctionCall) (protocolEvent, bool) {
 		}
 		return eventDetail("agent.confirmation_requested", details), true
 	default:
-		args, _ := json.Marshal(fc.Args)
+		shown := fc.Args
+		if workspaceTool(fc.Name) {
+			shown = workspaceArgs(fc.Name, fc.Args)
+		}
+		args, _ := json.Marshal(shown)
 		details := map[string]any{
 			"tool": truncateRunes(fc.Name, 256), "call_id": truncateRunes(fc.ID, 256),
 			"arguments": truncateRunes(string(args), protocolPreviewRunes),
@@ -186,6 +198,9 @@ func protocolToolResult(fr *genai.FunctionResponse) (protocolEvent, bool) {
 		approved, ok := fr.Response["confirmed"].(bool)
 		if !ok {
 			return protocolEvent{}, false
+		}
+		if fr.Response["tool"] == agui.UserQuestionTool {
+			return questionAnswered(fr, approved), true
 		}
 		scope := "once"
 		if approved && fr.Response["scope"] == "chat" {
@@ -220,6 +235,11 @@ func protocolToolResult(fr *genai.FunctionResponse) (protocolEvent, bool) {
 	}
 	if fr.Name == skillScriptTool {
 		details["path"] = fr.Response["path"]
+	}
+	if fileContentTool(fr.Name) && status == "ok" {
+		// The output is file content, which the protocol does not repeat.
+		delete(details, "preview")
+		details["redacted"] = true
 	}
 	return eventDetail("agent.tool_result", details), true
 }

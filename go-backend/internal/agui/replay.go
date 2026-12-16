@@ -1,7 +1,9 @@
 package agui
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
@@ -42,6 +44,10 @@ type ReplayState struct {
 	TextOpen                bool                  `json:"textOpen,omitempty"`
 	OpenToolCallIDs         []string              `json:"openToolCallIds,omitempty"`
 	Interrupts              []types.Interrupt     `json:"interrupts,omitempty"`
+
+	// QuestionReplies are the user's answers by tool call and question, null
+	// for a skipped call. Private checkpoint data like ToolDecisions.
+	QuestionReplies map[string]map[string]string `json:"questionReplies,omitempty"`
 }
 
 // Track applies the parts of an event needed to recover an in-flight run.
@@ -196,6 +202,38 @@ func (s ReplayState) Snapshot(status, reason string, approvalPending bool) *even
 	return events.NewStateSnapshotEvent(state)
 }
 
+// delegationCard is what the server itself put on the card of a call that
+// starts a sub-agent: its agent and tool names and its grant key, nothing the
+// model wrote. Without them the reader would approve unnamed tools. nil for
+// any other tool, whose payload holds the call's arguments.
+func delegationCard(tool, confirmation any) map[string]any {
+	name, _ := tool.(string)
+	if name != "Agent" && !strings.HasPrefix(name, "delegate_") {
+		return nil
+	}
+	raw, err := json.Marshal(confirmation)
+	if err != nil {
+		return nil
+	}
+	var c struct {
+		Payload struct {
+			Agent    string   `json:"agent"`
+			Plugin   string   `json:"plugin"`
+			Tools    []string `json:"tools"`
+			PerCall  bool     `json:"perCall"`
+			GrantKey string   `json:"grantKey"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(raw, &c) != nil || c.Payload.GrantKey == "" {
+		return nil
+	}
+	card := map[string]any{"agent": c.Payload.Agent, "tools": c.Payload.Tools, "perCall": c.Payload.PerCall, "grantKey": c.Payload.GrantKey}
+	if c.Payload.Plugin != "" {
+		card["plugin"] = c.Payload.Plugin
+	}
+	return card
+}
+
 // InterruptsWithoutArguments returns the interrupts as a reader without the
 // KB's seeCitations capability sees them: a tool approval names the tool and
 // keeps its ids, but neither the call's arguments nor the confirmation's
@@ -219,6 +257,9 @@ func InterruptsWithoutArguments(in []types.Interrupt) []types.Interrupt {
 			kept := map[string]any{}
 			if call, ok := request["originalFunctionCall"].(map[string]any); ok {
 				kept["originalFunctionCall"] = map[string]any{"id": call["id"], "name": call["name"], "args": map[string]any{}}
+			}
+			if card := delegationCard(it.Metadata["tool"], request["toolConfirmation"]); card != nil {
+				kept["toolConfirmation"] = map[string]any{"payload": card}
 			}
 			meta["request"] = kept
 		} else {

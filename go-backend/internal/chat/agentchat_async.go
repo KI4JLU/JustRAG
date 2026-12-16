@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
@@ -182,6 +183,14 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			if err := checkAttachmentOwners(ctx, tx, sc.UserID, props.attachmentIDs); err != nil {
 				return "", err
 			}
+			if props.retryID != "" {
+				retry, err := claimFailedRun(ctx, tx, chatID, props.retryID)
+				if err != nil {
+					return "", err
+				}
+				hooks.retry, parentID = retry, retry.parentRunID
+				return retry.questionID, nil
+			}
 			return h.admitAgentQuestion(ctx, tx, chatID, question, hooks, props)
 		}
 		event := usage.Event{KbID: sc.KBID, UserID: sc.UserID, APIKeyID: auth.APIKeyIDFromContext(ctx), Surface: usage.SurfaceWeb}
@@ -207,7 +216,11 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 					}
 				}
 			}
+			hooks.resumed = parent.Interrupts
 			bindScriptAnswers(parent, in.Resume, msg)
+			if err := bindQuestionAnswers(parent, in.Resume, msg); err != nil {
+				return "", err
+			}
 			if grant {
 				if err := grantCodeApproval(ctx, tx, sc, props.agent, parent, in.Resume); err != nil {
 					return "", err
@@ -226,8 +239,26 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 		run := adkbridge.Run{ID: in.RunID, AppName: agentChatApp, ThreadID: turn.ChatID, UserID: sc.UserID, KBID: sc.KBID}
 		runID, err := h.d.Runs.StartForTurn(ctx, tx, run, turn.ID, parentID)
 		state := agui.ReplayState{RunID: runID, ParentRunID: parentID}
+		if err == nil && hooks.retry != nil {
+			if err := hooks.retry.takeOver(ctx, tx, sc, turn, runID); err != nil {
+				return state, err
+			}
+			if hooks.retry.continues {
+				msg.Parts = []*genai.Part{genai.NewPartFromText(retryInstruction)}
+			}
+			// The decisions already made stay on their calls.
+			old := hooks.retry.state
+			state.ToolDecisions, state.QuestionReplies, state.AutoApprovedToolCallIDs = old.ToolDecisions, old.QuestionReplies, old.AutoApprovedToolCallIDs
+		}
 		if props.resumeAnswer {
 			state.ToolDecisions = claimedToolDecisions(in.Resume, msg)
+			state.QuestionReplies = questionReplies(msg)
+			// The resumed run starts from the pause's checkpoint, also when it
+			// fails before its first own one.
+			if _, err := tx.Exec(ctx, `UPDATE chat_turns SET agent_code_resume=(SELECT t.agent_code_resume FROM chat_turns t
+				JOIN agent_runs r ON r.chat_turn_id=t.id WHERE r.id=$2) WHERE id=$1`, turn.ID, parentID); err != nil {
+				return state, fmt.Errorf("carry pause checkpoint: %w", err)
+			}
 		}
 		return state, err
 	}
@@ -235,14 +266,28 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 }
 
 func (h *AgentChatHandler) prepareAgentMessage(ctx context.Context, sc adkbridge.Scope, in *types.RunAgentInput, props agentChatProps, hooks *agentChatHooks) (*genai.Content, error) {
-	if props.regenerateID == "" {
+	question := props.regenerateID
+	if props.retryID != "" {
+		if props.agent == nil {
+			return nil, &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_message_anchor"}
+		}
+		err := h.d.Store.pool.QueryRow(ctx, `SELECT parent_message_id::text FROM messages WHERE chat_id=$1 AND id=$2 AND role='ai' AND parent_message_id IS NOT NULL`,
+			in.ThreadID, props.retryID).Scan(&question)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, &agui.InputError{Status: http.StatusConflict, Code: "message_anchor_changed"}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read failed agent answer: %w", err)
+		}
+	}
+	if question == "" {
 		return agui.PrepareInput(ctx, agentChatApp, h.d.Sessions, h.d.Runs, sc, in)
 	}
 	var text string
 	var attached bool
 	err := h.d.Store.pool.QueryRow(ctx, `SELECT content,parent_message_id,
 		EXISTS (SELECT 1 FROM message_attachments WHERE message_id=m.id)
-		FROM messages m WHERE chat_id=$1 AND id=$2 AND role='user'`, in.ThreadID, props.regenerateID).
+		FROM messages m WHERE chat_id=$1 AND id=$2 AND role='user'`, in.ThreadID, question).
 		Scan(&text, &hooks.parentMsgID, &attached)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, &agui.InputError{Status: http.StatusNotFound, Code: "question_not_found"}
@@ -339,14 +384,18 @@ func agentResumeQuestion(ctx context.Context, tx pgx.Tx, chatID string, run adkb
 }
 
 func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.Snapshot, sink *chatturn.Sink, sc adkbridge.Scope,
-	in types.RunAgentInput, msg *genai.Content, props agentChatProps, reader SiteConfigReader, searcher vector.Searcher, hooks *agentChatHooks) error {
+	in types.RunAgentInput, msg *genai.Content, props agentChatProps, reader SiteConfigReader, searcher vector.Searcher, hooks *agentChatHooks) (failed error) {
 	sc.ChatID, in.ThreadID, in.RunID = turn.ChatID, turn.ChatID, turn.AGUI.RunID
 	hooks.threadID = turn.ChatID
 	started := time.Now()
+	if props.retry = hooks.retry; props.retry != nil {
+		// It goes on where the answer model stood, without a new retrieval.
+		props.resumeAnswer = props.retry.continues
+	}
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
-	emit := agentEventSink(sink)
+	emit := agentEventSink(sink, hooks.resumed...)
 	props.contextEmit = emit
 	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
 	if retriever != nil {
@@ -358,7 +407,8 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 			if err == nil && (!allowed || kbID != sc.KBID) {
 				err = chatturn.ErrAccessDenied
 			}
-			if err != nil {
+			// A sub-agent out of time ends alone; a cancelled turn ends anyway.
+			if err != nil && ctx.Err() == nil {
 				// Tool dispatch normally turns an error into a model-visible result.
 				// Cancel the entire invocation so it cannot make another model call.
 				stop(err)
@@ -392,7 +442,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if props.agent != nil {
 		props.codeEnabled = h.codeAvailable(ctx, props.agent)
 	}
-	budget = codeTurnBudget(budget, props.codeEnabled)
+	budget = subagentBudget(codeTurnBudget(budget, props.codeEnabled), props.agent)
 	if budget > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, budget, chatturn.ErrTimeout)
@@ -407,7 +457,11 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		if len(live) > 0 {
 			props.plugins = &pluginTurn{store: h.d.Store, plugins: live, chat: turn.ChatID, user: sc.UserID}
 			if len(in.Resume) == 0 {
-				words := strings.Fields(contentTextOf(msg))
+				text := contentTextOf(msg)
+				if props.retry != nil {
+					text = props.retry.question
+				}
+				words := strings.Fields(text)
 				if len(words) > 0 && strings.HasPrefix(words[0], "/") {
 					props.plugins.slash = strings.TrimPrefix(words[0], "/")
 				}
@@ -419,6 +473,17 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		if err != nil {
 			return err
 		}
+		props.progress = &turnProgress{store: h.d.Store, turnID: turn.ID, book: book, files: codeTurn}
+		if props.retry != nil {
+			props.progress.worked = props.retry.prior.WorkedMs
+		}
+		progress := props.progress
+		progress.save(ctx, true)
+		defer func() {
+			if failed != nil {
+				h.keepUnfinished(ctx, turn, sc.UserID, progress)
+			}
+		}()
 	}
 	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, true)
 	if err != nil {
@@ -427,6 +492,9 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, emit)
 	if cause := context.Cause(ctx); cause != nil {
 		return cause
+	}
+	if errors.Is(err, adkbridge.ErrModelSilent) {
+		return fmt.Errorf("%w: %w", chatturn.ErrTimeout, err)
 	}
 	if err != nil {
 		return err
@@ -437,6 +505,9 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		toolName, _ := in.Metadata["tool"].(string)
 		entry := adkbridge.OpenInterrupt{Tool: toolName, ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID}
 		bindScriptInterrupt(&entry, in.Metadata["request"])
+		if err := bindQuestionInterrupt(&entry, in.Metadata, props.language); err != nil {
+			return err
+		}
 		pending = append(pending, entry)
 		interrupts[i].ExpiresAt = expires
 		if sc.AgentID != "" && in.Reason == "tool_approval" {
@@ -460,7 +531,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		outputs = codeTurn.Outputs()
 	}
 	if sc.AgentID != "" {
-		if len(interrupts) > 0 && interrupts[0].Reason == "tool_approval" {
+		if pausedInAnswer(interrupts) {
 			checkpoint = &codeResume{Outputs: outputs, Sources: sources, WebUses: props.webUses}
 			for _, p := range pending {
 				checkpoint.Tools = append(checkpoint.Tools, p.Tool)
@@ -480,6 +551,10 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 			reasoning = &out.Reasoning
 		}
 		if checkpoint != nil {
+			var err error
+			if checkpoint.Outputs, err = keptOutputs(ctx, tx, sc.UserID, checkpoint.Outputs); err != nil {
+				return err
+			}
 			// Serialize publishing the checkpoint with orphan deletion's row lock.
 			if err := checkAttachmentOwners(ctx, tx, sc.UserID, codeOutputIDs(checkpoint.Outputs)); err != nil {
 				return err
@@ -488,9 +563,17 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 				return err
 			}
 		}
+		kept, err := keptOutputs(ctx, tx, sc.UserID, outputs)
+		if err != nil {
+			return err
+		}
 		steps, err := answerSteps(ctx, tx, turn.ChatID, &answerID)
 		if err != nil {
 			return err
+		}
+		content := out.Text
+		if len(interrupts) == 0 {
+			content, steps = answerOrLastNote(content, steps)
 		}
 		worked := workedStep(started)
 		prior, err := pausedWorkedMs(ctx, tx, answerID)
@@ -498,8 +581,22 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 			return err
 		}
 		worked.DurationMs += prior
+		if props.retry != nil {
+			worked.DurationMs += props.retry.prior.WorkedMs
+		}
+		if sc.AgentID != "" {
+			if err := dropToolResults(ctx, tx, turn.ChatID); err != nil {
+				return err
+			}
+		}
+		if checkpoint == nil && sc.AgentID != "" {
+			// Only a paused or an unfinished answer is gone on with.
+			if _, err := tx.Exec(ctx, `UPDATE chat_turns SET agent_code_resume=NULL WHERE id=$1`, turn.ID); err != nil {
+				return err
+			}
+		}
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
-			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: codeOutputIDs(outputs),
+			ChatID: turn.ChatID, Content: content, Sources: sources, Reasoning: reasoning, AttachmentIDs: codeOutputIDs(kept),
 			Trajectory: append(steps, worked),
 		}, nil, nil); err != nil {
 			return err
@@ -508,9 +605,22 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	}, interrupts, outputs)
 }
 
-func agentEventSink(sink *chatturn.Sink) agui.Emit {
-	filter := newAgentChatCitationFilter()
+// agentEventSink emits a turn's events, filtered for readers without
+// citations and without file content; resumed are the interrupts the turn
+// answers, whose calls it finishes without starting them again. It is safe
+// for concurrent use: sub-agents emit their steps in parallel, and the
+// filters keep state between events.
+func agentEventSink(sink *chatturn.Sink, resumed ...adkbridge.OpenInterrupt) agui.Emit {
+	filter, trim := newAgentChatCitationFilter(), newWorkspaceFilter(resumed...)
+	for _, p := range resumed {
+		filter(events.NewToolCallStartEvent(p.ToolCallID, p.Tool))
+	}
+	var mu sync.Mutex
+	var interim bool // the text so far moved into the steps (agui.InterimTextEvent)
 	return func(ev events.Event) error {
+		mu.Lock()
+		defer mu.Unlock()
+		ev = trim(ev)
 		restricted := filter(ev)
 		for _, prefix := range restricted[:max(0, len(restricted)-1)] {
 			f := chatturn.Frame{Data: prefix, WithoutCitationsOnly: true}
@@ -534,6 +644,15 @@ func agentEventSink(sink *chatturn.Sink) agui.Emit {
 			if f.ProjectedText == nil {
 				f.ProjectedText = &chatturn.TextUpdate{}
 			}
+		}
+		// The saved text is replaced only once more text comes: a turn that ends
+		// before that keeps its last message.
+		if text.Text != "" && interim {
+			interim = false
+			text.Replace, f.ProjectedText.Replace = true, true
+		}
+		if e, ok := ev.(*events.CustomEvent); ok && e.Name == agui.InterimTextEvent {
+			interim = true
 		}
 		return sink.Emit(f, text)
 	}

@@ -6,10 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
@@ -45,7 +45,7 @@ func (a scriptApproval) grantKey() string {
 // request comes from ADK's server-authored confirmation event, including when
 // the ADK value is still a struct and has not round-tripped through JSON.
 func bindScriptInterrupt(entry *adkbridge.OpenInterrupt, request any) {
-	if strings.HasPrefix(entry.Tool, delegateToolPrefix) {
+	if isDelegation(entry.Tool) {
 		// The server's grant key, never one from the client.
 		if key, _ := delegateCard(request); strings.HasPrefix(key, entry.Tool+":") {
 			entry.GrantKey = key
@@ -79,7 +79,7 @@ func bindScriptInterrupt(entry *adkbridge.OpenInterrupt, request any) {
 // PrepareInput discarded any grant identity supplied by the client.
 func bindScriptAnswers(parent adkbridge.Run, entries []types.ResumeEntry, msg *genai.Content) {
 	for _, p := range parent.Interrupts {
-		if strings.HasPrefix(p.Tool, delegateToolPrefix) {
+		if isDelegation(p.Tool) {
 			bindDelegateAnswer(p, entries, msg)
 			continue
 		}
@@ -177,7 +177,8 @@ func (h *AgentChatHandler) scriptTool(props *agentChatProps, skills map[string]i
 		}
 		return scriptApproval{SkillScript: in, PluginID: s.plugin, Plugin: name, Commit: s.commit, Command: displayCommand(in.Path, in.Args), Script: preview, Size: len(body), Truncated: len(body) > len(preview)}, s, nil
 	}
-	spec := adkbridge.ToolSpec{Name: skillScriptTool, Description: "Run a live skill’s Python script with positional arguments and optional standard input. Write outputs in /work/out.",
+	spec := adkbridge.ToolSpec{Name: skillScriptTool, Timeout: 5 * time.Minute, // as code_exec
+		Description:       "Run a live skill’s Python script with positional arguments and optional standard input. Write outputs in /work/out.",
 		InputSchema:       json.RawMessage(`{"type":"object","additionalProperties":false,"required":["skill","path"],"properties":{"skill":{"type":"string"},"path":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"stdin":{"type":"string"}}}`),
 		ExternalArguments: true, Policy: adkbridge.ToolPolicy{Approval: adkbridge.ApprovalAlways, RequiresRole: adkbridge.RoleNone, SideEffect: adkbridge.SideEffectNone},
 		ApprovalRequest: func(ctx agent.Context, args any) (string, any, error) {
@@ -202,11 +203,7 @@ func (h *AgentChatHandler) scriptTool(props *agentChatProps, skills map[string]i
 			return mcp.ToolResult{}, err
 		}
 		files := maps.Clone(s.Files)
-		definition := s.Definition
-		if definition == "" {
-			definition = fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n%s", s.Name, quoteYAML(s.Description), s.Body)
-		}
-		files["SKILL.md"] = definition
+		files["SKILL.md"] = skillDefinition(s)
 		output, err := h.d.CodeExecutor.RunSkill(ctx, card.SkillScript, files)
 		return mcp.ToolResult{Text: output}, err
 	})

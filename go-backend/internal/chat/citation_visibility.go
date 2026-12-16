@@ -468,6 +468,10 @@ func redactTrajectory(e TrajectoryEvent, keep map[int]bool) TrajectoryEvent {
 	}
 	e.RefinedText = stripCitationMarkersExcept(e.RefinedText, keep)
 	e.Text = stripCitationMarkersExcept(e.Text, keep)
+	// The task list is the agent's own words, like its thinking; stripped
+	// of every marker, as the wire strips it (redactTodoArgs).
+	e.Todos = redactTodos(e.Todos)
+	e.Questions = redactQuestionTexts(e.Questions)
 	if e.Diff != nil {
 		e.Diff = redactRefineDiff(e.Diff, keep)
 	}

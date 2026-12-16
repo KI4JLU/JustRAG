@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/tool"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
@@ -177,6 +179,7 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	remote := connectorID("always_ask")
 	root.turns = [][]ai.StreamChunk{
 		toolTurn("load_skill", "read", `{"name":"deadlines","resource":"calendar.txt"}`),
+		toolTurn(readToolName, "file", `{"file_path":"/skills/deadlines/SKILL.md","limit":2}`),
 		toolTurn(child, "delegate", `{"request":"When?"}`),
 		toolTurn("load_skill", "nested-skill", `{"name":"deadlines"}`),
 		agentTextTurn("child answer" + padding),
@@ -194,7 +197,7 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	contextPath := "/api/chats/" + f.chatID + "/context"
 	before := pluginContext(t, f, contextPath, nil)
 	require.Empty(t, before.Compactions)
-	require.Equal(t, 2, before.Calls)
+	require.Equal(t, 3, before.Calls)
 	require.InDelta(t, 12.5, before.Shares.Tools, 1)          // two capped 8 KiB responses in the default window
 	require.GreaterOrEqual(t, before.Shares.Instructions, 15) // shared 8 KiB instructions and slash-loaded 12 KiB skill
 	require.Zero(t, before.Shares.KB)
@@ -212,7 +215,7 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	require.Contains(t, wire, "Friday")
 	require.EqualValues(t, 2, calls.Load(), wire)
 	reqs := root.requests()
-	require.Len(t, reqs, 9)
+	require.Len(t, reqs, 10)
 	modelInput, err := json.Marshal(reqs)
 	require.NoError(t, err)
 	require.NotContains(t, string(modelInput), "demo-token")
@@ -223,14 +226,23 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 		request      int
 		call, prefix string
 	}{
-		{1, "read", "March"}, {3, "nested-skill", "Use the semester calendar."}, {4, "delegate", "child answer"},
-		{6, "lookup1", "Friday"}, {7, "lookup2", "Friday"},
+		{1, "read", "March"}, {4, "nested-skill", "Use the semester calendar."}, {5, "delegate", "child answer"},
+		{7, "lookup1", "Friday"}, {8, "lookup2", "Friday"},
 	} {
 		requireCappedPluginResult(t, reqs[result.request], result.call, result.prefix)
 	}
+	// Read sees the skill's SKILL.md at its base directory, numbered like cat -n,
+	// and the skill list names that directory.
+	file := slices.IndexFunc(reqs[2].Messages, func(m ai.ChatMessage) bool { return m.Role == "tool" && m.ToolCallID == "file" })
+	require.GreaterOrEqual(t, file, 0)
+	require.Contains(t, reqs[2].Messages[file].Content, `     1\t---\n     2\tname: deadlines\n[Lines 1–2 of `)
+	require.Contains(t, string(modelInput), "base directory /skills/deadlines")
+	var reads int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM harness_plugin_events WHERE chat_id=$1 AND kind='agent.skill_load' AND details->>'resource'='SKILL.md'`, f.chatID).Scan(&reads))
+	require.Equal(t, 1, reads)
 	finalContext := pluginContext(t, f, contextPath, nil)
 	require.GreaterOrEqual(t, finalContext.Shares.Tools, 12) // both capped connector calls
-	require.Contains(t, reqs[8].Messages[len(reqs[8].Messages)-1].Content, "Use the final weekday.")
+	require.Contains(t, reqs[9].Messages[len(reqs[9].Messages)-1].Content, "Use the final weekday.")
 
 	raw, _ := json.Marshal(reqs[0].Messages)
 	require.Contains(t, string(raw), "Use the semester calendar.")
@@ -240,8 +252,16 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 		SELECT count(*), count(*) FILTER (WHERE COALESCE(step->>'query','') = '')
 		FROM messages m, jsonb_array_elements(m.trajectory) step
 		WHERE m.chat_id=$1 AND m.role='ai' AND step->>'stage'=$2`, f.chatID, AgentSkillLoadStage).Scan(&skillSteps, &unnamed))
-	require.Equal(t, 2, skillSteps) // "Calendar ready" and "Friday" each loaded "deadlines" once; the paused answer loaded none
+	// "Calendar ready" and "Friday" each loaded "deadlines" once, the first one's sub-agent too (nested); the paused answer loaded none.
+	require.Equal(t, 3, skillSteps)
 	require.Zero(t, unnamed)
+	// The Read call is a tool step named by its path, with its result.
+	var readSteps int
+	require.NoError(t, f.pool.QueryRow(ctx, `
+		SELECT count(*) FROM messages m, jsonb_array_elements(m.trajectory) step
+		WHERE m.chat_id=$1 AND m.role='ai' AND step->>'reason'='Read' AND step->>'tool_call_id'='file'
+		  AND (step->>'decision'='agent_tool_call_result' OR (step->>'decision'='agent_tool_call' AND step->>'query'='/skills/deadlines/SKILL.md'))`, f.chatID).Scan(&readSteps))
+	require.Equal(t, 2, readSteps)
 	var timed int
 	require.NoError(t, f.pool.QueryRow(ctx, `
 		SELECT count(*) FROM messages m, jsonb_array_elements(m.trajectory) step
@@ -255,7 +275,7 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	var protocol protocolPage
 	require.NoError(t, json.Unmarshal([]byte(wire), &protocol))
 	require.Equal(t, 2, protocol.Steps[id+"/study"])
-	require.Equal(t, 7, protocol.Steps["atlas"])
+	require.Equal(t, 8, protocol.Steps["atlas"])
 	var pluginEvents []string
 	for _, event := range protocol.Events {
 		if event.Type == contextCompactionType || strings.HasPrefix(event.Type, "agent.subagent_") || event.Type == "agent.skill_load" {
@@ -264,8 +284,8 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	}
 	actor := id + "/study"
 	require.Equal(t, []string{
-		"agent.skill_load atlas", "agent.skill_load atlas", "agent.subagent_start " + actor,
-		"agent.skill_load " + actor, "agent.subagent_end " + actor, contextCompactionType + " atlas", "agent.skill_load atlas",
+		"agent.skill_load atlas", "agent.skill_load atlas", "agent.skill_load atlas", "agent.subagent_start " + actor,
+		"agent.skill_load " + actor, "agent.subagent_step " + actor, "agent.subagent_end " + actor, contextCompactionType + " atlas", "agent.skill_load atlas",
 	}, pluginEvents)
 	// This agent has spent both reserved steps. Atlas can still answer.
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "Try again"))
@@ -288,6 +308,22 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	require.Contains(t, wire, "Available")
 	require.NotContains(t, wire, `"reason":"tool_approval"`)
 	require.EqualValues(t, 3, calls.Load())
+	// Agent starts the plugin's sub-agent by its name, with its own instructions and nested steps.
+	setTurns(toolTurn(agentToolName, "bad-type", `{"description":"Frist","prompt":"When?","subagent_type":"nobody"}`),
+		toolTurn(agentToolName, "by-name", `{"description":"Frist","prompt":"When?","subagent_type":"study"}`),
+		toolTurn("load_skill", "by-name-skill", `{"name":"deadlines"}`), agentTextTurn("In March"), agentTextTurn("March it is"))
+	asked := len(root.requests())
+	resp, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "Ask the study agent"))
+	require.Contains(t, wire, "March it is")
+	reqs = root.requests()[asked:]
+	require.Len(t, reqs, 5)
+	raw, _ = json.Marshal(reqs[1].Messages)
+	require.Contains(t, string(raw), "Available: general-purpose, study.")
+	require.Contains(t, reqs[2].Messages[0].Content, "Calculate carefully.")
+	raw, _ = json.Marshal(reqs[4].Messages)
+	require.Contains(t, string(raw), "In March")
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM messages m, jsonb_array_elements(m.trajectory) step
+		WHERE m.chat_id=$1 AND step->>'parent_call_id'='by-name' AND step->>'stage'=$2`, resp.Header.Get("X-Chat-Id"), AgentSkillLoadStage))
 	// A slash command is an instruction even when the answer prompt includes a KB floor.
 	input := agentUserMsg("", "/deadlines help")
 	input["forwardedProps"] = map[string]any{"kbId": f.kbID}
@@ -389,7 +425,15 @@ func testPluginDispatchRevocation(t *testing.T, h *AgentChatHandler, user, id, f
 	props := agentChatProps{plugins: turn, agent: &def, steps: &agentSteps{}}
 	catalog, err := h.addPluginTools(ctx, &props, adkbridge.NewModel(&agentFakeClient{}, "model"), nil)
 	require.NoError(t, err)
-	require.Len(t, catalog, 3)
+	// The workspace tools do not depend on a plugin.
+	catalog = slices.DeleteFunc(catalog, func(tl tool.Tool) bool { return workspaceTool(tl.Name()) })
+	// Read, Glob, Grep, load_skill, the connector and the sub-agent.
+	require.Len(t, catalog, 6)
+	args := map[string]map[string]any{
+		readToolName: {"file_path": "/skills/deadlines/SKILL.md"},
+		globToolName: {"pattern": "*", "path": "/skills/deadlines"},
+		grepToolName: {"pattern": "x", "path": "/skills/" + id + "/deadlines"},
+	}
 	// No pending confirmation: every tool first checks for a denial.
 	scoped := fakeApprovalContext{StrictContextMock: agent.NewStrictContextMock(adkbridge.WithScope(ctx, adkbridge.Scope{UserID: user, AgentID: "atlas"}))}
 	const sources = `UPDATE site_configs SET value=$1 WHERE key='agent_plugin_allowed_sources'`
@@ -414,7 +458,11 @@ func testPluginDispatchRevocation(t *testing.T, h *AgentChatHandler, user, id, f
 				if tc.connectorOnly && !strings.HasPrefix(tool.Name(), "mcp_") {
 					continue
 				}
-				out, err := tool.(nestedTool).Run(&scoped, map[string]any{"name": "deadlines"})
+				in, ok := args[tool.Name()]
+				if !ok {
+					in = map[string]any{"name": "deadlines"}
+				}
+				out, err := tool.(nestedTool).Run(&scoped, in)
 				require.NoError(t, err)
 				require.Equal(t, errPluginRevoked.Msg, out["error"], tool.Name())
 			}

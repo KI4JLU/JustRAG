@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"time"
 
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/model"
@@ -32,6 +34,8 @@ type ToolSpec struct {
 	Description       string
 	InputSchema       json.RawMessage
 	Policy            ToolPolicy
+	// Timeout bounds one call; 0 is DefaultToolTimeout.
+	Timeout time.Duration
 }
 
 // ErrForbiddenTool wraps every policy refusal at dispatch.
@@ -48,6 +52,9 @@ func NewTool(spec ToolSpec, dispatch DispatchFunc) tool.Tool {
 	if spec.Policy == (ToolPolicy{}) {
 		spec.Policy = PolicyFor(spec.Name)
 	}
+	if spec.Timeout <= 0 {
+		spec.Timeout = DefaultToolTimeout
+	}
 	return &dispatchTool{spec: spec, dispatch: dispatch}
 }
 
@@ -60,7 +67,7 @@ func RegistryTools(reg *mcp.Registry, kbID string, names []string) ([]tool.Tool,
 		if !ok {
 			return nil, fmt.Errorf("adkbridge: unknown tool %q", n)
 		}
-		out = append(out, NewTool(ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: PolicyFor(n)},
+		out = append(out, NewTool(ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: PolicyFor(n), Timeout: t.Timeout},
 			func(ctx context.Context, kbID, name string, args json.RawMessage) (mcp.ToolResult, error) {
 				return reg.Dispatch(ctx, kbID, name, args)
 			}))
@@ -213,9 +220,10 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 	if err != nil {
 		return mcp.ToolResult{}, err
 	}
-	if args == nil {
-		args = map[string]any{}
-	}
+	// A copy: the callbacks around the call keep the model's own arguments.
+	own := map[string]any{}
+	maps.Copy(own, args)
+	args = own
 	// Never trust ids from the model: a prompt-injected document could
 	// otherwise point a tool at another KB or chat.
 	if !t.spec.ExternalArguments {
@@ -225,12 +233,21 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 	if err != nil {
 		return mcp.ToolResult{}, fmt.Errorf("adkbridge: marshal args for %q: %w", t.spec.Name, err)
 	}
+	callCtx, cancel := context.WithTimeout(ctx, WorkTime(ctx, t.spec.Timeout))
+	defer cancel()
 	if t.spec.Authorize != nil {
-		if err := t.spec.Authorize(ctx); err != nil {
+		if err := t.spec.Authorize(callCtx); err != nil {
 			return mcp.ToolResult{}, err
 		}
 	}
-	return t.dispatch(ctx, sc.KBID, t.spec.Name, raw)
+	res, err := t.dispatch(callCtx, sc.KBID, t.spec.Name, raw)
+	if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
+		if _, ok := visibleMsg(err); !ok {
+			logctx.From(ctx).Warn("adkbridge: tool timed out", "tool", t.spec.Name, "error", err)
+			err = &mcp.VisibleError{Msg: "The tool took too long and was stopped. Go on without it or try a smaller request."}
+		}
+	}
+	return res, err
 }
 
 // injectScopeIDs overwrites kb_id and chat_id with the scope's values; ids

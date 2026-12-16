@@ -76,6 +76,8 @@ type AgentChatDeps struct {
 	// offers it.
 	ConfluenceConns ConfluenceConnections
 	Library         LibraryAdder // may be nil
+	// LibraryFiles backs SendUserFile; nil leaves the tool out.
+	LibraryFiles LibraryFileSaver
 	// Files counts a KB's files (empty KB → no_files); nil skips the check.
 	Files *files.PGStore
 	// FileDates resolves source files' dates for the retrieval (as the
@@ -397,7 +399,12 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	}
 	slices.Sort(allowed)
 	maxToolCalls, _ := agentTurnLimits(ctx, reader)
+	if props.agent != nil {
+		maxToolCalls = maxAgentToolCalls
+	}
 	tools := h.answerTools(ctx, kbID, reader, retriever)
+	var todos *todoAllowance
+	var agents *subagentAllowance
 	var instruction string
 	if def := props.agent; def != nil {
 		instruction = def.Instruction
@@ -410,6 +417,11 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		}
 		web := h.newWebTurn(def, props)
 		tools = append(tools, h.webTools(ctx, def, web)...)
+		todos = &todoAllowance{mu: &web.mu, uses: web.uses}
+		tools = append(tools, todoWriteTool(todos), &questionTool{})
+		if props.outputs != nil && h.sendsFiles(def) {
+			tools = append(tools, h.sendFileToolFor(props.outputs))
+		}
 		if _, ok := act["web_search"]; ok {
 			switch {
 			case def.WebInvalid:
@@ -425,9 +437,15 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		}
 		tools = agentToolsAtLevels(def, tools)
 		allowed = slices.DeleteFunc(allowed, func(name string) bool { return def.ToolLevel(name) == ToolBlock })
+		props.todos = todos
+		props.subagents = newSubagentTurn(h.d.Store, props.chatID, props.contextEmit, web)
 		tools, err = h.addPluginTools(ctx, &props, baseModel, tools)
 		if err != nil {
 			return nil, err
+		}
+		if t := h.agentToolFor(&props, baseModel, web, tools); t != nil {
+			tools = append(tools, t)
+			agents = t.allowance
 		}
 		if props.resumeAnswer && !props.codeEnabled {
 			tools = append(tools, disabledCodeResume{})
@@ -436,6 +454,10 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		// definition changed) still needs a tool to resolve it.
 		for _, name := range props.resumeTools {
 			if !slices.ContainsFunc(tools, func(t tool.Tool) bool { return t.Name() == name }) {
+				if name == agui.UserQuestionTool {
+					tools = append(tools, &questionTool{resumeOnly: true})
+					continue
+				}
 				tools = append(tools, disabledConnectorResume{name: name})
 			}
 		}
@@ -446,8 +468,9 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	}
 	var answerModel model.LLM = baseModel
 	if props.steps != nil {
-		answerModel = &stepModel{LLM: baseModel, steps: props.steps}
+		answerModel = &stepModel{LLM: answerModel, steps: props.steps}
 	}
+	answerModel = &silenceModel{LLM: answerModel}
 	flow, err := NewAgentFlow(AgentFlowDeps{
 		Model:                answerModel,
 		ResumeAnswer:         props.resumeAnswer,
@@ -460,6 +483,9 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		ActDispatch:          act,
 		Available:            h.actionAvailable,
 		MaxToolCalls:         maxToolCalls,
+		Todos:                todos,
+		Agents:               agents,
+		Progress:             props.progress,
 		IncludeAnswerHistory: includeHistory,
 		Language:             props.language,
 	})
@@ -540,7 +566,7 @@ func (h *AgentChatHandler) answerTools(ctx context.Context, kbID string, reader 
 	}
 	out := []tool.Tool{adkbridge.NewTool(adkbridge.ToolSpec{
 		Name:        "kb_search",
-		Description: "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n].",
+		Description: "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n]." + citeThisAnswer,
 		InputSchema: json.RawMessage(agentKBSearchSchema),
 		Policy:      adkbridge.PolicyFor("kb_search"),
 	}, retriever.Dispatch)}
@@ -580,15 +606,23 @@ func agentToolsAtLevels(def *AgentDefinition, tools []tool.Tool) []tool.Tool {
 
 // agentChatProps holds validated request options and server-selected turn configuration.
 type agentChatProps struct {
-	parentID, regenerateID    string
+	parentID, regenerateID string
+	// retryID is the failed answer this turn retries; retry is its run, once
+	// admission claimed it.
+	retryID string
+	retry   *agentRetry
+	// progress saves the turn's sources and files while it works.
+	progress                  *turnProgress
 	plugins                   *pluginTurn
 	resumeTools               []string
 	contextEmit               agui.Emit
 	codeEnabled, resumeAnswer bool
-	steps                     *agentSteps
-	fileInstruction           string
-	attachmentIDs             []string
-	agent                     *AgentDefinition // server-selected on the independent route
+	// outputs collects the files the answer hands to the user.
+	outputs         *codeexec.Turn
+	steps           *agentSteps
+	fileInstruction string
+	attachmentIDs   []string
+	agent           *AgentDefinition // server-selected on the independent route
 	// book numbers the turn's sources: the retriever, or a bare one in a
 	// chat without a topic. The web tools cite into it.
 	book   *AgentRetriever
@@ -596,6 +630,10 @@ type agentChatProps struct {
 	// webUses counts the turn's web tool calls; restored across a pause.
 	webUses   map[string]int
 	reasoning string // low | medium | high; "" = none
+	// todos is the turn's TodoWrite allowance, shared with plugin sub-agents.
+	todos *todoAllowance
+	// subagents is what the turn's sub-agents share.
+	subagents *subagentTurn
 	language  string // a supported language, default otherwise
 }
 

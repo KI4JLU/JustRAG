@@ -1547,9 +1547,12 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		Importer:        confluence.NewImporter(agentChatConfluence, rc.infra.asynqClient),
 		ConfluenceConns: agentChatConfluence,
 		Library:         rc.filesHandler,
+		LibraryFiles:    userfiles.NewIngester(userfiles.NewStore(rc.infra.db.Main), rc.infra.stor, userFileQuota{reader: rc.chatStore}),
 		Files:           rc.filesStore,
 		FileDates:       &fileDatesAdapter{store: rc.filesStore},
 	})
+
+	installPlatformPlugins(ctx, rc.chatStore)
 
 	// Phase 2 admin UI: load configured remote MCP servers from
 	// site_configs at startup and expose status / reload endpoints so
@@ -1621,6 +1624,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("DELETE /api/admin/agent-plugins/{id}/webhook-secret", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/sync", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/activate", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/admin/agent-plugins/upload", rc.pluginUploadChain(agentChat.AdminPluginUpload))
+	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/upload", rc.pluginUploadChain(agentChat.AdminPluginUpload))
 	rc.mux.Handle("GET /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
 	rc.mux.Handle("PUT /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
 	rc.mux.Handle("GET /api/admin/agents", rc.adminChain(agentChat.AdminAgents))

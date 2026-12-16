@@ -75,7 +75,7 @@ For the admin Agent-Protokoll, read the ADK event with `actions.compaction`. It 
 
 ## Tool output
 
-Before a result enters independent agent history, the complete JSON response is limited to 16 KiB for `kb_search`, 8 KiB for `code_exec` and 8 KiB for other tools, including connector, skill and delegation results. The same caps apply to tools called inside a subagent. This includes structured fields and chunks. Oversized responses become a UTF-8-safe text preview with the original serialized byte size and a truncation notice inside the limit. The floor retrieval's rendered KB excerpt has a 16 KiB text limit. A tool call never archives a full stdout/stderr transcript here. Sizes describe the result received by the agent, after the sandbox's own stream limits. Files explicitly written by a tool follow its normal file contract.
+Before a result enters independent agent history, the complete JSON response is limited to 16 KiB for `kb_search` and the file tools (`Read`, `Glob`, `Grep`, `Bash`, which cut their own output first), 8 KiB for `code_exec` and 8 KiB for other tools, including connector, skill and delegation results. The same caps apply to tools called inside a subagent. This includes structured fields and chunks. Oversized responses become a UTF-8-safe text preview with the original serialized byte size and a truncation notice inside the limit. The floor retrieval's rendered KB excerpt has a 16 KiB text limit. A tool call never archives a full stdout/stderr transcript here. Sizes describe the result received by the agent, after the sandbox's own stream limits. Files explicitly written by a tool follow its normal file contract.
 
 ### Scripted size check
 

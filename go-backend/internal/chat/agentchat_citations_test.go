@@ -80,3 +80,23 @@ func TestAgentChatCitationFilter(t *testing.T) {
 		}
 	}
 }
+
+// A held-back tail goes out before the event that moves the text.
+func TestCitationFilterFlushesInterimText(t *testing.T) {
+	filter := newAgentChatCitationFilter()
+	var got string
+	for _, ev := range []events.Event{events.NewTextMessageContentEvent("m", "Siehe ["),
+		events.NewCustomEvent(agui.InterimTextEvent, events.WithValue(map[string]any{"toolCallId": "c"}))} {
+		for _, out := range filter(ev) {
+			switch e := out.(type) {
+			case *events.TextMessageContentEvent:
+				got += e.Delta
+			case *events.CustomEvent:
+				got += "|"
+			}
+		}
+	}
+	if got != "Siehe [|" {
+		t.Fatalf("got %q", got)
+	}
+}

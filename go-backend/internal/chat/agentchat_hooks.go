@@ -39,6 +39,10 @@ type agentChatStore interface {
 // request's retriever (whose sources the AI message carries) and the state
 // carried from TurnStarted to TurnFinished.
 type agentChatHooks struct {
+	// resumed are the interrupts a resumed turn claimed; admission sets them.
+	resumed []adkbridge.OpenInterrupt
+	// retry is the failed run a retry took over; admission sets it.
+	retry *agentRetry
 	store agentChatStore
 	usage usage.Recorder // may be nil
 	// historyChanged, when set, re-announces the chat's history state after a
@@ -165,7 +169,16 @@ func (h *agentChatHooks) storeUserMessage(ctx context.Context, sc adkbridge.Scop
 // client. An interrupted, failed or cancelled turn stores nothing more:
 // its user message is already stored.
 func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, threadID string, out agui.TurnOutput) ([]events.Event, error) {
-	if out.Status != adkbridge.RunCompleted || out.Text == "" {
+	if out.Status != adkbridge.RunCompleted {
+		return nil, nil
+	}
+	// The answer is worth more than its step list: a failed read leaves the steps out.
+	steps, err := h.store.agentAnswerSteps(ctx, threadID)
+	if err != nil {
+		logctx.From(ctx).Warn("agentchat: read answer steps", "chat_id", threadID, "error", err)
+	}
+	content, steps := answerOrLastNote(out.Text, steps)
+	if content == "" {
 		return nil, nil
 	}
 	parent, err := h.answerParent(ctx, threadID)
@@ -180,16 +193,11 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 	if h.retriever != nil {
 		sources = h.retriever.Sources()
 	}
-	// The answer is worth more than its step list: a failed read leaves the steps out.
-	steps, err := h.store.agentAnswerSteps(ctx, threadID)
-	if err != nil {
-		logctx.From(ctx).Warn("agentchat: read answer steps", "chat_id", threadID, "error", err)
-	}
 	steps = append(steps, workedStep(h.started))
 	msg, err := h.store.AddMessage(ctx, AddMessageParams{
 		ChatID:          threadID,
 		Role:            "ai",
-		Content:         out.Text,
+		Content:         content,
 		Sources:         sources,
 		Reasoning:       reasoning,
 		ParentMessageID: parent,

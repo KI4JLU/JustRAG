@@ -34,6 +34,16 @@ const ToolChunksEvent = "justrag.tool_chunks.v1"
 // emits it itself; a workflow node does, via CustomMetadata.
 const SourcesEvent = "justrag.sources.v1"
 
+// InterimTextEvent is the CUSTOM event {"toolCallId": "..."}: the assistant
+// text so far was a progress message, not the answer, because the turn goes on
+// with that tool call. The client moves the text into its step list; the
+// saved answer starts over with the text that follows.
+const InterimTextEvent = "justrag.interim_text.v1"
+
+// TodoWriteTool is the task list tool. Its call updates the list beside the
+// answer and leaves the text written before it in place.
+const TodoWriteTool = "TodoWrite"
+
 // customKey is the ADK event CustomMetadata key a node or callback sets to
 // emit generic AG-UI CUSTOM events; build its value with CustomMetadata.
 const customKey = "agui.custom"
@@ -86,8 +96,9 @@ type Translator struct {
 	custom       map[string]any
 }
 
-// Output returns what the client received so far: the assistant text
-// (separate messages joined by a blank line), the reasoning, and the last
+// Output returns what the client received so far: the assistant text since the
+// last tool call (InterimTextEvent; separate messages joined by a blank line),
+// the reasoning, and the last
 // value of each CUSTOM event by name.
 func (t *Translator) Output() (text, reasoning string, custom map[string]any) {
 	return t.outText.String(), t.outReasoning.String(), maps.Clone(t.custom)
@@ -388,6 +399,10 @@ func (t *Translator) call(fc *genai.FunctionCall) error {
 		in := types.Interrupt{ID: fc.ID, Reason: "tool_approval", Metadata: types.Metadata{"request": fc.Args}}
 		if orig, err := toolconfirmation.OriginalCallFrom(fc); err == nil && orig != nil {
 			in.ToolCallID = orig.ID
+			if orig.Name == UserQuestionTool {
+				t.interrupts = append(t.interrupts, questionInterrupt(in, fc))
+				return nil
+			}
 			in.Message = fmt.Sprintf("Approve calling %s?", orig.Name)
 			in.Metadata["tool"] = orig.Name
 		}
@@ -399,6 +414,12 @@ func (t *Translator) call(fc *genai.FunctionCall) error {
 	args, err := json.Marshal(fc.Args)
 	if err != nil {
 		return err
+	}
+	if t.outText.Len() > 0 && fc.Name != TodoWriteTool {
+		t.outText.Reset()
+		if err := t.emit(events.NewCustomEvent(InterimTextEvent, events.WithValue(map[string]any{"toolCallId": fc.ID}))); err != nil {
+			return err
+		}
 	}
 	if err := t.emit(events.NewToolCallStartEvent(fc.ID, fc.Name)); err != nil {
 		return err

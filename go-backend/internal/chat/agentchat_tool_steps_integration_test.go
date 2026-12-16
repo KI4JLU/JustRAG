@@ -30,8 +30,9 @@ func TestAnswerStepsReadsTheTurnsCalls(t *testing.T) {
 			agentChatApp, f.userID, id, eventID, at.Add(offset), body)
 		require.NoError(t, err)
 	}
-	insert("a", 0, `{"content":{"parts":[{"text":"x"},{"thought":true,"text":"Ich suche."},{"thought":"yes","text":"no"},{"functionCall":{"id":"c1","name":"web_search","args":{"query":"Wetter"}}}]}}`)
+	insert("a", 0, `{"content":{"role":"model","parts":[{"text":"x"},{"thought":true,"text":"Ich suche."},{"thought":"yes","text":"no"},{"functionCall":{"id":"c1","name":"web_search","args":{"query":"Wetter"}}}]}}`)
 	insert("b", time.Millisecond, `{"content":{"parts":[{"functionResponse":{"id":"c1","name":"web_search","response":{"result":"ok"}}}]}}`)
+	insert("d", -time.Millisecond, `{"output":"node","content":{"role":"model","parts":[{"text":"node"}]}}`)
 	insert("c", 2*time.Millisecond, `{"content":"not parts"}`)
 	_, err := f.pool.Exec(ctx, `INSERT INTO harness_plugin_events(chat_id,actor,kind,details,ts) VALUES($1,'atlas','agent.skill_load','{"skill":"wetter"}',$2)`, id, at.Add(-time.Millisecond))
 	require.NoError(t, err)
@@ -41,6 +42,7 @@ func TestAnswerStepsReadsTheTurnsCalls(t *testing.T) {
 	require.Equal(t, []TrajectoryEvent{
 		{Stage: AgentSkillLoadStage, Step: 1, Query: "wetter"},
 		{Stage: trajectoryStageReasoning, Text: "Ich suche."},
+		{Stage: AgentNoteStage, Text: "Hello!\n\nx", ToolCallID: "c1"},
 		{Stage: "decision", Decision: "agent_tool_call", Reason: "web_search", Query: "Wetter", ToolCallID: "c1"},
 		{Stage: "decision", Decision: "agent_tool_call_result", Reason: "web_search", ToolCallID: "c1"},
 	}, steps)

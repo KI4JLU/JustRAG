@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -12,12 +13,13 @@ import (
 	"google.golang.org/adk/v2/tool/toolconfirmation"
 	"google.golang.org/adk/v2/workflow"
 
+	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/chatturn"
 )
 
 // answerStepsSQL lists what an agent answer did, in order: the skills it
-// loaded (harness_plugin_events) and the parts of its ADK events that think,
-// call a tool or carry a tool's result. The window starts at the turn's question:
+// loaded and what its sub-agents did (harness_plugin_events), and the parts of its ADK events that think,
+// speak, call a tool or carry a tool's result. The window starts at the turn's question:
 // the last user message before the answer row ($2), or the chat's last one
 // while no answer row exists. It ends at the next question, if there is one.
 const answerStepsSQL = `
@@ -34,7 +36,13 @@ SELECT kind, payload FROM (
 	SELECT 'skill' AS kind, e.ts, e.id::text AS id, 0::bigint AS pos, to_jsonb(e.details->>'skill') AS payload
 	FROM harness_plugin_events e CROSS JOIN q
 	WHERE e.chat_id = $1::uuid AND e.kind = 'agent.skill_load'
+	  AND e.actor = (SELECT c.harness_agent_id FROM chats c WHERE c.id = $1::uuid)
 	  AND COALESCE(e.details->>'resource', '') = '' AND e.ts >= q.since AND (q.until IS NULL OR e.ts < q.until)
+	UNION ALL
+	SELECT e.kind, e.ts, e.id::text, 0::bigint, e.details
+	FROM harness_plugin_events e CROSS JOIN q
+	WHERE e.chat_id = $1::uuid AND e.kind IN ('` + subagentStepKind + `', '` + subagentEndKind + `')
+	  AND e.ts >= q.since AND (q.until IS NULL OR e.ts < q.until)
 	UNION ALL
 	SELECT 'part', e.ts, e.id, p.pos, p.part
 	FROM adk_events e CROSS JOIN q
@@ -43,12 +51,13 @@ SELECT kind, payload FROM (
 	WHERE e.app_name = $3 AND e.session_id = $1::text
 	  AND e.user_id = (SELECT c.user_id::text FROM chats c WHERE c.id = $1::uuid)
 	  AND e.ts >= q.since AND (q.until IS NULL OR e.ts < q.until) AND (p.part ? 'functionCall' OR p.part ? 'functionResponse'
-	       OR (jsonb_typeof(p.part -> 'thought') = 'boolean' AND (p.part ->> 'thought')::boolean AND p.part ? 'text'))
+	       OR (jsonb_typeof(p.part -> 'thought') = 'boolean' AND (p.part ->> 'thought')::boolean AND p.part ? 'text')
+	       OR (p.part ? 'text' AND e.body #>> '{content,role}' = 'model' AND NOT e.body ? 'output'))
 ) steps ORDER BY ts, id, pos`
 
 // answerSteps lists the steps of the answer about to be stored: one step per
 // loaded skill, one reasoning step with its text per stretch of thinking,
-// and one agent_tool_call step per tool call, with the call's
+// one note with the text written before a tool call, and one agent_tool_call step per tool call, with the call's
 // outcome as an agent_tool_call_result or agent_tool_call_failed event after
 // it (the step list folds the two into one row). A call carries its id so
 // the step list can show the call's approval on its row.
@@ -67,7 +76,7 @@ func answerSteps(ctx context.Context, db skillStepQuery, chatID string, answerID
 	if err != nil {
 		return nil, fmt.Errorf("agentchat: answer steps: %w", err)
 	}
-	return b.steps, nil
+	return b.finish(), nil
 }
 
 type answerStepBuilder struct {
@@ -75,10 +84,54 @@ type answerStepBuilder struct {
 	skills  map[string]bool
 	calls   map[string]bool
 	settled map[string]bool
+	// said is the text since the last tool call: a note once another call
+	// follows, the answer otherwise.
+	said strings.Builder
 	// thinking counts the runes of thinking text kept so far.
 	thinking int
 	// inputs maps a dead end's open question (its interrupt id) to its route.
 	inputs map[string]string
+	// ends are the early ends of sub-agent calls (addSubagent).
+	ends []TrajectoryEvent
+}
+
+// AgentNoteStage is the trajectory stage of a progress message: text the
+// agent wrote before a tool call (agui.InterimTextEvent). Text holds it,
+// ToolCallID names the call that followed.
+const AgentNoteStage = "agent_note"
+
+// note turns the text said before a call into a step, where the stream's
+// InterimTextEvent puts it too.
+func (b *answerStepBuilder) note(tool, callID string) {
+	switch tool {
+	case toolconfirmation.FunctionCallName, workflow.WorkflowInputFunctionCallName, agui.TodoWriteTool:
+		return
+	}
+	if text := strings.TrimSpace(b.said.String()); text != "" {
+		b.steps = append(b.steps, TrajectoryEvent{Stage: AgentNoteStage, Text: text, ToolCallID: callID})
+	}
+	b.said.Reset()
+}
+
+// lastNote is the index of the last note in steps, -1 without one.
+func lastNote(steps []TrajectoryEvent) int {
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Stage == AgentNoteStage {
+			return i
+		}
+	}
+	return -1
+}
+
+// answerOrLastNote is the answer of a turn that ended and its steps. Without
+// text after the last tool call the last note is the answer and no step, so
+// no answer stays empty.
+func answerOrLastNote(text string, steps []TrajectoryEvent) (string, []TrajectoryEvent) {
+	i := lastNote(steps)
+	if said := strings.TrimSpace(text); i < 0 || said != "" && said != steps[i].Text {
+		return text, steps
+	}
+	return steps[i].Text, slices.Delete(slices.Clone(steps), i, i+1)
 }
 
 // AgentInputDecision is the decision step of a dead end the user answered:
@@ -102,6 +155,10 @@ func (b *answerStepBuilder) input(id string, response map[string]any) {
 }
 
 func (b *answerStepBuilder) add(kind string, payload json.RawMessage) {
+	if kind == subagentStepKind || kind == subagentEndKind {
+		b.addSubagent(kind, payload)
+		return
+	}
 	if kind == "skill" {
 		var name *string
 		if json.Unmarshal(payload, &name) != nil || name == nil || *name == "" || b.skills[*name] {
@@ -131,9 +188,17 @@ func (b *answerStepBuilder) add(kind string, payload json.RawMessage) {
 	if json.Unmarshal(payload, &part) != nil {
 		return
 	}
+	if part.FunctionCall != nil {
+		b.note(part.FunctionCall.Name, part.FunctionCall.ID)
+	}
 	switch {
 	case part.Thought:
 		b.think(part.Text)
+	case part.Text != "":
+		if b.said.Len() > 0 {
+			b.said.WriteString("\n\n")
+		}
+		b.said.WriteString(part.Text)
 	case part.FunctionCall != nil && part.FunctionCall.Name == workflow.WorkflowInputFunctionCallName:
 		// A dead end asks the user how to go on; the answer is its step (input).
 		payload, _ := part.FunctionCall.Args["payload"].(map[string]any)
@@ -157,12 +222,27 @@ func (b *answerStepBuilder) add(kind string, payload json.RawMessage) {
 		b.calls[fc.ID] = true
 		step := TrajectoryEvent{Stage: "decision", Decision: "agent_tool_call", Reason: fc.Name, ToolCallID: fc.ID}
 		// Code stays with the approval it was asked under; the step list names the tool only.
-		if !codeTool(fc.Name) {
+		// A task list is the step's list, not an argument preview.
+		if fc.Name == todoWriteToolName {
+			step.Todos = todoArgs(fc.Args)
+		} else if workspaceTool(fc.Name) {
+			_, step.Query = workspaceStepArg(fc.Name, fc.Args)
+		} else if fc.Name == agui.UserQuestionTool {
+			step.Questions = questionTexts(fc.Args)
+		} else if fc.Name == sendFileToolName {
+			step.Query = truncatePreview(strings.Join(sendFilePaths(fc.Args), ", "), 200)
+		} else if fc.Name == agentToolName {
+			// The short description; the prompt can be long.
+			if v, ok := fc.Args["description"].(string); ok {
+				step.Query = truncatePreview(strings.TrimSpace(v), 200)
+			}
+		} else if !codeTool(fc.Name) {
 			raw, _ := json.Marshal(fc.Args)
 			step.Query = toolQueryArg(string(raw))
-			if step.Query == "" {
-				if url, ok := fc.Args["url"].(string); ok {
-					step.Query = truncatePreview(strings.TrimSpace(url), 200)
+			// An address, a file path or a file pattern, in the live list's order (toolSteps.ts).
+			for _, key := range []string{"url", "file_path", "pattern"} {
+				if v, ok := fc.Args[key].(string); ok && step.Query == "" && strings.TrimSpace(v) != "" {
+					step.Query = truncatePreview(strings.TrimSpace(v), 200)
 				}
 			}
 			if step.Query == "" && len(fc.Args) > 0 {
@@ -187,7 +267,11 @@ func (b *answerStepBuilder) add(kind string, payload json.RawMessage) {
 			b.settled = map[string]bool{}
 		}
 		b.settled[fr.ID] = true
-		b.steps = append(b.steps, TrajectoryEvent{Stage: "decision", Decision: decision, Reason: fr.Name, ToolCallID: fr.ID})
+		step := TrajectoryEvent{Stage: "decision", Decision: decision, Reason: fr.Name, ToolCallID: fr.ID}
+		if fr.Name == agui.UserQuestionTool {
+			step.Answers = questionAnswers(fr.Response)
+		}
+		b.steps = append(b.steps, step)
 	}
 }
 
@@ -252,9 +336,9 @@ SELECT cur.id::text,
 		WHERE a.chat_id = cur.chat_id AND a.role = 'ai' AND a.id <> cur.id
 		  AND a.parent_message_id IS NOT DISTINCT FROM cur.parent_message_id AND a.created_at < cur.created_at
 		  AND e->>'stage' = '` + AgentWorkedStage + `'
-		ORDER BY a.created_at DESC LIMIT 1), 0)::bigint
+		ORDER BY a.created_at DESC LIMIT 1), 0)::bigint + COALESCE((t.agent_code_resume->>'WorkedMs')::bigint, 0)
 FROM messages cur
-JOIN LATERAL (SELECT t.finished_at, t.dequeued_at, t.started_at FROM chat_turns t
+JOIN LATERAL (SELECT t.finished_at, t.dequeued_at, t.started_at, t.agent_code_resume FROM chat_turns t
 	WHERE t.answer_message_id = cur.id AND t.finished_at IS NOT NULL
 	ORDER BY t.finished_at DESC LIMIT 1) t ON true
 WHERE cur.id = ANY($1::uuid[])`
@@ -275,8 +359,16 @@ func (s *PGStore) fillUnsettledSteps(ctx context.Context, chatID string, message
 		if err != nil {
 			return err
 		}
+		if steps, err = savedReplies(ctx, s.pool, m.ID, steps); err != nil {
+			return err
+		}
 		m.Trajectory = steps
+		// The saved text of a running turn is its last message until more text comes.
+		if i := lastNote(steps); *m.TurnStatus == string(chatturn.Running) && i >= 0 && strings.TrimSpace(m.Content) == steps[i].Text {
+			m.Content = ""
+		}
 		if *m.TurnStatus != string(chatturn.Running) {
+			m.Content, m.Trajectory = answerOrLastNote(m.Content, steps)
 			ended = append(ended, m.ID)
 		}
 	}

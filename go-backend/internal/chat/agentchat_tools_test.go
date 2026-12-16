@@ -38,6 +38,20 @@ func TestToolLevelDefaultsAndOverrides(t *testing.T) {
 	require.Equal(t, ToolBlock, def.ToolLevel("web_search"), "an unlisted tool is blocked whatever its saved level")
 }
 
+// The file tools read what load_skill reads: a load_skill restriction saved
+// before they existed holds for them until they get levels of their own.
+func TestFileToolsFollowSavedSkillLevel(t *testing.T) {
+	def := AgentDefinitions()[0]
+	for _, name := range []string{readToolName, globToolName, grepToolName} {
+		require.Equal(t, ToolAllow, def.ToolLevel(name), name)
+	}
+	def.ToolLevels = map[string]ToolLevel{"load_skill": ToolBlock, globToolName: ToolAsk}
+	require.Equal(t, ToolBlock, def.ToolLevel(readToolName))
+	require.Equal(t, ToolBlock, def.ToolLevel(grepToolName))
+	require.Equal(t, ToolAsk, def.ToolLevel(globToolName), "a saved file tool level wins")
+	require.Equal(t, ToolAllow, def.ToolLevel("kb_search"))
+}
+
 func TestEveryListedToolIsInTheCatalog(t *testing.T) {
 	for _, d := range AgentDefinitions() {
 		for _, name := range d.Tools {

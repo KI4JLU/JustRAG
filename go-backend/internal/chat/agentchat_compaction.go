@@ -170,19 +170,24 @@ func (r *AgentRetriever) recordSearchSources(ctx agent.Context, t tool.Tool, _, 
 	if r == nil || t.Name() != "kb_search" || err != nil {
 		return nil, err
 	}
+	if refs := r.searchRefs(result); len(refs) > 0 {
+		ctx.Actions().StateDelta[searchRefsDelta] = map[string]any{ctx.FunctionCallID(): refs}
+	}
+	return nil, nil
+}
+
+// searchRefs are the numbered sources behind a kb_search result's chunks.
+func (r *AgentRetriever) searchRefs(result map[string]any) []map[string]any {
 	chunks, _ := result["chunks"].([]mcp.ResultChunk)
 	var refs []map[string]any
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, chunk := range chunks {
 		if i := r.indexOf(chunk.ID); i > 0 {
 			refs = append(refs, contextSourceRef(r.sources[i-1]))
 		}
 	}
-	r.mu.Unlock()
-	if len(refs) > 0 {
-		ctx.Actions().StateDelta[searchRefsDelta] = map[string]any{ctx.FunctionCallID(): refs}
-	}
-	return nil, nil
+	return refs
 }
 
 // Move tool-local actions onto their stored result, without putting source

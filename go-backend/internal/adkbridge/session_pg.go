@@ -142,7 +142,7 @@ func (s *PGSessionService) loadEvents(ctx context.Context, req *session.GetReque
 			OR jsonb_path_query_array(e.body, '$.content.parts[*].functionResponse.id') ?| $4::text[])`
 		args = append(args, lookup)
 	case run.id != "" && !s.fullHistory:
-		const runTag = `body->'customMetadata'->>'` + sessionRunMetadata + `'`
+		const runTag = `body->'customMetadata'->>'` + SessionRunMetadata + `'`
 		q += ` AND (e.` + runTag + ` IN ($4, NULLIF($5, ''))`
 		args = append(args, run.id, run.parent)
 		if run.parent != "" && len(run.interruptIDs) > 0 {

@@ -53,7 +53,7 @@ func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, def *AgentDefinition
 		}
 		if strings.HasPrefix(name, skillGrantPrefix) {
 			name = skillScriptTool
-		} else if strings.HasPrefix(name, delegateToolPrefix) {
+		} else if isDelegation(name) {
 			name, _, _ = strings.Cut(name, ":")
 		}
 		ev := events.NewCustomEvent(agui.ToolApprovalEvent, events.WithValue(map[string]any{
@@ -100,6 +100,9 @@ func validateCodeResume(in types.RunAgentInput, msg *genai.Content, offer bool) 
 			}
 			continue
 		}
+		if _, action := p["action"]; action && !scoped {
+			continue // a question's answer: bindQuestionAnswers checks it against the claimed pause
+		}
 		approved, ok := p["approved"].(bool)
 		if entry.Status != types.ResumeStatusCancelled && (entry.Status != types.ResumeStatusResolved || !ok) {
 			return false, bad
@@ -122,16 +125,19 @@ func validateCodeResume(in types.RunAgentInput, msg *genai.Content, offer bool) 
 // a built-in tool at "ask per chat", a connector tool, or a delegation
 // (delegateTool ignores the allowance when one of its tools asks per call).
 func chatGrantTool(def *AgentDefinition, name string) bool {
+	if isDelegation(name) {
+		return true
+	}
 	if _, ok := catalogTool(name); ok {
 		return def != nil && def.ToolLevel(name) == ToolAskChat
 	}
-	return strings.HasPrefix(name, "mcp_") || strings.HasPrefix(name, delegateToolPrefix)
+	return strings.HasPrefix(name, "mcp_")
 }
 
 // chatAllowanceOffered reports whether the approval card for a pending call
 // of name offers "allow in this chat". request is the confirmation payload.
 func chatAllowanceOffered(def *AgentDefinition, name string, request any) bool {
-	if strings.HasPrefix(name, delegateToolPrefix) {
+	if isDelegation(name) {
 		key, perCall := delegateCard(request)
 		return !perCall && strings.HasSuffix(key, ":chat")
 	}
@@ -154,9 +160,9 @@ func grantCodeApproval(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, def *
 		if i < 0 {
 			return &agui.InputError{Status: http.StatusBadRequest, Code: "bad_resume"}
 		}
-		if p := parent.Interrupts[i]; !(chatGrantTool(def, p.Tool) && !strings.HasPrefix(p.Tool, delegateToolPrefix) ||
+		if p := parent.Interrupts[i]; !(chatGrantTool(def, p.Tool) && !isDelegation(p.Tool) ||
 			p.Tool == skillScriptTool && strings.HasPrefix(p.GrantKey, skillGrantPrefix) ||
-			strings.HasPrefix(p.Tool, delegateToolPrefix) && strings.HasPrefix(p.GrantKey, p.Tool+":") && strings.HasSuffix(p.GrantKey, ":chat")) {
+			isDelegation(p.Tool) && (p.Tool != agentToolName || def != nil && def.ToolLevel(agentToolName) != ToolBlock) && strings.HasPrefix(p.GrantKey, p.Tool+":") && strings.HasSuffix(p.GrantKey, ":chat")) {
 			// Not grantable (now): the tool asks per call or was blocked
 			// since the card was shown. The decision still resolves the
 			// call, as an approval of this one call; nothing is stored, and
@@ -165,7 +171,7 @@ func grantCodeApproval(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, def *
 			continue
 		}
 		key := parent.Interrupts[i].Tool
-		if key == skillScriptTool || strings.HasPrefix(key, delegateToolPrefix) {
+		if key == skillScriptTool || isDelegation(key) {
 			key = parent.Interrupts[i].GrantKey
 		}
 		tag, err := tx.Exec(ctx, `UPDATE chats SET harness_allowed_tools=CASE WHEN $5=ANY(harness_allowed_tools)
@@ -231,6 +237,8 @@ type codeResume struct {
 	Outputs  []codeexec.OutputFile
 	Sources  []ChatSource
 	Prompt   string
+	// WorkedMs is how long earlier attempts at this answer worked (agentRetry).
+	WorkedMs int64 `json:",omitempty"`
 }
 
 func codeOutputIDs(outputs []codeexec.OutputFile) []string {
@@ -241,6 +249,24 @@ func codeOutputIDs(outputs []codeexec.OutputFile) []string {
 		}
 	}
 	return ids
+}
+
+// keptOutputs are the outputs the user still has, locked until tx ends: a
+// file they deleted in their library while the answer was written must not
+// fail the answer.
+func keptOutputs(ctx context.Context, tx pgx.Tx, user string, outputs []codeexec.OutputFile) ([]codeexec.OutputFile, error) {
+	if len(outputs) == 0 {
+		return outputs, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id::text FROM user_files WHERE owner_user_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR KEY SHARE`, user, codeOutputIDs(outputs))
+	if err != nil {
+		return nil, fmt.Errorf("answer files: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("answer files: %w", err)
+	}
+	return slices.DeleteFunc(slices.Clone(outputs), func(o codeexec.OutputFile) bool { return !slices.Contains(ids, o.ID) }), nil
 }
 
 func (h *AgentChatHandler) codeTurn(ctx context.Context, sc adkbridge.Scope, prior *codeResume) (*codeexec.Turn, string, error) {
@@ -319,12 +345,42 @@ func codeTurnBudget(budget time.Duration, enabled bool) time.Duration {
 	return budget
 }
 
+// restoreAnswer gives a turn the state of the answer it goes on with: the
+// spent allowances, the prompt of its retrieval and the numbered sources.
+func restoreAnswer(prior *codeResume, props *agentChatProps, retriever *AgentRetriever) error {
+	if props.webUses != nil {
+		maps.Copy(props.webUses, prior.WebUses)
+	}
+	if retriever == nil {
+		return nil
+	}
+	if len(prior.ChunkIDs) != len(prior.Sources) {
+		return errors.New("invalid code approval sources")
+	}
+	retriever.mu.Lock()
+	defer retriever.mu.Unlock()
+	retriever.prompt = prior.Prompt
+	retriever.sources = prior.Sources
+	for i, id := range prior.ChunkIDs {
+		retriever.sources[i].ChunkID = id
+	}
+	retriever.called = props.resumeAnswer
+	return nil
+}
+
 func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Snapshot, sc *adkbridge.Scope, props *agentChatProps, retriever *AgentRetriever) (context.Context, *codeexec.Turn, error) {
-	if !props.codeEnabled && !props.resumeAnswer {
+	sends := h.sendsFiles(props.agent)
+	if !props.codeEnabled && !props.resumeAnswer && !sends && props.retry == nil {
 		return ctx, nil, nil
 	}
 	var prior *codeResume
-	if props.resumeAnswer {
+	switch {
+	case props.retry != nil:
+		prior = props.retry.prior
+		if err := restoreAnswer(prior, props, retriever); err != nil {
+			return ctx, nil, err
+		}
+	case props.resumeAnswer:
 		err := h.d.Store.pool.QueryRow(ctx, `SELECT t.agent_code_resume FROM chat_turns t
                     JOIN agent_runs r ON r.chat_turn_id=t.id WHERE r.id=$1 AND t.chat_id=$2 AND t.user_id=$3`,
 			turn.AGUI.ParentRunID, turn.ChatID, sc.UserID).Scan(&prior)
@@ -335,30 +391,21 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 			return ctx, nil, errors.New("missing code approval context")
 		}
 		props.resumeTools = prior.Tools
-		if props.webUses != nil {
-			maps.Copy(props.webUses, prior.WebUses)
-		}
-		if retriever != nil {
-			if len(prior.ChunkIDs) != len(prior.Sources) {
-				return ctx, nil, errors.New("invalid code approval sources")
-			}
-			retriever.prompt = prior.Prompt
-			retriever.sources = prior.Sources
-			for i, id := range prior.ChunkIDs {
-				retriever.sources[i].ChunkID = id
-			}
-			retriever.called = true
+		if err := restoreAnswer(prior, props, retriever); err != nil {
+			return ctx, nil, err
 		}
 	}
-	if !props.codeEnabled && (prior == nil || len(prior.Outputs) == 0) {
+	if !props.codeEnabled && !sends && (prior == nil || len(prior.Outputs) == 0) {
 		return ctx, nil, nil
 	}
 	codeTurn, manifest, err := h.codeTurn(ctx, *sc, prior)
-	props.fileInstruction = manifest
 	if err != nil {
 		return ctx, nil, err
 	}
+	props.outputs = codeTurn
 	if props.codeEnabled {
+		// The manifest points at /work/in, which only code has.
+		props.fileInstruction = manifest
 		ctx = codeexec.WithTurn(ctx, codeTurn)
 	}
 	return ctx, codeTurn, nil
