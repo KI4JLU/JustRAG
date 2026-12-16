@@ -18,6 +18,7 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/observability"
@@ -542,6 +543,24 @@ func resolveReasoningLevel(body sendMessageRequest) string {
 	return body.ReasoningLevel
 }
 
+// turnReasoningLevel is the reasoning level of a turn in chatID of kbID: the
+// one the request asked for (resolveReasoningLevel), raised to "medium" when
+// the role the chat answers in requires reasoning (kbbehavior.ReasoningLevelFor).
+// A failed read keeps the requested level.
+func (h *Handler) turnReasoningLevel(ctx context.Context, body sendMessageRequest, kbID, chatID string) string {
+	level := resolveReasoningLevel(body)
+	if level != "" || kbID == "" {
+		return level
+	}
+	required, err := h.store.ChatRoleRequiresReasoning(ctx, kbID, chatID)
+	if err != nil {
+		logctx.From(ctx).Warn("chat.send: reading whether the role requires reasoning failed; using the turn's level",
+			"error", err, "chat_id", chatID, "kb_id", kbID)
+		return level
+	}
+	return kbbehavior.ReasoningLevelFor(level, required)
+}
+
 // resolveGraphRouting computes the AP-C4 graph-traversal decision and
 // the matched subgraph chunk IDs. Telemetry: emits
 // `rag_graph_routing_chunks_injected_total` with the appropriate
@@ -718,7 +737,7 @@ func (h *Handler) handleTransformFollowUp(
 		kbID:               kbID,
 		lang:               lang,
 		userMessage:        body.Message,
-		reasoningLevel:     resolveReasoningLevel(body),
+		reasoningLevel:     h.turnReasoningLevel(ctx, body, kbID, chatID),
 		webSearch:          body.WebSearch,
 		userMsgID:          userMsg.ID,
 		chatCtx:            chatCtx,
@@ -1156,7 +1175,7 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 		genCtx = ai.WithoutThinking(ctx)
 	}
 	answerModel := h.answerModel(ctx, p.kbID)
-	result, err := ai.GenerateCompletionWithHistory(genCtx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel != "")
+	result, err := ai.GenerateAnswer(genCtx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel)
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: generate completion", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to generate response")
