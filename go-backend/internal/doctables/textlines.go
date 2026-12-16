@@ -1,6 +1,7 @@
 package doctables
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -29,7 +30,8 @@ const (
 // ledger printed without a grid: pdftotext -layout) and returns them as
 // tables, numbered after known. known are the document's markdown tables; a
 // run with a row of theirs (coveredBy) is left out, so no row is in two CSVs.
-// A line whose row there has another sign is counted in outside.
+// A line whose row there has another sign, or the amount in another column, is
+// counted in outside.
 // outside is the number of lines with an amount, or of a booking whose amount
 // cannot be read, or with a number that may be an amount or a date, that are in
 // no table of either kind.
@@ -1719,6 +1721,7 @@ func letterWords(s string) []string {
 // equal rows are not yet matched by a line.
 type knownRow struct {
 	digits, letters []string
+	places          string // see amountPlaces
 	left            int
 }
 
@@ -1748,35 +1751,105 @@ func (k *knownRow) covers(digits, letters []string, exact bool) bool {
 // taken for one the tables do not have.
 const maxRowChecks = 2_000_000
 
+// amountPlaces says which of n amount columns a row fills, for a row with an
+// empty one. Counted from the left, the columns of the printed lines and of the
+// markdown table are the same.
+func amountPlaces(filled []int, n int) string {
+	slices.Sort(filled)
+	filled = slices.Compact(filled)
+	if len(filled) == 0 || len(filled) == n {
+		return ""
+	}
+	return fmt.Sprint(filled, n)
+}
+
+// linePlaces returns the amountPlaces of the lines in runs.
+func (s *scanner) linePlaces() map[int]string {
+	out := map[int]string{}
+	for _, r := range s.runs {
+		for _, b := range r.blocks {
+			for _, i := range b.index {
+				var filled []int
+				for _, m := range decimals(s.lines[i], true) {
+					start := utf8.RuneCountInString(s.lines[i][:m[0]])
+					at := span{start, start + m[1] - m[0]}
+					// -1 for an amount in no known column: matches nothing.
+					filled = append(filled, slices.IndexFunc(r.areas, func(a area) bool { return a.overlap(at) > 0 }))
+				}
+				out[i] = amountPlaces(filled, len(r.areas))
+			}
+		}
+	}
+	return out
+}
+
+// rowPlaces returns a function for the amountPlaces of the rows of tables. The
+// pages of one table have the same header; its amount columns are those of all
+// of them.
+func rowPlaces(tables []Table) func(t *Table, row []string) string {
+	columns := map[string][]bool{}
+	key := func(t *Table) string { return strings.Join(t.Header, "\x00") }
+	for i := range tables {
+		t := &tables[i]
+		has := columns[key(t)]
+		if has == nil {
+			has = make([]bool, len(t.Header))
+			columns[key(t)] = has
+		}
+		for _, r := range t.Rows {
+			for c, cell := range r {
+				has[c] = has[c] || len(decimals(cell, true)) > 0
+			}
+		}
+	}
+	return func(t *Table, row []string) string {
+		var filled []int
+		n := 0
+		for c, has := range columns[key(t)] {
+			if !has {
+				continue
+			}
+			if len(decimals(row[c], true)) > 0 {
+				filled = append(filled, n)
+			}
+			n++
+		}
+		return amountPlaces(filled, n)
+	}
+}
+
 // coveredBy matches the lines that count with the rows of tables, a row with
 // one line, and reports the lines that found theirs. A header covers none: a
 // booking in one is in no row (see Table.HeaderMayBeRow). With strict, the
-// amounts also need the same signs; what is not clear does not match. Equal
-// rows go first, so that a line with fewer numbers does not take the row of another
+// amounts also need the same signs and, where a row leaves an amount column
+// empty, the same places; what is not clear does not match. Equal rows go
+// first, so that a line with fewer numbers does not take the row of another
 // one. Numbers found in several rows make no line known.
 func (s *scanner) coveredBy(tables []Table, strict bool) []bool {
 	covered := make([]bool, len(s.lines))
 	byKey := map[string]*knownRow{}
 	byWord := map[string][]*knownRow{}
 	words := digitWords
+	var linePlaces map[int]string
+	places := func(*Table, []string) string { return "" }
 	if strict {
-		words = signedWords
+		words, linePlaces, places = signedWords, s.linePlaces(), rowPlaces(tables)
 	}
 	s.rowChecks = 0
-	add := func(cells []string) {
+	add := func(t *Table, cells []string) {
 		line := strings.Join(cells, "  ")
-		digits, letters := words(line), letterWords(line)
+		digits, letters, place := words(line), letterWords(line), places(t, cells)
 		if len(digits) == 0 {
 			return
 		}
 		slices.Sort(digits)
 		slices.Sort(letters)
-		key := strings.Join(digits, " ") + "|" + strings.Join(letters, " ")
+		key := strings.Join(digits, " ") + "|" + strings.Join(letters, " ") + "|" + place
 		if k := byKey[key]; k != nil {
 			k.left++
 			return
 		}
-		k := &knownRow{digits: digits, letters: letters, left: 1}
+		k := &knownRow{digits: digits, letters: letters, places: place, left: 1}
 		byKey[key] = k
 		for i, w := range digits {
 			if i == 0 || digits[i-1] != w {
@@ -1784,9 +1857,9 @@ func (s *scanner) coveredBy(tables []Table, strict bool) []bool {
 			}
 		}
 	}
-	for _, t := range tables {
-		for _, r := range t.Rows {
-			add(r)
+	for i := range tables {
+		for _, r := range tables[i].Rows {
+			add(&tables[i], r)
 		}
 	}
 	if len(byKey) == 0 {
@@ -1809,7 +1882,7 @@ func (s *scanner) coveredBy(tables []Table, strict bool) []bool {
 			if s.rowChecks++; s.rowChecks > maxRowChecks {
 				return
 			}
-			if k.covers(digits, letters, exact) {
+			if k.places == linePlaces[i] && k.covers(digits, letters, exact) {
 				k.left--
 				covered[i] = true
 				return

@@ -980,3 +980,28 @@ func TestTextLinesOfOtherSignGiveNoSecondCSV(t *testing.T) {
 		t.Errorf("%d tables, outside %d, want 0 and 3", len(tables), outside)
 	}
 }
+
+// An amount under another column is another booking.
+func TestTextLinesMatchAmountColumns(t *testing.T) {
+	line := func(text, debit, credit string) string {
+		return strings.TrimRight(fmt.Sprintf("01.02.2025  %-12s%12s%12s", text, debit, credit), " ") + "\n"
+	}
+	text := line("Miete", "1.000,00", "") + line("Strom", "", "20,00") + line("Porto", "30,00", "") + line("Saldo", "40,00", "50,00")
+	head := "Datum|Text|Soll|Haben"
+	for name, tc := range map[string]struct {
+		md      string
+		outside int
+	}{
+		"same columns":  {mdTable(head, "01.02.2025|Miete|1.000,00|", "01.02.2025|Strom||20,00", "01.02.2025|Porto|30,00|", "01.02.2025|Saldo|40,00|50,00"), 0},
+		"one misplaced": {mdTable(head, "01.02.2025|Miete||1.000,00", "01.02.2025|Strom||20,00", "01.02.2025|Porto|30,00|", "01.02.2025|Saldo|40,00|50,00"), 1},
+		"one column":    {mdTable("Datum|Text|Betrag", "01.02.2025|Miete|1.000,00", "01.02.2025|Strom|20,00", "01.02.2025|Porto|30,00", "01.02.2025|Saldo|40,00 50,00"), 3},
+		// Pages of one table that do not all use both columns.
+		"page with one column": {mdTable(head, "01.02.2025|Miete|1.000,00|", "01.02.2025|Porto|30,00|") + "\nSeite 2\n\n" +
+			mdTable(head, "01.02.2025|Strom||20,00", "01.02.2025|Saldo|40,00|50,00"), 0},
+	} {
+		tables, outside := ExtractTextLines(text, Extract(tc.md))
+		if len(tables) != 0 || outside != tc.outside {
+			t.Errorf("%s: %d tables, outside %d, want 0 and %d", name, len(tables), outside, tc.outside)
+		}
+	}
+}
