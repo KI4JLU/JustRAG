@@ -23,12 +23,13 @@ const group = (over: Partial<TechGroup>): TechGroup =>
 describe('TechReportsSection read state', () => {
     it('marks a report read and unread, and reads it when opened', async () => {
         vi.mocked(reportsApi.fetchTechReports).mockResolvedValue({ groups: [group({}), group({ id: 'g2', comment: 'Alt', readAt: '2026-12-10T11:00:00Z' })], models: [], more: false });
-        render(<TechReportsSection count={2} refreshCount={() => {}} />);
-        expect(await screen.findByText('techUnreadState')).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: 'techMarkUnread' }));
+        const { container } = render(<TechReportsSection count={2} refreshCount={() => {}} />);
+        expect(await screen.findByRole('button', { name: 'techMarkRead: Kaputt' })).toBeInTheDocument();
+        expect(container.querySelectorAll('[data-unread]')).toHaveLength(1);
+        fireEvent.click(screen.getByRole('button', { name: 'techMarkUnread: Alt' }));
         await waitFor(() => expect(reportsApi.markTechRead).toHaveBeenCalledWith('g2', false));
-        expect(screen.getAllByText('techUnreadState')).toHaveLength(2);
-        fireEvent.click(screen.getByRole('button', { name: 'Kaputt' }));
+        expect(container.querySelectorAll('[data-unread]')).toHaveLength(2);
+        fireEvent.click(screen.getByRole('button', { name: 'techUnreadState: Kaputt' }));
         await waitFor(() => expect(reportsApi.markTechRead).toHaveBeenCalledWith('g1', true));
     });
 
@@ -38,9 +39,9 @@ describe('TechReportsSection read state', () => {
         vi.mocked(reportsApi.fetchTechReports).mockResolvedValue({ groups: [group({})], models: [], more: false });
         vi.mocked(reportsApi.markTechRead).mockRejectedValueOnce(new Error('down'));
         render(<TechReportsSection count={1} refreshCount={() => {}} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'techMarkRead' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'techMarkRead: Kaputt' }));
         await waitFor(() => expect(toast.error).toHaveBeenCalledWith('techSaveFailed'));
-        expect(screen.getByText('techUnreadState')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Kaputt' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'techMarkRead: Kaputt' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'techUnreadState: Kaputt' })).toBeInTheDocument();
     });
 });

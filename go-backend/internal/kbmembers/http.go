@@ -460,7 +460,7 @@ func (h *Handler) MembershipImpact(w http.ResponseWriter, r *http.Request) {
 	// the member row (kbmembers.reachableWithoutMembership).
 	canKeep := false
 	if access := kbaccess.AccessFromContext(ctx); access != nil && access.KB != nil {
-		canKeep = kbaccess.EffectiveRole(access.KB, user.Role, "") != ""
+		canKeep = kbaccess.ReachableWithoutMembership(access.KB, user.Role)
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, membershipImpactResponse{ChatCount: n, CanKeepChats: canKeep})
 }
