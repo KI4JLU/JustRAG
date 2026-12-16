@@ -104,8 +104,8 @@ const MetaNoEvidence = "no_evidence"
 // a note. The tool itself caps their size.
 const MetaFullText = "full_text"
 
-// MetaStdout in ToolResult.Meta is everything a code_exec program printed to
-// stdout, as a string. Text is a report around it that also holds status
+// MetaStdout in ToolResult.Meta is what a code_exec program printed to
+// stdout, as a string, up to the capture limit and without a word cut there. Text is a report around it that also holds status
 // lines, file names and stderr, so only this is what the program computed.
 const MetaStdout = "stdout"
 

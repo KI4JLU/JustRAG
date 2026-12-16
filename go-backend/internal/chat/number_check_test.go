@@ -195,8 +195,10 @@ func TestCodeOutputNumbersAreWhole(t *testing.T) {
 		{"100.00,200.25,3", []string{"100,00 €", "200,25 €", "3,00 €"}, nil},
 		// print(monthly.to_csv()) and the like: the comma after a date, a time
 		// or a number with a leading zero is no thousands separator.
-		{"2025-01,234.50", []string{"234,50 €"}, nil},
-		{"2025-01-31,100.00", []string{"100,00 €"}, nil},
+		{"2025-01,234.50", []string{"234,50 €"}, []string{"1.234,50 €"}},
+		{"2025-01-31,100.00", []string{"100,00 €"}, []string{"31.100,00 €"}},
+		{"1,234.50", []string{"1.234,50 €"}, []string{"234,50 €"}},
+		{"2025-12,1,234.50", nil, []string{"12.123,45 €", "234,50 €"}},
 		{"2025-01,234.50,100.75", []string{"234,50 €", "100,75 €"}, nil},
 		{"2025-01,234", []string{"234,00 €"}, nil},
 		{"2025-01,1,234.50", nil, []string{"234,50 €"}},
@@ -220,5 +222,26 @@ func TestCodeOutputNumbersAreWhole(t *testing.T) {
 				t.Errorf("%q supports %s", tc.out, a)
 			}
 		}
+	}
+}
+
+// A stored output that was cut may end in the middle of a number.
+func TestEarlierCodeOutputsDropCutNumber(t *testing.T) {
+	long := strings.Repeat("x", topicAgentOutputCap-len("\n123…")) + "\n12345.67"
+	rows := []MessageRow{{Role: "ai", Trajectory: []TrajectoryEvent{
+		{Reason: "code_exec", Output: capTopicAgentOutput("800.25 " + long)},
+		{Reason: "code_exec", Output: capTopicAgentOutput("700.25\n500.75")},
+	}}}
+	got := earlierCodeOutputs(rows)
+	if bad := unsupportedNumbers("800,25 € 700,25 € 500,75 €", got, nil); len(bad) != 0 {
+		t.Errorf("whole numbers lost: %v", bad)
+	}
+	stored := capTopicAgentOutput(long)
+	if !strings.HasSuffix(stored, "\n123…") {
+		t.Fatalf("setup: %q", stored[len(stored)-12:])
+	}
+	got = earlierCodeOutputs([]MessageRow{{Role: "ai", Trajectory: []TrajectoryEvent{{Reason: "code_exec", Output: stored}}}})
+	if bad := unsupportedNumbers("123,00 €", got, nil); len(bad) != 1 {
+		t.Error("the rest of a cut number is evidence")
 	}
 }

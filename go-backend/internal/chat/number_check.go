@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
 )
@@ -224,6 +225,23 @@ func dottedThousandsCents(s string) []int64 {
 	return out
 }
 
+// splitDateFields blanks the last part of a date or time, or a number with a
+// leading zero, together with the comma after it where that comma parts the
+// fields of a CSV line: "2025-01,234.50" is no 1,234.50.
+func splitDateFields(s string) string {
+	out := []byte(s)
+	for _, at := range codeRun.FindAllStringIndex(s, -1) {
+		run := s[at[0]:at[1]]
+		if codeLeadZero.MatchString(run) ||
+			codeDatePart.MatchString(run) && codeAfterDate.MatchString(s[max(0, at[0]-9):at[0]]) {
+			for i := at[0]; i <= at[0]+strings.Index(run, ","); i++ {
+				out[i] = ' '
+			}
+		}
+	}
+	return string(out)
+}
+
 // codeNumbers returns the numbers in code output s, each read as a whole: an
 // integer, a decimal, an exponent float or one with grouped thousands. A part
 // of a longer number is none ("234.56" of "1,234.56", "31.01" of a date).
@@ -237,12 +255,7 @@ func codeNumbers(s string) []float64 {
 			out = append(out, f)
 		}
 	}
-	for _, at := range codeRun.FindAllStringIndex(s, -1) {
-		run := s[at[0]:at[1]]
-		if codeLeadZero.MatchString(run) ||
-			codeDatePart.MatchString(run) && codeAfterDate.MatchString(s[max(0, at[0]-9):at[0]]) {
-			run = run[strings.Index(run, ",")+1:]
-		}
+	for _, run := range codeRun.FindAllString(s, -1) {
 		switch {
 		case codePlain.MatchString(run):
 			add(run)
@@ -278,6 +291,7 @@ func evidenceCents(codeOutputs, texts []string) map[int64]bool {
 		amounts(e)
 	}
 	for _, e := range codeOutputs {
+		e = splitDateFields(e)
 		amounts(codeExp.ReplaceAllString(e, " ")) // 1.85e3 is not 1.85
 		for _, c := range dottedThousandsCents(e) {
 			set[c] = true
@@ -440,6 +454,10 @@ func earlierCodeOutputs(rows []MessageRow) []string {
 	for _, r := range rows {
 		for _, e := range r.Trajectory {
 			if e.Output != "" && (e.Reason == "code_exec" || e.Reason == "calculator") {
+				// A cut output may end in a part of a number.
+				if cut, ok := strings.CutSuffix(e.Output, "…"); ok {
+					e.Output = codeexec.WholeWords(cut)
+				}
 				out = append(out, e.Output)
 			}
 		}

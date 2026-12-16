@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/mcp"
@@ -61,7 +62,8 @@ func NewExecutor(c *Client, files FileStore, blobs storage.Storage, ing Ingester
 }
 
 // Run executes code. The result's Text is the report for the model and
-// Meta[mcp.MetaStdout] what the program printed, in full; Meta[mcp.MetaRunOK]
+// Meta[mcp.MetaStdout] what the program printed, up to the capture limit and
+// then without the word cut there; Meta[mcp.MetaRunOK]
 // tells whether it ran to its end without an error. A Python error or a
 // run stopped at the time limit is a normal result. Every returned error is a
 // *mcp.VisibleError.
@@ -79,10 +81,20 @@ func (e *Executor) Run(ctx context.Context, code string) (mcp.ToolResult, error)
 	if rerr != nil {
 		return mcp.ToolResult{}, visible(rerr)
 	}
+	stdout := rep.res.Stdout
+	if rep.res.StdoutTruncated {
+		stdout = WholeWords(stdout)
+	}
 	return mcp.ToolResult{
 		Text: rep.text(t.textLimit),
-		Meta: map[string]any{mcp.MetaStdout: rep.res.Stdout, mcp.MetaRunOK: rep.res.Outcome == sandbox.OutcomeOK},
+		Meta: map[string]any{mcp.MetaStdout: stdout, mcp.MetaRunOK: rep.res.Outcome == sandbox.OutcomeOK},
 	}, nil
+}
+
+// WholeWords returns s, a text that was cut off, up to its last blank or line
+// break: what follows may be a part of a number.
+func WholeWords(s string) string {
+	return s[:strings.LastIndexFunc(s, unicode.IsSpace)+1]
 }
 
 func visible(e *runError) error { return &mcp.VisibleError{Msg: e.msg, Err: e.cause} }

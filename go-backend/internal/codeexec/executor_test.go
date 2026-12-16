@@ -740,3 +740,20 @@ func TestRunOKMark(t *testing.T) {
 		}
 	}
 }
+
+// What is left of a number at the cap is no number the program printed.
+func TestStdoutEndsWithWholeWord(t *testing.T) {
+	e := newWorld().executor(startRunner(t, nil).URL)
+	for code, want := range map[string]string{
+		`print("800.25"); print("x" * (64*1024 - 7 - 1 - 3) + "\n123456")`: "800.25\n" + strings.Repeat("x", 64<<10-7-1-3) + "\n",
+		`print("800.25\n123", end="")`:                                     "800.25\n123",
+	} {
+		res, err := e.Run(WithTurn(context.Background(), NewTurn(testUser, nil)), code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := res.Meta[mcp.MetaStdout].(string); got != want || res.Meta[mcp.MetaRunOK] != true {
+			t.Errorf("%s: %d bytes ending in %q, want %d, meta ok %v", code[:20], len(got), got[max(0, len(got)-10):], len(want), res.Meta[mcp.MetaRunOK])
+		}
+	}
+}
