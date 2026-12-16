@@ -1251,6 +1251,12 @@ func (s *PGStore) GetChatSystemPrompt(ctx context.Context, kbID, chatID string) 
 	return kbbehavior.SystemPrompt(ctx, s.pool, kbID, chatID)
 }
 
+// ChatRoleRequiresReasoning reports whether the role chatID answers in ("" =
+// the KB's active role) requires reasoning.
+func (s *PGStore) ChatRoleRequiresReasoning(ctx context.Context, kbID, chatID string) (bool, error) {
+	return kbbehavior.RoleRequiresReasoning(ctx, s.pool, kbID, chatID)
+}
+
 // KBHasRole reports whether the KB can answer in roleID.
 func (s *PGStore) KBHasRole(ctx context.Context, kbID, roleID string) (bool, error) {
 	return kbbehavior.HasRole(ctx, s.pool, kbID, roleID)

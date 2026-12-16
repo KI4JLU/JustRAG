@@ -7,6 +7,8 @@ import { cn } from '@ki4jlu/design-system';
 import { excerptAroundSpan, isValidSpan } from '../../utils/verification';
 import { parseTableChunk, recordForSpan, withoutOriginLine } from '../../utils/sourceDisplay';
 import { matchedSentences, type Span } from '../../utils/passageMarks';
+import { blankSourceMetadata, parseSourceMetadata } from '../../utils/sourceMetadata';
+import { SourceMetadataHeader } from './SourceMetadataHeader';
 
 /**
  * The text of one cited passage, as the source preview and the source panel
@@ -91,6 +93,14 @@ interface SourceExcerptProps {
      * each line is its own paragraph.
      */
     inline?: boolean;
+    /**
+     * The passage may open with a Git article's metadata list (category,
+     * keywords): the full view shows it as a header with keyword chips, a
+     * clamped or inline excerpt leaves it out.
+     */
+    metadata?: boolean;
+    /** Asks the chat about a keyword chip of that header. */
+    onKeyword?: (keyword: string) => void;
     className?: string;
 }
 
@@ -109,8 +119,13 @@ const INLINE_COMPONENTS = {
     p: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 };
 
-function SourceExcerptComp({ content, span, clamp = false, focus, layout = 'grid', inline = false, className }: SourceExcerptProps) {
+function SourceExcerptComp({ content, span, clamp = false, focus, layout = 'grid', inline = false, metadata = false, onKeyword, className }: SourceExcerptProps) {
     const verified = span && isValidSpan(content, span) ? span : undefined;
+    // The metadata list is blanked rune for rune, so span offsets still hold.
+    // A verified span inside it keeps the list as text, so the mark shows.
+    const parsed = metadata ? parseSourceMetadata(content) : null;
+    const meta = parsed && !(verified && verified.start < parsed.end && verified.end > parsed.start) ? parsed : null;
+    if (meta) content = blankSourceMetadata(content, meta);
     // Without a verified span: the matching sentences — the best one frames a
     // clamped excerpt, the full passage marks all of them. Extracted text
     // (PDF) often indents lines by four or more spaces, which Markdown reads
@@ -167,6 +182,7 @@ function SourceExcerptComp({ content, span, clamp = false, focus, layout = 'grid
                 className,
             )}
         >
+            {meta && !clamp && <SourceMetadataHeader meta={meta} onKeyword={onKeyword} />}
             <ReactMarkdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={COMPONENTS}>
                 {proseMarkdown(content, validSpan, clamp, matched)}
             </ReactMarkdown>

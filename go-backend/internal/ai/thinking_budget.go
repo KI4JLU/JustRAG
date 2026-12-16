@@ -57,8 +57,10 @@ func (c *ResolvedConfig) AnswerThinkingKwargs(model, effort string) map[string]a
 //     thinking off instead. The caller sees one stream: the reasoning up to
 //     the cut, then the answer.
 //
-// Only reasoning sent as reasoning_content is counted, which is how a vLLM
-// reasoning parser delivers it; <think> tags inline in the content are not.
+// Reasoning counts whether it arrives as reasoning_content (a vLLM reasoning
+// parser) or inline in the content between <think> tags. Inline thinking that
+// is cut gets its closing tag, so a consumer's ThinkTagFilter takes what
+// follows for the answer.
 func StreamAnswer(ctx context.Context, config *ResolvedConfig, req ChatRequest) (<-chan StreamChunk, error) {
 	client := CachedClient(config.BaseURL, config.APIKey)
 	budget := 0
@@ -130,26 +132,36 @@ func runBudgetedStream(ctx context.Context, cancelFirst context.CancelFunc, clie
 	}
 
 	var reasoning strings.Builder
-	chunks, runes, thinking := 0, 0, true
+	var tags ThinkTagFilter
+	chunks, runes, thinking, inline := 0, 0, true, false
 	exhausted := false
 	for chunk := range first {
-		if thinking && chunk.Content == "" && len(chunk.ToolCallDeltas) == 0 && !chunk.Done && chunk.FinishReason == "" {
-			if chunk.ReasoningContent != "" {
-				reasoning.WriteString(chunk.ReasoningContent)
-				chunks++
-				runes += utf8.RuneCountInString(chunk.ReasoningContent)
+		if thinking {
+			thought := chunk.ReasoningContent
+			answer := len(chunk.ToolCallDeltas) > 0
+			for _, seg := range tags.Process(chunk.Content) {
+				thought += seg.Reasoning
+				inline = inline || seg.Reasoning != ""
+				answer = answer || strings.TrimSpace(seg.Content) != ""
 			}
+			inline = inline || tags.insideTag
+			thinking = !answer
+			if thought != "" {
+				reasoning.WriteString(thought)
+				chunks++
+				runes += utf8.RuneCountInString(thought)
+			}
+		}
+		if thinking && !chunk.Done && chunk.FinishReason == "" {
 			if !send(chunk) {
 				return
 			}
-			if reasoningTokens(chunks, runes) >= budget {
+			// Inline thinking that has closed is over: the answer follows.
+			if reasoningTokens(chunks, runes) >= budget && (!inline || tags.insideTag) {
 				exhausted = true
 				break
 			}
 			continue
-		}
-		if chunk.Content != "" || len(chunk.ToolCallDeltas) > 0 {
-			thinking = false
 		}
 		if !send(chunk) || chunk.Done {
 			return
@@ -162,6 +174,9 @@ func runBudgetedStream(ctx context.Context, cancelFirst context.CancelFunc, clie
 	// Stop the first request and let its producer goroutine finish.
 	cancelFirst()
 	for range first {
+	}
+	if inline && !send(StreamChunk{Content: "</think>"}) {
+		return
 	}
 
 	cont, how, err := continueAfterBudget(ctx, client, config, req, reasoning.String())

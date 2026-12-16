@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import {
-  ActionMenu, Button, CountBadge, IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle,
+  ActionMenu, Button, CountBadge, IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle, ItemTrigger,
 } from '@ki4jlu/design-system';
 import { ArrowRight, Check, CircleDot, Trash2 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -19,7 +19,9 @@ import { notificationFailure } from './notificationFailure';
  * line of body, the time and the „more" menu (the entry's action, mark
  * read/unread, Entfernen). Two lines at most: title and body truncate. The
  * whole icon tile is the read toggle; an unread entry wears a dot on its
- * corner, in the bell badge's colour.
+ * corner, in the bell badge's colour. A click on the row runs the menu's
+ * first action — the entry's own (open the topic, the release notes, …) —
+ * through its title (`ItemTrigger`, stretched over the row).
  */
 export const NotificationPageRow = memo(function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
   const { t, language } = useTheme();
@@ -31,6 +33,7 @@ export const NotificationPageRow = memo(function NotificationPageRow({ notificat
   const visual = notificationVisual(n.type);
   const unread = !n.readAt;
   const fail = notificationFailure(toast, t);
+  const action = copy.action;
 
   return (
     <Item
@@ -55,7 +58,7 @@ export const NotificationPageRow = memo(function NotificationPageRow({ notificat
       <ItemContent>
         <ItemTitle role="heading" aria-level={3} className={`block w-full truncate ${unread ? '' : 'font-normal'}`}>
           {unread && <><span className="sr-only">{`${t('notifUnread')}:`}</span>{' '}</>}
-          {copy.title}
+          {action ? <ItemTrigger onClick={() => run(n, action.target)}>{copy.title}</ItemTrigger> : copy.title}
         </ItemTitle>
         {copy.body && <ItemDescription className="truncate">{copy.body}</ItemDescription>}
       </ItemContent>
@@ -67,10 +70,10 @@ export const NotificationPageRow = memo(function NotificationPageRow({ notificat
           label={`${t('notifMore')}: ${copy.title}`}
           align="end"
           actions={[
-            ...(copy.action ? [{
-              label: copy.action.label,
+            ...(action ? [{
+              label: action.label,
               icon: <ArrowRight aria-hidden="true" />,
-              onSelect: () => run(n, copy.action!.target),
+              onSelect: () => run(n, action.target),
             }] : []),
             {
               label: unread ? t('notifMarkRead') : t('notifMarkUnread'),
