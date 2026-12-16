@@ -160,6 +160,10 @@ func TestTranslatorPromptsNameTheFormat(t *testing.T) {
 			if !strings.Contains(got, tc.want) {
 				t.Errorf("%s %+v: prompt lacks %q", name, tc.a, tc.want)
 			}
+			// The general rule translates comments, LaTeX keeps them: the format decides.
+			if general, wins := strings.Index(got, translatorMarkupRule), strings.Index(got, translatorFormatWins); general < 0 || wins < general {
+				t.Errorf("%s %+v: the format's rule does not win over the general one", name, tc.a)
+			}
 		}
 	}
 	plain := TranslatorTranslateSystem("de", "en-gb", Adjustments{Format: "plain"}, false)

@@ -117,6 +117,10 @@ func IsTranslatorCodeLanguage(l string) bool {
 	return ok
 }
 
+// translatorFormatWins settles where a format's rule is stricter than
+// translatorMarkupRule, e.g. LaTeX comments, which stay as they are.
+const translatorFormatWins = " Where this differs from the general rule for markup and code, this applies."
+
 // formatRule names the text's format and what in it may change; "" for
 // prose or when the client did not say.
 func formatRule(a Adjustments) string {
@@ -127,10 +131,10 @@ func formatRule(a Adjustments) string {
 		}
 		return " The text is " + what + ". Change only comments, docstrings and string literals meant to be read by people. " +
 			"Keep keywords, identifiers, string literals that are keys, identifiers, paths or values, and placeholders such as " +
-			"%s, %d, {name} or {0} exactly, and keep each string valid in its quotes."
+			"%s, %d, {name} or {0} exactly, and keep each string valid in its quotes." + translatorFormatWins
 	}
 	if rule, ok := translatorFormats[a.Format]; ok {
-		return " " + rule
+		return " " + rule + translatorFormatWins
 	}
 	return ""
 }
