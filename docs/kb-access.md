@@ -16,8 +16,9 @@ Four roles, strictly ordered: `view < edit < admin < owner`.
 
 **Rename** (`name`) is the one field of `PATCH /api/kb/{id}` that is stricter than the route's
 `admin` gate (`kbaccess.CanRename`). UI mirror `canRenameKb`: the pencil on the topic card.
-System admins edit a public KB's settings from the admin console („Globale Themen" → Bearbeiten),
-which opens the topic's own settings window without a membership.
+System admins edit a public or shared KB's settings from the admin console („Globale Themen" /
+„Themen-Übersicht" → Bearbeiten), which opens the topic's own settings window without a
+membership. Renaming a shared private KB stays its owner's.
 
 - Private KB: `owner` only (superadmin resolves to owner).
 - Public KB: system `admin` / `superadmin` only.
@@ -54,8 +55,11 @@ which opens the topic's own settings window without a membership.
 (`internal/kbaccess/middleware.go`). First match wins; the order is load-bearing:
 
 1. System role `superadmin` → `owner`
-2. `IsGlobal` + system role `admin` → the higher of `admin` and their `kb_members` role
-   (`owner` with an owner row, `admin` otherwise)
+2. `IsGlobal` or `Shared`, + system role `admin` → the higher of `admin` and their
+   `kb_members` role (`owner` with an owner row, `admin` otherwise). `Shared` is
+   `kbaccess.SharedSQL`: an active `kb_members` row besides the owner's (an expired review
+   grant shares nothing). Somebody else's private KB nobody shares stays closed to a system
+   admin.
 3. A `kb_members` row → that role (a row whose `expires_at` has passed does not count:
    `kbaccess.ActiveMemberSQL`)
 4. `IsGlobal` + `IsPublished` → `view`
@@ -64,8 +68,24 @@ which opens the topic's own settings window without a membership.
 Consequences:
 
 - An explicit `kb_members` row beats the implicit public view (rule 3 before 4). A system
-  admin's rung is not demoted by a lower row (rule 2 before 3): the `view` row a join writes
-  leaves them `admin` on the topic, so the admin settings keep working after they joined.
+  admin's rung is not demoted by a lower row (rule 2 before 3): the `view` row a join or an
+  invite writes leaves them `admin` on the topic, so the admin settings keep working after they
+  joined.
+- **The rungs open the route gates; they make nobody a participant.** The caller's own lists —
+  `GET /api/kb`, `GET /api/kb/global`, the model list, the chat router's candidates,
+  `GET /api/v1/kb`, the catalog — select KBs by membership (`internal/kb` `memberKBPredicate`),
+  not through the ladder. A superadmin (owner everywhere) and a system admin (admin on every
+  public or shared KB) therefore see in them only the topics they are members of (the
+  OpenAI-compatible model list also offers system admins the staged public topics, as before). Notifications go to members, never to a rung
+  (except the system-admin reminders of public topics). Pinned by
+  `TestSystemAdminReachesSharedKBWithoutListingIt` (`internal/kb`).
+- The header search (`internal/globalsearch`) is built on `VisibleKBsCTE`, the ladder's SQL
+  mirror, so it does find shared topics for a system admin, as it finds every topic for a
+  superadmin.
+- Leaving or losing a shared KB is the same for a system admin as for anyone else
+  (`kbaccess.ReachableWithoutMembership` leaves the shared rung out — it lasts only while
+  somebody else stays a member): their chats there cannot be kept, their stars and categories
+  on it go, and an invite link still invites them.
 - An unpublished public KB is readable through rules 1 to 3 (superadmin, system admin, or a
   member of any role). Catalog discovery is available to members while the topic is staged.
 - Using a **published** public KB takes a membership, whatever the system role
@@ -184,7 +204,8 @@ Migrations 0089 and 0107. On top of the ladder, never inside it.
 | `addSources` | `edit` AND `editor_add_sources` AND `seeSources`; never `view` |
 | `manageSources` (change, sync, poll, delete, retry) | `edit` AND `seeSources`; no flag; never `view` |
 
-- `admin` and `owner` get everything (incl. superadmin, and a system admin on a public KB).
+- `admin` and `owner` get everything (incl. superadmin, and a system admin on a public or shared
+  KB).
 - An editor without `editor_see_sources` can do nothing with sources.
 - `previewSources` without `downloadSources` is a UI decision, not a protection: the preview hands
   the file to the browser (`GET /api/files/{id}/preview`), where developer tools can save it. The
@@ -235,7 +256,8 @@ conflicts, verification and `[n]` markers are always stored in full and stripped
 - A link preserves an existing membership role. System admins with sufficient
   effective access keep their existing access — except on a published public topic, where
   using it takes a membership (`RequiresJoin`): there a system admin without a row is invited
-  like everyone else. A caller whose only role is implicit public view can redeem a view link
+  like everyone else. Their rung on a shared private topic counts for nothing here
+  (`kbinvites.decide` does not load `Shared`): the link invites them too. A caller whose only role is implicit public view can redeem a view link
   and gain an explicit membership.
   Invite grants have `joined_public=false`; a self-joined reader is still offered the invite, and
   redeeming the link turns the self-join into the link's grant (role included).
@@ -299,7 +321,7 @@ KB-Übersicht)
   proposal, the order `Propose` and `Accept` use.
 - Who counts in the group feedback (ratings, answer feedback, rating reminders, checkup signals):
   everyone except the people whose effective role is `admin` or `owner` — KB admins and the owner,
-  superadmins, system admins on a public topic. `kbaccess.ManagesKBSQL` is the SQL mirror of that
+  superadmins, system admins on a public or shared topic. `kbaccess.ManagesKBSQL` is the SQL mirror of that
   question (parity test `TestManagesKBSQLAgreesWithEffectiveRole` in `internal/globalsearch`).
 
 **Feedback copies and freshness**
@@ -340,7 +362,7 @@ KB-Übersicht)
   staged one the caller joined themselves, would vanish from every list and never be cleaned
   up. There `deleteChats: false` is `409 kb_leave_keep_unavailable` and nothing changes;
   `canKeepChats` on the impact endpoint gives the same answer up front (true on a published
-  public topic, and for a superadmin everywhere).
+  public topic, and for a superadmin everywhere; not for a system admin on a shared one).
 - Retained chats can be read but not continued or branched without access: the branch route
   (`POST /api/chats/{id}/branch`) applies the `kbUseChain` rule to the parent's KB, the
   staged read-only rule included.

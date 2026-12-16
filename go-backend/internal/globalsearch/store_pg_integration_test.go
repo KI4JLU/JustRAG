@@ -185,6 +185,10 @@ func ladderRule(kb *kbaccess.KnowledgeBase, sysRole, memberRole string) string {
 		return "2 public+sysadmin over member " + memberRole
 	case kb.IsGlobal && sysRole == auth.RoleAdmin:
 		return "2 public+sysadmin"
+	case kb.Shared && sysRole == auth.RoleAdmin && kbaccess.Valid(memberRole):
+		return "2 shared+sysadmin over member " + memberRole
+	case kb.Shared && sysRole == auth.RoleAdmin:
+		return "2 shared+sysadmin"
 	case kbaccess.Valid(memberRole):
 		return "3 member " + memberRole
 	case kb.IsGlobal && kb.IsPublished:
@@ -201,6 +205,12 @@ var ladderRules = []string{
 	"2 public+sysadmin",
 	"2 public+sysadmin over member view", "2 public+sysadmin over member edit",
 	"2 public+sysadmin over member admin", "2 public+sysadmin over member owner",
+	// Shared private KBs: in the visibility matrix every KB has one fixture
+	// row, so a caller's own row is what shares it, or another caller's row
+	// shares it without one of theirs. The owner row plus another member
+	// comes from TestManagesKBSQLAgreesWithEffectiveRole's sharer dimension.
+	"2 shared+sysadmin", "2 shared+sysadmin over member view",
+	"2 shared+sysadmin over member edit", "2 shared+sysadmin over member admin",
 	"3 member view", "3 member edit", "3 member admin", "3 member owner",
 	"4 public+published", "5 invisible",
 }
