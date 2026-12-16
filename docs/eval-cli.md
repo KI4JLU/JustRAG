@@ -19,6 +19,16 @@ Moved out of `CLAUDE.md`. Golden-set format and the individual sets: `eval/golde
 - `cd go-backend && ./cmd/eval-gen --kb-id <uuid> [--lookup 20] [--complex 10] [--enumeration 5] [--multihop 5] [--lang de|en] [--out <path>] [--model <m>]` — synthesize a **draft** golden set from a KB's ingested chunks (lookup / complex / enumeration / multi-hop via semantic-neighbor pairing; emits both `must_cite_file_ids` and `must_cite_file_names`). Output is a curation draft — review before use. Also available async from the admin Eval tab ("Generate from corpus"), which saves the result into `eval_golden_sets` (migration 0049 `eval_golden_set_jobs` tracks job status; description prefix `auto-generated from corpus`).
 - `eval/fixtures/seed-spreadsheets.sh` / `eval/fixtures/seed-cert.sh` — fixture seed scripts for the structured-spreadsheet and CERT-recency golden sets respectively; both idempotent (skip already-ingested titles), both require a reachable dev stack + admin credentials. `seed-cert.sh` additionally backdates `files.created_at` per `eval/fixtures/cert-advisories/manifest.tsv` and writes `eval/golden/cert-recency-de.local.jsonl`; `--restamp --kb-id <uuid>` re-runs just the backdating against an already-seeded KB. See `eval/golden/README.md` §"CERT recency set".
 
+## Topic chat over HTTP (`cmd/eval-chat`)
+
+Black-box driver that asks a golden set through the real web chat route (`POST /api/kb/{id}/chat?stream=true`) and writes an `eval.Report` that `cmd/eval --pairwise-a/-b` reads. It measures the server as it is and changes no setting.
+
+- `cd go-backend && EVAL_TOKEN=<web JWT> go run ./cmd/eval-chat -golden <set.jsonl> -out <report.json> [-base-url http://localhost:3000] [-kb-id <uuid>] [-parallel 1]` — `-kb-id` empty = each question's own `kb_id`, set = overrides it for all. `-parallel` runs whole conversations at once, never the turns of one; the report keeps the order of the golden file.
+- A single question is a new chat. A row with `turns` is one chat: each turn sends `chatId` and `parentMessageId` of the answer the server really gave (ids `<id>#t<n>`, as `ExpandTurns`).
+- Per question: `Judge.Answer` = the answer, `LatencyMs` = total time, `Retrieved` = the files of the sources whose number the final answer cites (`chat.ExtractCitationSpans`, in order of first use, against the last `sources` frame), so recall reads as "expected sources cited". `replaceText` and a refined answer replace the text collected so far.
+- A failed question is recorded with `Error` and the run goes on; a failed turn ends its conversation (the later turns get `earlier turn failed`). A 401 stops the run at once (`token expired`); what is done is still written.
+- Stdout carries only the question id, seconds and cited/expected counts, never a question or an answer: the sets are confidential, and so are the reports.
+
 ## Document check over HTTP (`cmd/eval-docs`)
 
 Black-box driver for questions about attached account statements. `cmd/eval` has no attachment path, so this tool exercises the real web chat route instead: per case it uploads the file (`POST /api/kb/{id}/chat/attachments`), sends the question in a new chat (`POST /api/kb/{id}/chat?stream=true` with `attachmentIds`), collects the `content` frames up to `[DONE]` and scores the answer.
