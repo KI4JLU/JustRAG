@@ -18,6 +18,7 @@ import (
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatattach"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kg"
@@ -75,6 +76,9 @@ type Handler struct {
 	corpusChunks CorpusChunkReader
 	// fileExcerpts feeds the starter questions (WithFileExcerpts). Optional.
 	fileExcerpts FileExcerptReader
+	// topicFiles lists a topic's ready files for the document-check agent
+	// (WithTopicFileLister). Optional.
+	topicFiles TopicFileLister
 	// starterCache holds generated starter questions (always set by
 	// NewHandler; see starterCache).
 	starterCache *starterCache
@@ -104,6 +108,7 @@ type Handler struct {
 	libraryChats LibraryChatStore
 	libraryFiles LibraryFileGetter
 	libraryText  LibraryTextProvider
+	codeExec     *codeexec.Executor
 	// Chat attachments (attachments_http.go, WithChatAttachments): the
 	// message links, the scoped ingest, the file deleter and the upload
 	// limits. They also need libraryFiles + libraryText (WithLibraryChat).
@@ -122,6 +127,9 @@ type Handler struct {
 	// feedbackHook is told about every stored answer feedback (WithFeedbackHook).
 	// Optional — the notifications to the topic's owners hang off it.
 	feedbackHook FeedbackHook
+	// topicAgent answers a topic in agent mode (WithTopicAgent). Optional —
+	// without it runTopicAgent fails with errTopicAgentNotStarted (the turn falls back).
+	topicAgent TopicAgentDeps
 }
 
 // FeedbackHook is called after an answer feedback was stored. It must not

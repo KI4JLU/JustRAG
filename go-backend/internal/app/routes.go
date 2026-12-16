@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -855,6 +857,38 @@ func (a pendingInviteAdapter) ListPendingInvites(ctx context.Context, kbID strin
 	return out, nil
 }
 
+// topicFileStore is the part of *kb.PGStore topicFileLister reads.
+type topicFileStore interface {
+	ListFiles(ctx context.Context, kbID string, limit, offset int) ([]kb.FileRow, int, error)
+}
+
+// topicFileLister adapts *kb.PGStore to chat.TopicFileLister: the files of a
+// topic that are searchable (completed or partial, the latter flagged), sorted
+// by name so the inlined rule sources are numbered the same way on every turn.
+type topicFileLister struct{ store topicFileStore }
+
+func (l topicFileLister) ListReadyFiles(ctx context.Context, kbID string) ([]chat.TopicFile, error) {
+	// One query, so one snapshot: between two pages a deleted file would move
+	// another one over the page break, and the list would miss it.
+	rows, _, err := l.store.ListFiles(ctx, kbID, math.MaxInt32, 0)
+	if err != nil {
+		return nil, err
+	}
+	var out []chat.TopicFile
+	for _, r := range rows {
+		if r.Status == "completed" || r.Status == "partial" {
+			out = append(out, chat.TopicFile{ID: r.ID, Name: r.Name, Partial: r.Status == "partial"})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
 // tabularUploadLimits adapts chat.TabularMaxFileBytes to files.UploadLimits.
 // internal/files must not import internal/chat (its much larger dependency
 // graph, and the two packages' Store/Handler names would collide badly), so
@@ -1327,7 +1361,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	// attaches a codeexec.Turn; without one the tool refuses.
 	codeExecutor := newCodeExecutor(rc.cfg, userFileStore, rc.infra.stor,
 		userfiles.NewIngester(userFileStore, rc.infra.stor, userFileQuota{reader: rc.chatStore}))
-	var runCode func(context.Context, string) (string, error)
+	var runCode func(context.Context, string) (mcp.ToolResult, error)
 	if codeExecutor != nil {
 		runCode = codeExecutor.Run
 	}
@@ -1417,6 +1451,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	chatOpts := []chat.HandlerOption{
 		chat.WithAsyncTurns(turnRunner, turnReader, rc.chatStore),
 		chat.WithRedis(rc.infra.rdb.Client),
+		chat.WithCodeExecutor(codeExecutor),
 		chat.WithSiteConfigReader(rc.chatStore),
 		chat.WithKBConfigStore(rc.kbConfigStore),
 		chat.WithKBAccess(rc.kbAccessStore),
@@ -1443,6 +1478,11 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		// full per-file text for comparison queries.
 		chat.WithCorpusChunks(rc.chunkService),
 		chat.WithFileExcerpts(rc.chunkService),
+		// Document-check agent: ready files of a topic, inlined as rules.
+		chat.WithTopicFileLister(topicFileLister{store: rc.kbStore}),
+		// Topic agent mode: answers with the allowlisted registry tools on
+		// ADK, with the same model resolution as every other chat call.
+		chat.WithTopicAgent(chat.TopicAgentDeps{Registry: mcpRegistry, Models: adkbridge.NewModelFactory(rc.aiResolver)}),
 		// In-chat document comparison: Redis-backed store for parsed
 		// uploaded attachments (compared against a KB, never ingested).
 		// Reuses the shared Redis client. TTL is read once at startup from

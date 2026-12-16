@@ -53,9 +53,9 @@ func (c *ResolvedConfig) AnswerThinkingKwargs(model, effort string) map[string]a
 //     assistant message with the thinking so far plus a closing sentence and
 //     </think> (vLLM continue_final_message), so the model answers from it;
 //     with prefix caching the long prompt is not computed again. Where that
-//     request fails, or the model is not a Qwen, the turn is answered with
-//     thinking off instead. The caller sees one stream: the reasoning up to
-//     the cut, then the answer.
+//     request fails, the model is not a Qwen, or the request must call a tool,
+//     the turn is answered with thinking off instead. The caller sees one
+//     stream: the reasoning up to the cut, then the answer.
 //
 // Reasoning counts whether it arrives as reasoning_content (a vLLM reasoning
 // parser) or inline in the content between <think> tags. Inline thinking that
@@ -94,9 +94,10 @@ func StreamAnswer(ctx context.Context, config *ResolvedConfig, req ChatRequest) 
 }
 
 // startAnswerStream opens the stream, retrying once without
-// chat_template_kwargs when the endpoint rejects the request as malformed.
+// chat_template_kwargs when the endpoint rejects the request as malformed
+// (after openToolStream has dropped a required tool choice).
 func startAnswerStream(ctx context.Context, client *Client, config *ResolvedConfig, req ChatRequest) (<-chan StreamChunk, error) {
-	ch, err := client.StreamChatCompletion(ctx, req)
+	ch, req, err := openToolStream(ctx, client, req)
 	if err == nil || req.ChatTemplateKwargs == nil || !rejectedRequestParams(err) {
 		return ch, err
 	}
@@ -109,6 +110,28 @@ func startAnswerStream(ctx context.Context, client *Client, config *ResolvedConf
 	}
 	thinkingKwargsRejected.add(config.BaseURL, req.Model)
 	return ch, nil
+}
+
+// CompleteAnswer is the unary counterpart of StreamAnswer for a request
+// whose chat_template_kwargs came from AnswerThinkingKwargs: an endpoint that
+// rejects them (400/422) is asked once more without them and remembered. No
+// budget applies: a unary call cannot be cut mid-thinking.
+func CompleteAnswer(ctx context.Context, config *ResolvedConfig, req *ChatRequest) (*ChatResponse, error) {
+	client := CachedClient(config.BaseURL, config.APIKey)
+	resp, err := client.ChatCompletion(ctx, req)
+	if err == nil || req.ChatTemplateKwargs == nil || !rejectedRequestParams(err) {
+		return resp, err
+	}
+	_, status := FailureClass(err)
+	logctx.From(ctx).Info("ai.thinking.kwargs_rejected_retrying_without", "model", req.Model, "upstream_status", status)
+	retry := *req
+	retry.ChatTemplateKwargs = nil
+	resp, err = client.ChatCompletion(ctx, &retry)
+	if err != nil {
+		return nil, err
+	}
+	thinkingKwargsRejected.add(config.BaseURL, req.Model)
+	return resp, nil
 }
 
 // runBudgetedStream forwards first to out until the thinking ends or exceeds
@@ -206,13 +229,17 @@ func runBudgetedStream(ctx context.Context, cancelFirst context.CancelFunc, clie
 // continueAfterBudget opens the stream that answers after the thinking was
 // cut: the continuation of the assistant message where vLLM and a Qwen model
 // allow it ("prefill"), otherwise the original request with thinking off
-// ("thinking_off").
+// ("thinking_off"). A request that must call a tool always takes the second
+// way: the server constrains that output to a tool call, and continuing a
+// message that already has text under that constraint is a combination no
+// endpoint promises. Thinking off with a tool choice is the plain request a
+// turn without reasoning sends.
 func continueAfterBudget(ctx context.Context, client *Client, config *ResolvedConfig, req ChatRequest, reasoning string) (<-chan StreamChunk, string, error) {
 	var kwargsOff map[string]any
 	if !thinkingKwargsRejected.has(config.BaseURL, req.Model) {
 		kwargsOff = map[string]any{"enable_thinking": false}
 	}
-	if isQwenModel(req.Model) {
+	if isQwenModel(req.Model) && !mustCallTool(req) {
 		cont := req
 		cont.Messages = append(slices.Clip(req.Messages), ChatMessage{
 			Role:    "assistant",
@@ -238,7 +265,7 @@ func continueAfterBudget(ctx context.Context, client *Client, config *ResolvedCo
 	fb := req
 	fb.ReasoningEffort = ""
 	fb.ChatTemplateKwargs = kwargsOff
-	ch, err := client.StreamChatCompletion(ctx, fb)
+	ch, _, err := openToolStream(ctx, client, fb)
 	return ch, "thinking_off", err
 }
 

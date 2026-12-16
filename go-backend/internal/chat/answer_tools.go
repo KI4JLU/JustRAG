@@ -300,15 +300,23 @@ type trajectoryEmit func(stage, decision, reason string, details map[string]any)
 func answerToolSteps(emit func(map[string]any)) trajectoryEmit {
 	return func(stage, decision, reason string, details map[string]any) {
 		evt := TrajectoryEvent{Stage: stage, Decision: decision, Reason: reason}
-		evt.Query, _ = details["query"].(string)
-		evt.Args, _ = details["args"].(string)
+		query, _ := details["query"].(string)
+		args, _ := details["args"].(string)
+		evt.Query, evt.Args = stripNUL(query), stripNUL(args)
 		evt.Findings, _ = details["findings"].(int)
+		if out, _ := details["output"].(string); out != "" {
+			evt.Output = capTopicAgentOutput(stripNUL(out))
+		}
 		if failed, _ := details["failed"].(bool); failed {
 			evt.Decision = "agent_tool_call_failed"
 		}
 		emitTrajectory(emit, evt, nil)
 	}
 }
+
+// stripNUL removes U+0000: JSONB rejects it, and one in a stored trajectory
+// would make saving the whole answer fail.
+func stripNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
 
 // toolQueryArg is the search text of a tool call, for its step line: the
 // first non-empty "query", "q" or "question" string in the arguments. Empty

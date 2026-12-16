@@ -2044,6 +2044,16 @@ export const translations = {
         de: 'Größte Datei, die im Chat angehängt werden kann (1–500 MB, Standard 50). Ob ihr Text passt, entscheidet danach der Anteil am Kontextfenster; die Größe begrenzt nur, wie lange Hochladen und Lesen dauern.',
         en: 'Largest file that can be attached in the chat (1–500 MB, default 50). Whether its text fits is then decided by the context-window share; the size only bounds how long upload and reading take.',
     },
+    chatTopicAgentEnabled: { de: 'Agentenmodus für Dokumentprüfungen', en: 'Agent mode for document checks' },
+    chatTopicAgentEnabledHelp: {
+        de: 'In Chats mit einem angehängten Dokument antwortet ein Agent und berechnet Beträge in der Sandbox. Fragen ohne Dokument werden wie gewohnt beantwortet. Ein Thema kann das in seinen RAG-Settings anders einstellen. Dafür muss die Code-Ausführung (code_exec) eingeschaltet sein, sonst kann der Agent nicht rechnen. Standard: aus.',
+        en: 'In chats with an attached document, an agent answers and computes amounts in the sandbox. Questions without a document are answered as usual. A topic can override this in its RAG settings. Code execution (code_exec) must be switched on, otherwise the agent cannot calculate. Default: off.',
+    },
+    chatTopicAgentInlineKbTokens: { de: 'Agentenmodus: Regeln des Themas direkt einbinden (Token)', en: 'Agent mode: inline the topic rules (tokens)' },
+    chatTopicAgentInlineKbTokensHelp: {
+        de: 'Bis zu dieser Größe (0–200000 Token, Standard 24000) bekommt der Agent die Dokumente eines Themas vollständig als Regelwerk in den Prompt; darüber sucht er bei Bedarf selbst. 0 bindet nie ein. Wirkt nur in Themen mit aktiviertem Agentenmodus für Dokumentprüfungen.',
+        en: 'Up to this size (0–200000 tokens, default 24000) the agent gets a topic\'s documents whole in its prompt as the rules; above it, it searches on demand. 0 never inlines. Only applies to topics with the document-check agent mode switched on.',
+    },
     chatAnswerHistoryEnabled: { de: 'Chat-Verlauf an Antwort-LLM', en: 'Conversation history to answer LLM' },
     chatAnswerHistoryEnabledHelp: {
         de: 'Übergibt die letzten Gesprächsrunden an das Antwort-Modell, damit Folgefragen wie „kannst du das als Tabelle erstellen?" sich auf die vorherige Antwort beziehen können. Standard: an (Korrektheits-Fix, kein Opt-in-Feature).',
@@ -2346,8 +2356,8 @@ export const translations = {
     },
     chatCodeExecEnabled: { de: 'Code-Ausführung (code_exec)', en: 'Code execution (code_exec)' },
     chatCodeExecEnabledHelp: {
-        de: 'Wenn aktiviert, kann das Modell im allgemeinen Chat Python-Code ausführen, mit den Dateien des Chats rechnen und neue Dateien erstellen (z. B. Diagramme und Tabellen). Der Code läuft isoliert und ohne Netzwerk. Die Chats in Themen nutzen das Tool nicht. Voraussetzung: der Sandbox-Dienst ist eingerichtet (SANDBOX_URL und SANDBOX_TOKEN). Gilt global. Standard: aus.',
-        en: 'When on, the model can run Python code in the general chat, work with the files of the chat and create new ones (such as charts and tables). The code runs isolated and without network access. Chats in topics do not use the tool. Requires the sandbox service (SANDBOX_URL and SANDBOX_TOKEN). Global setting. Default: off.',
+        de: 'Wenn aktiviert, kann das Modell im allgemeinen Chat Python-Code ausführen, mit den Dateien des Chats rechnen und neue Dateien erstellen (z. B. Diagramme und Tabellen). Der Code läuft isoliert und ohne Netzwerk. Chats in Themen nutzen das Tool nur im Agentenmodus für Dokumentprüfungen. Voraussetzung: der Sandbox-Dienst ist eingerichtet (SANDBOX_URL und SANDBOX_TOKEN). Gilt global. Standard: aus.',
+        en: 'When on, the model can run Python code in the general chat, work with the files of the chat and create new ones (such as charts and tables). The code runs isolated and without network access. Chats in topics use the tool only in agent mode for document checks. Requires the sandbox service (SANDBOX_URL and SANDBOX_TOKEN). Global setting. Default: off.',
     },
     chatTabularQueryEnabled: { de: 'Strukturierte Tabellen-Abfrage (table_query)', en: 'Structured spreadsheet query (table_query)' },
     chatTabularQueryEnabledHelp: {

@@ -171,3 +171,13 @@ func TestUpdateSiteConfig_AcceptsValidPolicy(t *testing.T) {
 		t.Fatalf("store did not receive the policy: %+v", store.lastBatch)
 	}
 }
+
+func TestGlobalValidateInlineKBTokens(t *testing.T) {
+	t.Parallel()
+	for v, wantErr := range map[string]bool{"-1": true, "200001": true, "abc": true, "0": false, "24000": false, "200000": false} {
+		err := siteconfig.ValidateGlobalValues([]siteconfig.KeyValue{{Key: "chat_topic_agent_inline_kb_tokens", Value: &v}})
+		if (err != nil) != wantErr {
+			t.Errorf("%q: err = %v, wantErr %v", v, err, wantErr)
+		}
+	}
+}

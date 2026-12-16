@@ -474,6 +474,35 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	}
 	answerHistory := h.answerHistory(ctx, convRows)
 
+	// Attached documents of the conversation (and of this question), loaded at
+	// most once: here when topic agent mode has to know them, else below.
+	var regenQuestion []string
+	if anchor.Regenerate != nil {
+		regenQuestion = []string{anchor.Regenerate.UserMsg.ID}
+	}
+	turnDocs := sync.OnceValue(func() *turnDocuments {
+		return h.prepareTurnDocuments(ctx, kbID, lang, in.attachLimits, convRows, regenQuestion, in.attachments)
+	})
+
+	// Topic agent mode (chat_topic_agent_enabled): the agent answers the
+	// streaming turns of a conversation with an attached document, reformat
+	// follow-ups included — except a turn limited to a subset of the topic's
+	// files, running a document comparison or asking about one, which the
+	// standard path serves (R12b). A turn without a document is answered as
+	// with the mode off.
+	//
+	// The rule reads the documents from a ctx, as codeTurnFor's caller does:
+	// ctx itself gets them only below, after the reformat route.
+	var agentFiles *topicFileScope
+	topicAgent := streamMode && ChatTopicAgentEnabled(ctx, h.siteConfigReader) &&
+		!h.comparisonTurn(ctx, body) &&
+		hasTurnDocument(withTurnDocuments(ctx, turnDocs()))
+	if topicAgent {
+		var narrows bool
+		agentFiles, narrows = h.topicFileSelection(ctx, kbID, body.SelectedFileIDs)
+		topicAgent = !narrows
+	}
+
 	// Transform follow-up: "kannst du das als Tabelle erstellen?" asks to
 	// reformat the PREVIOUS ANSWER. Re-retrieving here is wrong twice over —
 	// a fresh corpus search redefines the scope (all events instead of the
@@ -483,19 +512,26 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// positive saves the condense LLM call.
 	// A question that brings new attachments is never a reformat of the
 	// previous answer.
-	if body.Enhance == "" && len(in.attachments) == 0 && ChatTransformFollowupEnabled(ctx, h.siteConfigReader) && IsTransformFollowUpQuery(body.Message) {
-		if prev := lastAIMessage(convRows); prev != nil {
-			return h.handleTransformFollowUp(ctx, w, body, chatID, kbID, lang, userID, anchor, prev, convRows, stream)
+	transformCtx := ctx // without the documents
+	transform := func() (bool, error) {
+		if body.Enhance != "" || len(in.attachments) != 0 || !ChatTransformFollowupEnabled(transformCtx, h.siteConfigReader) || !IsTransformFollowUpQuery(body.Message) {
+			return false, nil
+		}
+		prev := lastAIMessage(convRows)
+		if prev == nil {
+			return false, nil
+		}
+		return true, h.handleTransformFollowUp(transformCtx, w, body, chatID, kbID, lang, userID, anchor, prev, convRows, stream)
+	}
+	if !topicAgent {
+		if done, err := transform(); done {
+			return err
 		}
 	}
 
-	// Attached documents of the conversation (and of this question) ride on
-	// ctx, so every answer path below reads the same set (attachments.go).
-	var regenQuestion []string
-	if anchor.Regenerate != nil {
-		regenQuestion = []string{anchor.Regenerate.UserMsg.ID}
-	}
-	ctx = withTurnDocuments(ctx, h.prepareTurnDocuments(ctx, kbID, lang, in.attachLimits, convRows, regenQuestion, in.attachments))
+	// The documents ride on ctx, so every answer path below reads the same
+	// set (attachments.go).
+	ctx = withTurnDocuments(ctx, turnDocs())
 
 	// chat_sse_early_open_enabled: headers + the `: open` comment go out
 	// now, so the client sees bytes during condense/classify/retrieval, and
@@ -506,6 +542,19 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 	// frame + [DONE] instead of an HTTP 500.
 	if streamMode && ChatSSEEarlyOpenEnabled(ctx, h.siteConfigReader) {
 		stream.openEarly(ctx)
+	}
+
+	// The agent skips condense, classification, graph routing, the policy
+	// and deep chat. When it cannot be built nothing was written, and the
+	// turn continues below as if the mode were off (the question row it
+	// wrote is reused through anchor.resolved).
+	if topicAgent {
+		if handled, err := h.answerWithTopicAgent(ctx, w, stream, in, &anchor, lang, dateLine, answerHistory, earlierCodeOutputs(convRows), agentFiles); handled {
+			return err
+		}
+		if done, err := transform(); done {
+			return err
+		}
 	}
 
 	// Condensing needs a preceding turn. A regenerate at the start of a chat

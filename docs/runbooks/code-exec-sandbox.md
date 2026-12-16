@@ -149,7 +149,9 @@ Finally check that the used pods are gone: `ns get pods` shows the manager and 3
 
 ### 8. Switch it on
 
-Set `SANDBOX_URL` and `SANDBOX_TOKEN` in the app server's environment (compose: the `env_file` of `go-server`) and recreate the server. Workers do not need them. Then switch on "Code execution (code_exec)" in the admin Agent panel (`chat_code_exec_enabled`). Only a chat that supports the tool uses it; the topic chats do not.
+Set `SANDBOX_URL` and `SANDBOX_TOKEN` in the app server's environment (compose: the `env_file` of `go-server`) and recreate the server. Workers do not need them. Then switch on "Code execution (code_exec)" in the admin Agent panel (`chat_code_exec_enabled`). Only a chat that supports the tool uses it: today a topic chat in agent mode with an attached document (`chat_topic_agent_enabled`, global or per topic); other topic chats do not.
+
+**Never set these on the app server:** `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`, and `ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN` with `1` or `otel_semconv_1_36` (ADK's legacy telemetry schema). The agent runs on ADK, and they can export prompts, tool arguments and results, that is the content of the attached statements, to the telemetry backend. Both are unset by default.
 
 ## Operate
 

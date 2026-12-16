@@ -1168,6 +1168,25 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                         value={attachmentMaxFileMb(siteConfigs.chat_attachments_max_file_bytes)}
                         onChange={e => setSiteConfigs(prev => ({ ...prev, chat_attachments_max_file_bytes: attachmentMaxFileBytes(e.target.value) }))}
                     />
+
+                    <CheckboxFieldRow
+                        label={t('chatTopicAgentEnabled')}
+                        help={t('chatTopicAgentEnabledHelp')}
+                        width="wide"
+                        checked={siteConfigs.chat_topic_agent_enabled === 'true' || siteConfigs.chat_topic_agent_enabled === '1'}
+                        onCheckedChange={checked => setSiteConfigs(prev => ({ ...prev, chat_topic_agent_enabled: checked ? 'true' : 'false' }))}
+                    />
+
+                    <FieldRow
+                        label={t('chatTopicAgentInlineKbTokens')}
+                        help={t('chatTopicAgentInlineKbTokensHelp')}
+                        type="number"
+                        min={0}
+                        max={200000}
+                        step={1}
+                        value={siteConfigs.chat_topic_agent_inline_kb_tokens || '24000'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, chat_topic_agent_inline_kb_tokens: e.target.value }))}
+                    />
                 </Section>
 
                 <Section title={t('agentSectionCorpusTable')} {...sectionState('corpusTable')}>
