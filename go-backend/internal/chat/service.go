@@ -210,6 +210,10 @@ type ChatContext struct {
 	// logging and the eval harness read it, nothing in the answer path
 	// depends on it.
 	TabularTrace *TabularTrace
+	// TabularResult is what that router computed and SystemPrompt carries;
+	// nil without a result. The checks of a topic-agent question turn read it
+	// as evidence (Context does not hold it).
+	TabularResult *TabularResult
 	// Conflicts is the W5-R7 conflict / supersession report over this
 	// turn's assembled source set: which cited sources disagree and which
 	// of a disagreeing pair is newer. nil when the pass is off, found
@@ -1029,6 +1033,7 @@ func PrepareChatContext(
 	searchQuery := params.SearchQuery
 	var tabularAddendum string
 	var tabularTrace *TabularTrace
+	var tabularResult *TabularResult
 	if params.TabularRouter != nil {
 		in := TabularRouterInput{
 			KbID:     params.KbID,
@@ -1048,6 +1053,7 @@ func PrepareChatContext(
 		tab := params.TabularRouter.Run(ctx, in)
 		tabularTrace = tab.Trace
 		tabularAddendum = tab.Addendum
+		tabularResult = tab.Result
 		// The promoted query is a BM25 phrase hint, and it is dropped
 		// under an explicit Enhance mode: the search service would feed it
 		// to RewriteQuery / ExpandQuery / SpellCorrect and persist the
@@ -1365,6 +1371,7 @@ func PrepareChatContext(
 	}, add)
 	chatCtx.EnhancedQuery = result.EnhancedQuery
 	chatCtx.TabularTrace = tabularTrace
+	chatCtx.TabularResult = tabularResult
 	chatCtx.Conflicts = conflicts
 	return chatCtx, nil
 }

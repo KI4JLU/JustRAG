@@ -93,10 +93,20 @@ type TabularRouterInput struct {
 // TabularRouterResult is what the two chat paths apply.
 type TabularRouterResult struct {
 	Fired          bool
-	SearchQuery    string // input query with id literals quoted (always set)
-	ForceSimpleArm bool   // true whenever the KB has >= 1 table
-	Addendum       string // "" when nothing to inject
+	SearchQuery    string         // input query with id literals quoted (always set)
+	ForceSimpleArm bool           // true whenever the KB has >= 1 table
+	Addendum       string         // "" when nothing to inject
+	Result         *TabularResult // nil unless the query returned rows
 	Trace          *TabularTrace
+}
+
+// TabularResult is the result of a successful query.
+type TabularResult struct {
+	// Addendum is the query with its rows, as the answer prompt shows it.
+	Addendum string
+	// Values are the cells alone, one per line: the figures the query
+	// computed, without the numbers its SQL names.
+	Values string
 }
 
 // TabularTrace is persisted post-response (query log) and surfaced to eval.
@@ -368,6 +378,7 @@ func (r *TabularRouter) Run(ctx context.Context, in TabularRouterInput) TabularR
 					out.RowCount, capped, false,
 					tabularSources(in.Language, info.Tables, entries),
 				)
+				res.Result = &TabularResult{Addendum: res.Addendum, Values: tabularValues(out)}
 				return res
 			}
 		}
@@ -402,6 +413,18 @@ func (r *TabularRouter) Run(ctx context.Context, in TabularRouterInput) TabularR
 	emitTabularSQLOutcome(in, res.Trace, lastFailure)
 	res.Addendum = r.attemptedOnly(in.Language)
 	return res
+}
+
+func tabularValues(out *sqlexec.Result) string {
+	var b strings.Builder
+	for _, row := range out.Rows {
+		for _, col := range out.Columns {
+			if v := row[col]; v != nil {
+				fmt.Fprintln(&b, v)
+			}
+		}
+	}
+	return b.String()
 }
 
 // skip records a non-fired outcome, emits the skipped event and returns the

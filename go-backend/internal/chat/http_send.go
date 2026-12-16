@@ -767,6 +767,7 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 		if handled, err := h.answerQuestionWithTopicAgent(ctx, stream, rp, topicAgentParams{
 			UserID:         userID,
 			EarlierOutputs: earlierCodeOutputs(convRows),
+			EarlierSources: earlierSourceTexts(convRows),
 			Files:          selectedFileScope(body.SelectedFileIDs),
 		}); handled {
 			return err

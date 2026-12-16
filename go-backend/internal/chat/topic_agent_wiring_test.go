@@ -72,6 +72,8 @@ type topicWiringOpts struct {
 	condensed string
 	// matches is the reply of the enumeration pre-pass.
 	matches string
+	// replies are further replies of the standard-path model, by system prompt.
+	replies map[string]string
 }
 
 type topicWiring struct {
@@ -142,6 +144,10 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 			w.Header().Set("Content-Type", "text/event-stream")
 			parityToken(w, "Standard answer [1].", "")
 			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+		if reply, ok := o.replies[req.Messages[0].Content]; ok {
+			parityReply(w, reply)
 			return
 		}
 		switch req.Messages[0].Content {

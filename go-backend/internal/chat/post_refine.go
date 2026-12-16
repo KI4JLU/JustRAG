@@ -9,6 +9,15 @@ import (
 	"github.com/justrag/go-backend/internal/prompts"
 )
 
+// noRefineKey on the context of runPostResponseTasks keeps the gate from
+// rewriting the answer (chatResponseParams.noRefine).
+type noRefineKey struct{}
+
+func refineForbidden(ctx context.Context) bool {
+	on, _ := ctx.Value(noRefineKey{}).(bool)
+	return on
+}
+
 // runRefineGate executes the AP-A1/A2 refine round in the main
 // goroutine. Returns (refinedAnswer, refineStatus, finalClaims). On
 // any fail-open path, refinedAnswer stays empty and finalClaims

@@ -289,8 +289,8 @@ func TestTopicAgentQuestionsFollowUp(t *testing.T) {
 // What the agent reads in place of the normal answer's notices.
 const (
 	searchAgainDE = "\n\nWICHTIG: Die erste Suche hat zu dieser Frage nichts ausreichend Passendes gefunden. Suche mit anderen Begriffen erneut, bevor du antwortest. Findest du auch dann nichts, sage kurz und klar, dass die vorhandenen Quellen nicht passen."
-	fewResultsDE  = "\n\nHINWEIS: Die erste Suche hat nur wenige Textstellen gefunden. Beantworten sie die Frage vollständig, antworte direkt. Sonst suche mit anderen Begriffen weiter, bevor du antwortest."
-	fewResultsEN  = "\n\nNOTE: The first search found only a few passages. If they answer the question completely, answer now. Otherwise search again with other words before you answer."
+	fewResultsDE  = "\n\nHINWEIS: Die erste Suche hat nur wenige oder nur schwach passende Textstellen gefunden. Beantworten sie die Frage vollständig, antworte direkt. Sonst suche mit anderen Begriffen weiter, bevor du antwortest."
+	fewResultsEN  = "\n\nNOTE: The first search found only a few or only weakly matching passages. If they answer the question completely, answer now. Otherwise search again with other words before you answer."
 )
 
 // Review focus 2: when the search finds too little, the agent is told that it
@@ -478,7 +478,7 @@ func TestTopicAgentQuestionsResultStaysInCap(t *testing.T) {
 		chunks = append(chunks, mcp.ResultChunk{ID: strings.Repeat("c", 33) + string(rune('0'+i/100)) + string(rune('0'+i/10%10)) + string(rune('0'+i%10)),
 			FileID: strings.Repeat("f", 36), FileName: "a.pdf", Content: "kurz"})
 	}
-	run := &topicAgentRun{fileIDs: true}
+	run := &topicAgentRun{questions: true}
 	shown, _ := run.modelResult(map[string]any{"chunks": chunks}, "")
 	if raw, _ := json.Marshal(shown); len(raw) > topicAgentResultCap {
 		t.Errorf("result of %d bytes, cap is %d", len(raw), topicAgentResultCap)

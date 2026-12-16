@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -683,6 +684,12 @@ type chatResponseParams struct {
 	topicInline int
 	// topicAgentOut receives the agent's result for the turn log; may be nil.
 	topicAgentOut *topicAgentTurn
+	// evidence replaces chatCtx.Context in the post-response tasks of a
+	// topic-agent question turn (answerEvidence); "" elsewhere.
+	evidence string
+	// noRefine keeps the refine gate from rewriting the answer: it ends with a
+	// ⚠ note that the rewrite could drop.
+	noRefine bool
 }
 
 // handleTransformFollowUp answers a transform follow-up ("kannst du das als
@@ -842,7 +849,15 @@ func (h *Handler) runResponsePostTasks(ctx context.Context, p chatResponseParams
 		followUps, verification := h.runLibraryPostResponseTasks(ctx, p.userMessage, answer, p.lang, aiMsgID, p.chatCtx.Sources)
 		return followUps, verification, ""
 	}
-	return h.runPostResponseTasks(ctx, p.userMessage, answer, p.chatCtx.Context, p.kbID, p.lang, aiMsgID, p.chatCtx.Sources, emit, p.chatCtx.TabularTrace)
+	contextText := p.chatCtx.Context
+	if p.evidence != "" {
+		contextText = p.evidence
+	}
+	if p.noRefine {
+		// runPostResponseTasks keeps the values of ctx, sync and async.
+		ctx = context.WithValue(ctx, noRefineKey{}, true)
+	}
+	return h.runPostResponseTasks(ctx, p.userMessage, answer, contextText, p.kbID, p.lang, aiMsgID, p.chatCtx.Sources, emit, p.chatCtx.TabularTrace)
 }
 
 // writeStreamingResponse attaches a request-bound HTTP stream for library chat.
@@ -1051,7 +1066,17 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	}
 	var answerFiles []string // written by the topic agent's code
 	if p.topicAgent != nil {
-		fullResponse, answerFiles = h.finishTopicAgentAnswer(ctx, stream, p, fullResponse, agentRes)
+		answer := fullResponse
+		fullResponse, answerFiles = h.finishTopicAgentAnswer(ctx, stream, p, answer, agentRes)
+		if p.topicAgent.Questions {
+			table := ""
+			if r := p.chatCtx.TabularResult; r != nil {
+				table = r.Addendum
+			}
+			p.evidence = answerEvidence(p.chatCtx.Context, answer, agentRes.Sources, table,
+				slices.Concat(agentRes.CodeOutputs, p.topicAgent.EarlierOutputs))
+			p.noRefine = fullResponse != answer
+		}
 	}
 
 	toolCallsThisTurn := 0

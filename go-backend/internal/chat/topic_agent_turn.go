@@ -38,8 +38,10 @@ import (
 
 type topicAgentTurnKey struct{}
 
-// isTopicAgentTurn reports whether ctx belongs to a topic-agent answer; the
-// post-response judges that read only the KB context skip such a turn.
+// isTopicAgentTurn reports whether ctx belongs to a topic-agent answer about an
+// attached document; the post-response judges that read only the KB context
+// skip such a turn. A question turn (topic_agent_questions.go) is none: the
+// judges get its evidence.
 func isTopicAgentTurn(ctx context.Context) bool {
 	on, _ := ctx.Value(topicAgentTurnKey{}).(bool)
 	return on
@@ -296,6 +298,9 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 	ap := *p.topicAgent
 	ap.Instruction, ap.History, ap.Question = shapeAnswer(ctx, p.chatCtx, systemPrompt, p.history, p.userMessage)
 	ap.SourceBase = len(p.chatCtx.Sources)
+	if ap.Questions {
+		ap.FirstSources = p.chatCtx.Sources
+	}
 
 	emit := func(pl map[string]any) { stream.emit(ctx, pl) }
 	ap.OnStart = func() {
@@ -360,6 +365,11 @@ func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream
 	for _, s := range p.chatCtx.Sources {
 		sources = append(sources, s.Content)
 	}
+	sources = append(sources, p.topicAgent.EarlierSources...)
+	computed := slices.Concat(res.CodeOutputs, p.topicAgent.EarlierOutputs)
+	if table := p.chatCtx.TabularResult; table != nil {
+		computed = append(computed, table.Values)
+	}
 	// The line-true texts first: the cut-off note quotes the first match.
 	docs := slices.Clone(p.topicAgent.Layouts)
 	if td := turnDocumentsFrom(ctx); td != nil {
@@ -369,7 +379,7 @@ func (h *Handler) finishTopicAgentAnswer(ctx context.Context, stream *chatStream
 			docs = append(docs, d.Text)
 		}
 	}
-	note, check := topicAgentNumberNote(ctx, p.lang, answer, slices.Concat(res.CodeOutputs, p.topicAgent.EarlierOutputs), sources, docs)
+	note, check := topicAgentNumberNote(ctx, p.lang, answer, computed, sources, docs)
 	if res.DocumentUnread && (res.FirstCallRefused || hasFigure(answer)) {
 		note = documentUnreadNote(p.lang) + note
 	}

@@ -72,12 +72,19 @@ type topicAgentParams struct {
 	// EarlierOutputs are the outputs of earlier answers on the turn's branch
 	// (earlierCodeOutputs), for the number check.
 	EarlierOutputs []string
+	// EarlierSources are the source texts of those answers
+	// (earlierSourceTexts), for the number check of a question turn; nil with
+	// a document.
+	EarlierSources []string
 	// Files, when set, are the only files of the topic the agent may read.
 	Files *topicFileScope
 	// SourceBase is the number of sources the turn already has (inlined
 	// rules, attachments, search results); chunks kb_search or chunk_read
 	// return are numbered after them.
 	SourceBase int
+	// FirstSources are those sources on a question turn: a chunk found again
+	// keeps its number (topicAgentRun.knownSource). nil with a document.
+	FirstSources []ChatSource
 	// OnSources, when set, gets every source the run numbered so far each
 	// time a tool result adds new ones, before the model reads that result.
 	OnSources func([]ChatSource)
@@ -173,7 +180,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
-	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources, fileIDs: p.Questions, offered: map[string]bool{}}
+	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources, questions: p.Questions, firstSources: p.FirstSources, offered: map[string]bool{}}
 	for _, t := range tools {
 		run.offered[t.Name()] = true
 	}
@@ -403,9 +410,13 @@ type topicAgentRun struct {
 	sourceBase int
 	onSources  func([]ChatSource)
 	offered    map[string]bool // names of the agent's tools
-	// fileIDs adds each retrieved chunk's file id to what the model reads.
-	// Only question turns: with a document, the results stay as they were.
-	fileIDs bool
+	// questions (topicAgentParams.Questions) adds each retrieved chunk's file
+	// id to what the model reads, gives a repeated hit the number of the source
+	// that holds its text (knownSource) and picks the final block. With a
+	// document all three stay as they were.
+	questions bool
+	// firstSources are topicAgentParams.FirstSources.
+	firstSources []ChatSource
 	// codeFirst limits the first model calls to code_exec, until a program
 	// ran, for topicAgentCodeFirstCalls at most: with a document to check,
 	// models have announced the check and stopped, or computed something
@@ -425,7 +436,7 @@ type topicAgentRun struct {
 	codeRuns    int  // code_exec runs that ended without an error
 	refused     bool // see firstCallRefused
 	sources     []ChatSource
-	sourceNum   map[string]int             // chunk key → source number
+	sourceNum   map[string]int             // chunkKey → source number, with a document
 	stdout      map[string][]codeRunOutput // function call id → see keepStdout
 }
 
@@ -457,8 +468,8 @@ func (r *topicAgentRun) result() topicAgentResult {
 	}
 }
 
-// numberChunks gives every chunk a source number (the same chunk keeps its
-// number across calls) and returns the chunks as the model sees them, with
+// numberChunks gives every chunk a source number (a chunk seen before keeps
+// its number, see knownSource) and returns the chunks as the model sees them, with
 // that number. When the call added a source, onSources gets all of them;
 // emitMu spans both steps, so a shorter list never follows a longer one.
 func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any {
@@ -477,25 +488,18 @@ func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	before := len(r.sources)
-	if r.sourceNum == nil {
-		r.sourceNum = map[string]int{}
-	}
 	out := make([]map[string]any, 0, len(chunks))
 	for _, c := range chunks {
-		key := c.ID
-		if key == "" {
-			key = c.FileID + "\x00" + c.Content
-		}
-		n, ok := r.sourceNum[key]
+		n, ok := r.knownSource(c)
 		if !ok {
 			n = r.sourceBase + len(r.sources) + 1
-			r.sourceNum[key] = n
+			r.sourceNum[chunkKey(c)] = n
 			r.sources = append(r.sources, ChatSource{
 				Index: n, FileName: c.FileName, FileID: c.FileID, Content: c.Content, Score: c.Score, ChunkID: c.ID,
 			})
 		}
 		chunk := map[string]any{"source": n, "id": c.ID, "file_name": c.FileName, "content": c.Content}
-		if r.fileIDs && c.FileID != "" {
+		if r.questions && c.FileID != "" {
 			chunk["file_id"] = c.FileID
 		}
 		out = append(out, chunk)
@@ -504,6 +508,42 @@ func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string
 		all = append([]ChatSource(nil), r.sources...)
 	}
 	return out, all
+}
+
+func chunkKey(c mcp.ResultChunk) string {
+	if c.ID == "" {
+		return c.FileID + "\x00" + c.Content
+	}
+	return c.ID
+}
+
+// knownSource is the number of the source that already holds chunk c. With a
+// document that is the source of the same chunk. On a question turn it must
+// also contain c's text, whitespace aside (a source holds what is cited from
+// it: the first search may have shortened a chunk), and the first search's
+// sources count, too. r.mu is held.
+func (r *topicAgentRun) knownSource(c mcp.ResultChunk) (int, bool) {
+	if r.sourceNum == nil {
+		r.sourceNum = map[string]int{}
+	}
+	if !r.questions {
+		n, ok := r.sourceNum[chunkKey(c)]
+		return n, ok
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	text := flat(c.Content)
+	for _, sources := range [][]ChatSource{r.firstSources, r.sources} {
+		for _, s := range sources {
+			same := s.ChunkID == c.ID
+			if c.ID == "" {
+				same = same && s.FileID == c.FileID && s.FileName == c.FileName
+			}
+			if same && strings.Contains(flat(s.Content), text) {
+				return s.Index, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // reserveCall takes a tool call out of the budget; false when the steps or
@@ -527,10 +567,18 @@ func (r *topicAgentRun) firstCallRefused() {
 	r.refused = true
 }
 
+// finalBlock tells the model that its tools are gone.
+func (r *topicAgentRun) finalBlock() string {
+	if r.questions {
+		return prompts.TopicAgentQuestionsFinalBlock
+	}
+	return prompts.TopicAgentFinalBlock
+}
+
 // withoutTools is cfg for a call that has to answer: no tools, and the system
-// instruction says so. cfg itself is not changed. The instruction exists in
+// instruction says so with finalBlock. cfg itself is not changed. The instruction exists in
 // this request only, never in the conversation.
-func withoutTools(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig {
+func withoutTools(cfg *genai.GenerateContentConfig, finalBlock string) *genai.GenerateContentConfig {
 	var out genai.GenerateContentConfig
 	if cfg != nil {
 		out = *cfg
@@ -541,7 +589,7 @@ func withoutTools(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig
 		sys.Role = out.SystemInstruction.Role
 		sys.Parts = slices.Clone(out.SystemInstruction.Parts)
 	}
-	sys.Parts = append(sys.Parts, genai.NewPartFromText("\n"+prompts.TopicAgentFinalBlock))
+	sys.Parts = append(sys.Parts, genai.NewPartFromText("\n"+finalBlock))
 	out.SystemInstruction = sys
 	return &out
 }
@@ -585,13 +633,13 @@ func (r *topicAgentRun) finalRetry(ctx context.Context) *model.LLMRequest {
 	}
 	r.modelCalls++
 	req := *r.lastReq
-	req.Config = withoutTools(req.Config)
+	req.Config = withoutTools(req.Config, r.finalBlock())
 	return &req
 }
 
 // beforeModel counts the call and, with codeFirst, limits the first ones to
 // code_exec. Past topicAgentMaxSteps, or with topicAgentMaxToolCalls spent,
-// the call goes without tools and with prompts.TopicAgentFinalBlock; a call
+// the call goes without tools and with finalBlock; a call
 // after step topicAgentMaxSteps+1 ends the run.
 func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
 	r.mu.Lock()
@@ -611,7 +659,7 @@ func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*mo
 		r.mu.Unlock()
 		return nil, errTopicAgentStepLimit
 	case n > topicAgentMaxSteps || callsSpent:
-		req.Config = withoutTools(req.Config)
+		req.Config = withoutTools(req.Config, r.finalBlock())
 	case codeFirst:
 		req.Config = onlyCodeExec(req.Config)
 	}
@@ -771,7 +819,7 @@ func (r *topicAgentRun) modelResult(result map[string]any, target string) (shown
 		if id, err := uuid.Parse(target); err == nil {
 			at = max(0, slices.IndexFunc(chunks, func(c mcp.ResultChunk) bool { return c.ID == id.String() }))
 		}
-		kept, used, less := fitChunks(chunks, at, left, r.fileIDs)
+		kept, used, less := fitChunks(chunks, at, left, r.questions)
 		left -= used
 		cut = cut || less
 		found = len(kept)

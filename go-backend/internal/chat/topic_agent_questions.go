@@ -9,6 +9,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/prompts"
+	"github.com/justrag/go-backend/internal/splitter"
 )
 
 // ---------------------------------------------------------------------------
@@ -18,7 +19,8 @@ import (
 // the stored question; answerQuestionWithTopicAgent then takes the place of the
 // answer call. The agent may answer at once, search again or compute. One that
 // cannot be built leaves the turn to the normal answer, with nothing searched
-// or stored twice.
+// or stored twice. The checks after the answer run as for a normal one, on
+// answerEvidence in place of the search context.
 // ---------------------------------------------------------------------------
 
 // answerQuestionWithTopicAgent answers the prepared turn p with the topic
@@ -27,7 +29,6 @@ import (
 // and p is unchanged.
 func (h *Handler) answerQuestionWithTopicAgent(ctx context.Context, stream *chatStream, p chatResponseParams, ap topicAgentParams) (handled bool, err error) {
 	started := time.Now()
-	ctx = context.WithValue(ctx, topicAgentTurnKey{}, true)
 	if err := promoteTopicAgentTurn(ctx, stream); err != nil {
 		return true, err
 	}
@@ -97,4 +98,45 @@ func selectedFileScope(selected []string) *topicFileScope {
 		return nil
 	}
 	return &topicFileScope{ids: slices.Clone(selected)}
+}
+
+// answerEvidenceMaxTokens caps what answerEvidence adds to the search context.
+const answerEvidenceMaxTokens = 24_000
+
+// answerEvidence is the text a question turn's answer is judged against after
+// it streamed: base (the first search's context, never cut), then the later
+// sources the answer cites, table (the spreadsheet query's result, which has
+// its own heading) and the outputs that were computed. A block that no longer
+// fits answerEvidenceMaxTokens is left out whole.
+func answerEvidence(base, answer string, later []ChatSource, table string, outputs []string) string {
+	var parts []string
+	if base != "" {
+		parts = append(parts, base)
+	}
+	left := answerEvidenceMaxTokens
+	add := func(block string) {
+		block = strings.TrimSpace(block)
+		if n := splitter.CountTokens(chunkBlockSeparator + block); block != "" && n <= left {
+			left -= n
+			parts = append(parts, block)
+		}
+	}
+	cited := map[int]bool{}
+	for _, span := range ExtractCitationSpans(answer) {
+		for _, n := range span.Numbers {
+			cited[n] = true
+		}
+	}
+	for _, s := range later {
+		if cited[s.Index] {
+			add(renderSourceHeader(s.Index, s.FileName, "", s.NodeKind, s.TreeLevel) + "\n" + s.Content)
+		}
+	}
+	add(table)
+	for _, out := range outputs {
+		if out = strings.TrimSpace(out); out != "" {
+			add("[computed]\n" + out)
+		}
+	}
+	return strings.Join(parts, chunkBlockSeparator)
 }

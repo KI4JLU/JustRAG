@@ -24,6 +24,14 @@ const TopicAgentFinalBlock = `This is your last step: no more tools are availabl
 - State only amounts that your code printed. Never compute, round or estimate an amount yourself.
 - Say plainly what you could not determine or check.`
 
+// TopicAgentQuestionsFinalBlock takes the place of TopicAgentFinalBlock when
+// the agent answers a question without an attached document: figures of a
+// source may be quoted there.
+const TopicAgentQuestionsFinalBlock = `This is your last step: no more tools are available. Do not call a tool and do not announce further steps.
+- Answer the user's question now, from the sources and results already obtained in this conversation, and cite the sources.
+- Figures that a source states may be quoted as they are. State a computed figure only if a tool computed it. Never compute or estimate one yourself.
+- Say plainly what you could not find or check.`
+
 // TopicAgentQuestionsBlock takes the place of TopicAgentBlock when the agent
 // answers a question without an attached document
 // (chat_topic_agent_questions_enabled): the instruction before it ends with
@@ -58,9 +66,9 @@ func TopicAgentSearchAgainNotice(lang string) string {
 // agent's instruction.
 func TopicAgentFewResultsNotice(lang string) string {
 	if lang == "de" {
-		return "\n\nHINWEIS: Die erste Suche hat nur wenige Textstellen gefunden. Beantworten sie die Frage vollständig, antworte direkt. Sonst suche mit anderen Begriffen weiter, bevor du antwortest."
+		return "\n\nHINWEIS: Die erste Suche hat nur wenige oder nur schwach passende Textstellen gefunden. Beantworten sie die Frage vollständig, antworte direkt. Sonst suche mit anderen Begriffen weiter, bevor du antwortest."
 	}
-	return "\n\nNOTE: The first search found only a few passages. If they answer the question completely, answer now. Otherwise search again with other words before you answer."
+	return "\n\nNOTE: The first search found only a few or only weakly matching passages. If they answer the question completely, answer now. Otherwise search again with other words before you answer."
 }
 
 // TopicAgentMatchesNote is added to the requirements of a filled
