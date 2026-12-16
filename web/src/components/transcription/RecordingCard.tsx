@@ -173,17 +173,22 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
           {/* DS: `outline` has the framed field's border, surface and radius, so the picker reads as a
               choice field, as in the Atlas proposal; `size="control"` keeps it as tall as the start button. */}
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="outline" size="control" className="w-95 max-w-full justify-start" disabled={recording}>
+            <Button type="button" variant="outline" size="control" className="w-80 max-w-full justify-start" disabled={recording}>
               <Mic aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
               <span className="min-w-0 flex-1 truncate text-left">{chosenName}</span>
               <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
             </Button>
           </DropdownMenuTrigger>
           {/* Radix names the menu by its trigger (the chosen microphone). */}
-          {/* As wide as the picker above it, like a select's list (380px, „Sprache des Transkripts" and
-              its value on one line): on a phone the picker takes the card's width and the menu stays
-              inside the card's edges instead of reaching past them; narrower still, the name wraps. */}
-          <DropdownMenuContent align="end" collisionPadding={16} className="w-[var(--radix-dropdown-menu-trigger-width)]">
+          {/* The picker is 320px, its menu 380px from `sm` on („Sprache des Transkripts" and its value on
+              one line), ending under the picker's right edge. On a phone, where the picker stands alone
+              at the card's left, the menu is as wide as the picker, so it stays inside the card's edges;
+              the name then wraps. */}
+          <DropdownMenuContent
+            align="end"
+            collisionPadding={16}
+            className="w-[var(--radix-dropdown-menu-trigger-width)] sm:w-95"
+          >
             {blocked ? (
               // Without the microphone there is no level: say why where the level would be.
               <div className="px-1 py-1">
