@@ -253,19 +253,19 @@ func stallingModel(t *testing.T, first string) *adkbridge.Model {
 func TestTopicAgentStalledModelEndsTurn(t *testing.T) {
 	const delta = `data: {"choices":[{"index":0,"delta":{"content":"Ich "}}]}` + "\n\n"
 	for name, tc := range map[string]struct {
-		first       string
-		idle, total time.Duration
+		sent               string
+		first, idle, total time.Duration
 	}{
-		"silent from the start": {"", 100 * time.Millisecond, time.Hour},
-		"stops in the answer":   {delta, 100 * time.Millisecond, time.Hour},
-		"over the total limit":  {delta, time.Hour, 100 * time.Millisecond},
+		"silent from the start": {"", 100 * time.Millisecond, time.Hour, time.Hour},
+		"stops in the answer":   {delta, time.Hour, 100 * time.Millisecond, time.Hour},
+		"over the total limit":  {delta, time.Hour, time.Hour, 100 * time.Millisecond},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files, chunks := smallTopic()
 			tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, seeCitation: true})
-			m := stallingModel(t, tc.first)
+			m := stallingModel(t, tc.sent)
 			tw.h.topicAgent.modelFor = func(context.Context, string, string) (*adkbridge.Model, error) { return m, nil }
-			tw.h.topicAgent.idleLimit, tw.h.topicAgent.totalLimit = tc.idle, tc.total
+			tw.h.topicAgent.firstByteLimit, tw.h.topicAgent.idleLimit, tw.h.topicAgent.totalLimit = tc.first, tc.idle, tc.total
 			done := make(chan string, 1)
 			go func() { done <- tw.send(t, sendMessageRequest{Message: "Bitte prüfen"}) }()
 			select {

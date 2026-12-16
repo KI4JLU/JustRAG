@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,9 +35,9 @@ import (
 type TopicAgentDeps struct {
 	Registry *mcp.Registry
 	Models   *adkbridge.ModelFactory
-	// idleLimit and totalLimit replace topicAgentIdleLimit and the time limit
-	// of a synchronous turn in tests.
-	idleLimit, totalLimit time.Duration
+	// These replace topicAgentFirstByteLimit, topicAgentIdleLimit and the time
+	// limit of a synchronous turn in tests.
+	firstByteLimit, idleLimit, totalLimit time.Duration
 	// modelFor replaces Models in tests.
 	modelFor func(ctx context.Context, kbID, reasoning string) (*adkbridge.Model, error)
 }
@@ -111,8 +112,11 @@ const (
 	// topicAgentMaxToolCalls caps the tool calls of a turn: one response can
 	// ask for any number.
 	topicAgentMaxToolCalls = 24
+	// topicAgentFirstByteLimit ends a model call that gets no first byte: the
+	// request may be queued, and a long prompt takes its time.
+	topicAgentFirstByteLimit = 300 * time.Second
 	// topicAgentIdleLimit ends a model call in which the provider sends
-	// nothing for that long. Thinking streams, so it is no limit on that.
+	// nothing for that long after that. Thinking streams, so it is no limit on that.
 	topicAgentIdleLimit = 120 * time.Second
 	// topicAgentCodeFirstCalls caps the calls limited to code_exec (see
 	// topicAgentRun.codeFirst), so a turn cannot get stuck in them.
@@ -159,11 +163,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
-	idle := topicAgentIdleLimit
-	if h.topicAgent.idleLimit > 0 {
-		idle = h.topicAgent.idleLimit
-	}
-	m = m.StreamIdleLimit(idle)
+	m = m.StreamIdleLimit(cmp.Or(h.topicAgent.firstByteLimit, topicAgentFirstByteLimit), cmp.Or(h.topicAgent.idleLimit, topicAgentIdleLimit))
 	tools, err := h.topicAgentToolset(ctx, p.KbID, p.CodeTurn != nil, p.Files)
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
