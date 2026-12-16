@@ -560,7 +560,7 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 	// until the caller accepted policy_acceptance_version; nothing else is gated.
 	// The version is read uncached (not through chatStore's snapshot), so a
 	// changed version is refused at once instead of accepted for a few seconds.
-	policyHandler := policyaccept.NewHandler(policyaccept.NewStore(rc.infra.db.Main), siteconfig.NewStore(rc.infra.db.Main))
+	policyHandler := policyaccept.NewHandler(policyaccept.NewStore(rc.infra.db.Main))
 	rc.mux.Handle("GET /api/user/policy-acceptance", rc.authMw.Authenticate(http.HandlerFunc(policyHandler.Get)))
 	rc.mux.Handle("POST /api/user/policy-acceptance", rc.authMw.Authenticate(http.HandlerFunc(policyHandler.Accept)))
 

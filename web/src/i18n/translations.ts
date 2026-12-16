@@ -1113,6 +1113,24 @@ export const translations = {
     sourcePanelMarker: { de: 'Beleg {current} von {total}', en: 'Citation {current} of {total}' },
     sourcePanelPreviousMarker: { de: 'Vorheriger Beleg', en: 'Previous citation' },
     sourcePanelNextMarker: { de: 'Nächster Beleg', en: 'Next citation' },
+    // A Git article's metadata header in the source panel (utils/sourceMetadata.ts).
+    sourceKeywordAsk: { de: 'Nach „{keyword}“ fragen', en: 'Ask about “{keyword}”' },
+    sourceKeywordPrompt: { de: 'Erzähl mir mehr über „{keyword}“.', en: 'Tell me more about “{keyword}”.' },
+    sourceMetaCategory: { de: 'Kategorie', en: 'Category' },
+    sourceMetaCategories: { de: 'Kategorien', en: 'Categories' },
+    sourceMetaKeywords: { de: 'Stichwörter', en: 'Keywords' },
+    sourceMetaTags: { de: 'Schlagwörter', en: 'Tags' },
+    sourceMetaDescription: { de: 'Beschreibung', en: 'Description' },
+    sourceMetaSummary: { de: 'Zusammenfassung', en: 'Summary' },
+    sourceMetaAuthor: { de: 'Autor', en: 'Author' },
+    sourceMetaAuthors: { de: 'Autoren', en: 'Authors' },
+    sourceMetaDate: { de: 'Datum', en: 'Date' },
+    sourceMetaUpdated: { de: 'Aktualisiert', en: 'Updated' },
+    sourceMetaAudience: { de: 'Zielgruppe', en: 'Audience' },
+    sourceMetaSource: { de: 'Quelle', en: 'Source' },
+    sourceMetaSources: { de: 'Quellen', en: 'Sources' },
+    sourceMetaLanguage: { de: 'Sprache', en: 'Language' },
+    sourceMetaFolder: { de: 'Ordner', en: 'Folder' },
     sourcePanelClose: { de: 'Quelle schließen', en: 'Close source' },
     sourcePanelFullView: { de: 'Vollansicht öffnen', en: 'Open full view' },
     sourcePanelBack: { de: 'Zur Antwort', en: 'Back to answer' },
@@ -1186,6 +1204,20 @@ export const translations = {
     termsOfUseTitle: { de: 'Nutzungsbedingungen', en: 'Terms of Use' },
     privacyPolicyTitle: { de: 'Datenschutzerklärung', en: 'Privacy Policy' },
     accessibilityTitle: { de: 'Erklärung zur Barrierefreiheit', en: 'Accessibility Statement' },
+    whatsNew: { de: 'Neuigkeiten', en: "What's new" },
+    changelogTitle: { de: 'Neuigkeiten', en: "What's new" },
+    changelogDescription: { de: 'Was sich in {name} geändert hat.', en: 'What changed in {name}.' },
+    changelogAll: { de: 'Alle', en: 'All' },
+    changelogFilterLabel: { de: 'Nach Monat filtern', en: 'Filter by month' },
+    changelogEmpty: { de: 'Noch keine Neuigkeiten.', en: 'Nothing new yet.' },
+    changelogSeeAll: { de: 'Alle Neuigkeiten ansehen', en: 'See the full changelog' },
+    changelogOlder: { de: 'Vorherige Version', en: 'Previous release' },
+    changelogNewer: { de: 'Nächste Version', en: 'Next release' },
+    changelogPosition: { de: '{n} von {total}', en: '{n} of {total}' },
+    changelogPages: { de: 'Seiten der Neuigkeiten', en: 'Changelog pages' },
+    changelogPagePrevious: { de: 'Vorherige Seite', en: 'Previous page' },
+    changelogPageNext: { de: 'Nächste Seite', en: 'Next page' },
+    changelogPageN: { de: 'Seite {n}', en: 'Page {n}' },
 
     // Message Actions
     editMessage: { de: 'Nachricht bearbeiten', en: 'Edit message' },
@@ -3203,6 +3235,19 @@ export const translations = {
         en: 'I have read this notice and accept the terms of use.',
     },
     policyNoticeAccept: { de: 'Akzeptieren', en: 'Accept' },
+    policyNoticeChangedText: {
+        de: 'Aktualisiert seit deiner Zustimmung am {date}.',
+        en: 'Updated since you accepted on {date}.',
+    },
+    policyNoticeChangedDocs: {
+        de: 'Die vollständigen Texte findest du in den {terms} und der {privacy}.',
+        en: 'The full texts are in the {terms} and the {privacy}.',
+    },
+    policyNoticeReadAgain: { de: 'Hinweis zur KI-Nutzung noch einmal lesen', en: 'Read the AI-use notice again' },
+    policyNoticeConfirmChanged: {
+        de: 'Ich habe die Änderungen gelesen und akzeptiere die Nutzungsbedingungen.',
+        en: 'I have read the changes and accept the terms of use.',
+    },
     opensInNewTab: { de: 'öffnet in neuem Tab', en: 'opens in a new tab' },
     policyNoticeUpdated: {
         de: 'Der Hinweis wurde gerade aktualisiert. Bitte lies ihn noch einmal.',
@@ -3219,6 +3264,11 @@ export const translations = {
     policyAcceptanceVersionHelp: {
         de: 'Alle Nutzenden müssen den Hinweis zur KI-Nutzung einmal je Version akzeptieren, bevor sie die App verwenden. Eine neue Version (z. B. das „Stand"-Datum der Nutzungsbedingungen) fragt alle erneut. Leer = kein Hinweis. Buchstaben, Ziffern, „.", „_" und „-", höchstens 64 Zeichen. Gilt nur für die Web-App, nicht für API-Schlüssel.',
         en: 'Every user has to accept the AI-use notice once per version before using the app. A new version (e.g. the terms\' "as of" date) asks everyone again. Empty = no notice. Letters, digits, ".", "_" and "-", at most 64 characters. Applies to the web app only, not to API keys.',
+    },
+    policyAcceptanceChangeNote: { de: 'Was sich geändert hat', en: 'What changed' },
+    policyAcceptanceChangeNoteHelp: {
+        de: 'Wer eine frühere Version akzeptiert hat, sieht im Hinweis, dass sich die Dokumente geändert haben, und diesen Text dazu – etwa „Neuer Hinweis zur Rechtsgrundlage bei der Websuche." Ändere ihn mit jeder neuen Version. Leer = nur der allgemeine Hinweis auf die Änderung. Höchstens 1000 Zeichen.',
+        en: 'Users who accepted an earlier version are told in the notice that the documents changed, followed by this text — e.g. "New note on the legal basis for web search." Change it with every new version. Empty = only the general note that something changed. At most 1000 characters.',
     },
 
     // Assistant settings: Startseite + Verhalten (translations.assistant.ts)
