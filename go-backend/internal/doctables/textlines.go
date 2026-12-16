@@ -29,6 +29,7 @@ const (
 // ledger printed without a grid: pdftotext -layout) and returns them as
 // tables, numbered after known. known are the document's markdown tables; a
 // run with a row of theirs (coveredBy) is left out, so no row is in two CSVs.
+// A line whose row there has another sign is counted in outside.
 // outside is the number of lines with an amount, or of a booking whose amount
 // cannot be read, or with a number that may be an amount or a date, that are in
 // no table of either kind.
@@ -49,7 +50,9 @@ func ExtractTextLines(text string, known []Table) (tables []Table, outside int) 
 	s.scan()
 	s.refuseBroken()
 
-	covered := s.coveredBy(known)
+	// repeats decides whether a run's rows are a second copy; covered, which is
+	// stricter, whether a line has to be looked at.
+	repeats, covered := s.coveredBy(known, false), s.coveredBy(known, true)
 	cells := 0
 	for _, r := range s.runs {
 		if r.refused {
@@ -59,7 +62,7 @@ func ExtractTextLines(text string, known []Table) (tables []Table, outside int) 
 		if !ok {
 			continue
 		}
-		if s.overlaps(r.rowLines, covered) {
+		if s.overlaps(r.rowLines, repeats) {
 			for _, i := range r.rowLines {
 				s.info[i].inTable = covered[i]
 			}
@@ -1634,13 +1637,71 @@ func squeeze(s string) string { return strings.Join(strings.Fields(s), "") }
 func digitWords(s string) []string {
 	var out []string
 	for _, w := range strings.Fields(s) {
-		w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsDigit(r) })
-		if w != "" {
+		if w = trimToDigits(w); w != "" {
 			out = append(out, w)
 		}
 	}
 	return out
 }
+
+func trimToDigits(w string) string {
+	return strings.TrimFunc(w, func(r rune) bool { return !unicode.IsDigit(r) })
+}
+
+var (
+	currencyRe = regexp.MustCompile(` ?(?:€|\bEUR\b) ?`)
+	debitRe    = regexp.MustCompile(`(?i)^(?:[sd]|dr\.?|soll)$`)
+	wordRe     = regexp.MustCompile(`[^ ]+`)
+)
+
+// signedWords is digitWords with "-" before a negative number, however the
+// text writes the sign: "-10,00", "10,00-", "(10,00)", "10,00 S". A dash set
+// apart from an amount may as well be an empty column; the amount then gets a
+// "?", which matches only its like. In s, two blanks part columns.
+func signedWords(s string) []string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = currencyRe.ReplaceAllString(s, " ")
+	at := wordRe.FindAllStringIndex(s, -1)
+	word := func(i int) string {
+		if i < 0 || i >= len(at) {
+			return ""
+		}
+		return s[at[i][0]:at[i][1]]
+	}
+	// apart reports whether words i and i+1 are in different columns.
+	apart := func(i int) bool { return i < 0 || i+1 >= len(at) || at[i+1][0]-at[i][1] > 1 }
+	var out []string
+	for i := range at {
+		w := word(i)
+		num := trimToDigits(w)
+		if num == "" {
+			continue
+		}
+		before, after, _ := strings.Cut(w, num)
+		prev, next := word(i-1), word(i+1)
+		sign := ""
+		switch amount := decimalRe.MatchString(num) && !dayDotRe.MatchString(num); {
+		case isMinus(before):
+			sign = "-"
+		case !amount:
+		case isMinus(after), strings.HasSuffix(before, "(") && strings.HasPrefix(after, ")"), prev == "(", debitRe.MatchString(next),
+			before == "" && isMinus(prev) && !apart(i-1) && apart(i-2),
+			after == "" && isMinus(next) && !apart(i) && apart(i+1):
+			sign = "-"
+		case before == "" && isMinus(prev), after == "" && isMinus(next):
+			sign = "?"
+		}
+		out = append(out, sign+num)
+	}
+	return out
+}
+
+func isMinus(s string) bool { return signWord(s) && !strings.ContainsAny(s, "+±⁺₊﹢＋") }
 
 // letterWords returns the words of s with three letters or more, in lower
 // case, the euro aside.
@@ -1689,16 +1750,22 @@ const maxRowChecks = 2_000_000
 
 // coveredBy matches the lines that count with the rows of tables, a row with
 // one line, and reports the lines that found theirs. A header covers none: a
-// booking in one is in no row (see Table.HeaderMayBeRow). Equal rows go first, so that a line
-// with fewer numbers does not take the row of another one. Numbers found in
-// several rows make no line known.
-func (s *scanner) coveredBy(tables []Table) []bool {
+// booking in one is in no row (see Table.HeaderMayBeRow). With strict, the
+// amounts also need the same signs; what is not clear does not match. Equal
+// rows go first, so that a line with fewer numbers does not take the row of another
+// one. Numbers found in several rows make no line known.
+func (s *scanner) coveredBy(tables []Table, strict bool) []bool {
 	covered := make([]bool, len(s.lines))
 	byKey := map[string]*knownRow{}
 	byWord := map[string][]*knownRow{}
+	words := digitWords
+	if strict {
+		words = signedWords
+	}
+	s.rowChecks = 0
 	add := func(cells []string) {
-		line := strings.Join(cells, " ")
-		digits, letters := digitWords(line), letterWords(line)
+		line := strings.Join(cells, "  ")
+		digits, letters := words(line), letterWords(line)
 		if len(digits) == 0 {
 			return
 		}
@@ -1726,7 +1793,7 @@ func (s *scanner) coveredBy(tables []Table) []bool {
 		return covered
 	}
 	match := func(i int, exact bool) {
-		digits := digitWords(s.lines[i])
+		digits := words(s.lines[i])
 		if len(digits) == 0 {
 			return
 		}

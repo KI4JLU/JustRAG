@@ -913,8 +913,70 @@ func TestTextLinesMatchingIsBounded(t *testing.T) {
 	}
 	s := scanner{lines: strings.Split(text.String(), "\n")}
 	s.lex()
-	s.coveredBy(Extract(md.String()))
+	s.coveredBy(Extract(md.String()), true)
 	if s.rowChecks < maxRowChecks || s.rowChecks > maxRowChecks+2*n {
 		t.Errorf("%d comparisons, want about %d", s.rowChecks, maxRowChecks)
+	}
+}
+
+// A line is known only if its markdown row has the amount with the same sign;
+// how the sign is written does not matter.
+func TestTextLinesMatchSigns(t *testing.T) {
+	for _, tc := range []struct {
+		row, line string // the last cells
+		known     bool
+	}{
+		{"10,00", "-10,00", false},
+		{"-10,00", "10,00", false},
+		{"10,00", "10,00-", false},
+		{"10,00", "\u221210,00", false},
+		{"10,00", "(10,00)", false},
+		{"10,00", "10,00 S", false},
+		{"10,00 H", "10,00 S", false},
+		{"10,00", "-10,00 €", false},
+		{"10,00-", "-10,00", true},
+		{"\u221210,00", "-10,00", true},
+		{"(10,00)", "-10,00", true},
+		{"10,00 S", "-10,00", true},
+		{"10,00 € S", "-10,00 €", true},
+		{"10,00|S", "10,00 S", true},
+		{"10,00 H", "10,00", true},
+		{"+10,00", "10,00", true},
+		{"- 10,00", "-10,00", true},
+		{"-10,00 EUR", "EUR -10,00", true},
+		{"-10,00€", "-10,00 €", true},
+		{"-|10,00", "-   10,00", true}, // an empty cell or a sign: the same on both sides
+		{"-|10,00", "-10,00", false},
+		{"-|10,00", "10,00", false},
+	} {
+		head := "Datum|Text|Betrag" + strings.Repeat("|X", strings.Count(tc.row, "|"))
+		// The other row has its amount in the same column.
+		other := "02.01.2025|Strom|20,00" + strings.Repeat("|", strings.Count(tc.row, "|"))
+		if strings.HasPrefix(tc.row, "-|") {
+			other = "02.01.2025|Strom||20,00"
+		}
+		known := Extract(mdTable(head, "01.01.2025|Miete|"+tc.row, other))
+		text := labels + lay("01.01.2025", "Miete", tc.line) + lay("02.01.2025", "Strom", "20,00") + lay("03.01.2025", "Porto", "30,00")
+		tables, outside := ExtractTextLines(text, known)
+		want := 1 // the third line is in no table
+		if !tc.known {
+			want = 2
+		}
+		// Other lines are known, so no second CSV with their rows.
+		if len(tables) != 0 || outside != want {
+			t.Errorf("row %q, line %q: %d tables, outside %d, want %d", tc.row, tc.line, len(tables), outside, want)
+		}
+	}
+}
+
+// Rows that differ in the sign alone get no second CSV, only a count.
+func TestTextLinesOfOtherSignGiveNoSecondCSV(t *testing.T) {
+	text := labels + lay("01.01.2025", "Miete", "-10,00") + lay("02.01.2025", "Strom", "-20,00") + lay("03.01.2025", "Porto", "-30,00")
+	if tables, _ := ExtractTextLines(text, nil); len(tables) != 1 {
+		t.Fatalf("setup: %d tables without markdown", len(tables))
+	}
+	known := Extract(mdTable("Datum|Text|Betrag", "01.01.2025|Miete|10,00", "02.01.2025|Strom|20,00", "03.01.2025|Porto|30,00"))
+	if tables, outside := ExtractTextLines(text, known); len(tables) != 0 || outside != 3 {
+		t.Errorf("%d tables, outside %d, want 0 and 3", len(tables), outside)
 	}
 }
