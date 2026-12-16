@@ -87,17 +87,19 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
   return (
     <Card className="overflow-hidden">
       {recording && (
-        // DS: a band across the card that holds a control (CardStrip, raised), the icon in an IconTile.
-        <CardStrip tone="raised" className="flex flex-col items-center gap-3 text-center">
-          <IconTile tone="error" size="xl">
+        // DS: a band across the card on the card's own surface (CardStrip, its line below); the state's
+        // emblem is a round IconTile with a halo (`my-2`: the halo is a shadow and takes no room).
+        <CardStrip className="flex flex-col items-center gap-3 text-center">
+          <IconTile tone="primary" size="2xl" shape="circle" halo className="my-2">
             <Mic />
           </IconTile>
           <span className="font-headline-md text-headline-md font-semibold tabular-nums text-on-surface" role="timer" aria-live="off">
             {formatTime(recorder.elapsed)}
           </span>
           {/* DS LiveWaveform: the microphone's live level, the bars run from right to left; their
-              colour is the text colour around them (DS: className stays for layout). */}
-          <div className="w-80 max-w-full text-error">
+              colour is the text colour around them (DS: className stays for layout). Red is kept for
+              nothing here: the running recording is the primary colour, as in the Atlas proposal. */}
+          <div className="w-80 max-w-full text-primary">
             <LiveWaveform
               active
               mode="scrolling"
@@ -109,7 +111,7 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
             />
           </div>
           <p className="m-0 flex items-center gap-1 text-sm text-on-surface-variant">
-            <StatusIndicator tone="error" />
+            <StatusIndicator tone="neutral" />
             {t('transcriptionRecordRunning').replace('{device}', chosenName)}
           </p>
         </CardStrip>
@@ -118,13 +120,13 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
           proposal's row); the line above it comes from the recording band, so the strip has none. */}
       <CardStrip divider={null} className="flex flex-wrap items-center justify-between gap-4">
         {recording ? (
-          <Button type="button" variant="destructive-outline" size="control" onClick={() => void stop()}>
+          <Button type="button" variant="outline" size="control" onClick={() => void stop()}>
             <Square aria-hidden="true" className="size-4" />
             {t('transcriptionRecordStop')}
           </Button>
         ) : (
-          // The main action of the card: the primary colour (red stays for stopping and the running
-          // recording). `size="control"`: one height with the microphone picker beside it.
+          // The main action of the card: the primary colour. `size="control"`: one height with the
+          // microphone picker beside it.
           <Button
             type="button"
             size="control"
