@@ -30,7 +30,17 @@ SANDBOX_URL, SANDBOX_TOKEN                     # app server env: the sandbox ser
 chat_code_exec_enabled           = true        # GLOBAL-ONLY, default false
 ```
 
-No migration. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`): a topic in agent mode (`chat_topic_agent_enabled`, set per topic) does, other topic chats and planners cannot. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat.
+No migration. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`): a topic chat in agent mode with an attached document (`chat_topic_agent_enabled`) does, other topic chats and planners cannot. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat (agent mode does not apply that budget).
+
+## Agent mode for document checks
+
+```
+chat_code_exec_enabled            = true       # GLOBAL-ONLY; without it the agent cannot calculate
+chat_topic_agent_enabled          = true       # global (admin Agent panel, "Anhänge") or per topic; default false
+chat_topic_agent_inline_kb_tokens = 24000      # GLOBAL-ONLY, 0-200000, 0 = never inline the topic's rules
+```
+
+No migration. Set up code execution first (above). The agent answers only in chats with an attached document; every other question is answered as before. To try it in one topic, leave the global switch off and turn it on in that topic's RAG settings; to leave one topic out, turn it off there. Mechanism: `docs/agent-orchestration.md` § Topic agent mode.
 
 ## Answer-time tool calling
 
@@ -400,7 +410,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE <db_user> IN SCHEMA tabular
 
 See `docs/runbooks/spreadsheet-ingest-ops.md` for sizing, the large-file gate, the orphan sweep, alerting, and the acceptance procedure.
 
-**Phase 3:** prompt-guidance only — Recharts JSON in a ` ```chart ` block rendered by the frontend ChartRenderer; `code_exec` is available only in topics in agent mode (`chat_topic_agent_enabled`). Specs in `docs/superpowers/specs/2026-05-28-tabular-data-qa-design.md` (Phase 1) and `docs/superpowers/specs/2026-09-04-spreadsheet-ingest-rework-design.md` (Phase 2, current mechanism).
+**Phase 3:** prompt-guidance only — Recharts JSON in a ` ```chart ` block rendered by the frontend ChartRenderer; `code_exec` is available only in topic chats in agent mode with an attached document (`chat_topic_agent_enabled`). Specs in `docs/superpowers/specs/2026-05-28-tabular-data-qa-design.md` (Phase 1) and `docs/superpowers/specs/2026-09-04-spreadsheet-ingest-rework-design.md` (Phase 2, current mechanism).
 
 ## HyPE — hypothetical prompt embeddings (ingest + retrieval)
 

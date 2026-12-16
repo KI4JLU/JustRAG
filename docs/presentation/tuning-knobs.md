@@ -60,6 +60,7 @@ Die vier Orchestratoren werden in Prioritätsreihenfolge geprüft (Supervisor �
 | `chat_agentic_plateau_stop` | bool | **false** | — | Early-Stop bei Qualitätsplateau (Phase 1 §1.3): zwei aufeinanderfolgende Runden ≤ Chunk-Schwelle AND Score-Delta unterschritten → Abbruch. **On**: spart Hops, wenn neue Suchen nichts mehr bringen. **Off**: läuft bis `max_hops`. |
 | `chat_agentic_plateau_chunks_threshold` | int | **1** | 0–5 | Chunks-pro-Runde-Boden für Plateau-Erkennung. **Hoch (3+)**: aggressiveres Stoppen. **Niedrig (0)**: degeneriert zur bestehenden Zero-Progress-Erkennung. |
 | `chat_agentic_plateau_score_delta` | float | **0.02** | 0.0–1.0 | Top-Score-Verbesserung, die nicht als Plateau zählt. **Hoch (0.1)**: strenger, stoppt früher. **Niedrig (0.005)**: läuft länger, akzeptiert kleinste Verbesserungen. |
+| `chat_topic_agent_enabled` | bool | **false** | — | Agentenmodus für Dokumentprüfungen (Sektion „Anhänge", pro Thema in den RAG-Settings überschreibbar). **On**: in Chats mit angehängtem Dokument antwortet ein Agent und berechnet Beträge in der Sandbox; Fragen ohne Dokument laufen wie gewohnt. Braucht `chat_code_exec_enabled`, sonst kann der Agent nicht rechnen. **Off**: Standard-Pfad. |
 
 ---
 
