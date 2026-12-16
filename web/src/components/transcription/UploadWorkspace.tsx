@@ -201,10 +201,10 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
         // The empty start, after the Atlas proposal's „Aufnahme“ view: record on top, the files below.
         // No file yet, so the list's place holds the drop area.
         <div className="flex flex-col gap-stack-lg">
-          {/* DS card head: CardHeader + CardTitle (an h2, the card names a section of the page) + CardContent. */}
+          {/* DS card head: CardHeader + CardTitle (an h2, the card names a section of the page; size sm, 18px under the page title) + CardContent. */}
           <Card>
             <CardHeader>
-              <CardTitle asChild>
+              <CardTitle asChild size="sm">
                 <h2>{t('transcriptionFilesTitle')}</h2>
               </CardTitle>
               <CardDescription>{t('transcriptionFilesHint')}</CardDescription>
