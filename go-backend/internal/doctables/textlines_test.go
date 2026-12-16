@@ -834,3 +834,85 @@ func TestTextLinesBookingBeforeFooter(t *testing.T) {
 		t.Errorf("sheets:\n%s", render(tables))
 	}
 }
+
+// A row of the text is known only if one row of the markdown holds it.
+func TestTextLinesMatchRowsWithRows(t *testing.T) {
+	text := labels + lay("01.01.2025", "Miete", "10,00") + lay("02.01.2025", "Strom", "20,00") + lay("03.01.2025", "Porto", "30,00")
+	md := func(rows ...string) []Table {
+		return Extract(mdTable(append([]string{"Datum|Text|Betrag"}, rows...)...))
+	}
+	for name, tc := range map[string]struct {
+		known           []Table
+		tables, outside int
+	}{
+		"same numbers in other rows": {md("01.01.2025|Miete|20,00", "02.01.2025|Strom|30,00", "03.01.2025|Porto|10,00"), 1, 0},
+		"the same rows":              {md("01.01.2025|Miete|10,00", "02.01.2025|Strom|20,00", "03.01.2025|Porto|30,00"), 0, 0},
+		"two of the rows":            {md("01.01.2025|Miete|10,00", "03.01.2025|Porto|30,00"), 0, 1},
+		"more text and a balance":    {md("01.01.2025|Miete Januar 4711|10,00 500,00", "02.01.2025|Strom|20,00", "03.01.2025|Porto|30,00"), 0, 0},
+		"another booking":            {md("01.01.2025|Wasser|10,00"), 1, 0},
+		"first row as the header":    {Extract(mdTable("01.01.2025|Miete|10,00", "02.01.2025|Strom|20,00", "03.01.2025|Porto|30,00")), 0, 0},
+	} {
+		tables, outside := ExtractTextLines(text, tc.known)
+		if len(tables) != tc.tables || outside != tc.outside {
+			t.Errorf("%s: %d tables, outside %d, want %d and %d", name, len(tables), outside, tc.tables, tc.outside)
+		}
+	}
+	// A booking made twice needs two rows.
+	twice := labels + strings.Repeat(lay("01.01.2025", "Miete", "10,00"), 3)
+	if _, outside := ExtractTextLines(twice, md("01.01.2025|Miete|10,00", "01.01.2025|Miete|10,00")); outside != 1 {
+		t.Errorf("twice: outside %d, want 1", outside)
+	}
+	// The line with fewer numbers leaves the longer row to its own line.
+	short := "Text hier\n01.01.2025  Miete   10,00\n01.01.2025  Miete   10,00   500,00\n"
+	if _, outside := ExtractTextLines(short, Extract(mdTable("Datum|Text|Betrag|Saldo", "01.01.2025|Miete|10,00|500,00", "01.01.2025|Miete|10,00|"))); outside != 0 {
+		t.Errorf("longer row first: outside %d, want 0", outside)
+	}
+	// A line outside any run.
+	line := "Text hier\n01.02.2025  Porto   30,00\n"
+	if _, outside := ExtractTextLines(line, md("01.02.2025|Miete|10,00", "03.01.2025|Porto|30,00")); outside != 1 {
+		t.Errorf("single line: outside %d, want 1", outside)
+	}
+}
+
+// One decimal comma does not turn the amounts of another block into dates.
+func TestTextLinesDecimalStylePerBlock(t *testing.T) {
+	rent := lay("Rent", "", "15.02") + lay("Fuel", "", "16.03") + lay("Fees", "", "17.04")
+	for name, tc := range map[string]struct {
+		text            string
+		tables, outside int
+	}{
+		"no comma at all":                   {rent, 1, 0},
+		"unclear block is counted":          {"Rate 0,50 applies.\n\n" + rent, 0, 4},
+		"unclear block below the sentence":  {"Rate 0,50 applies.\n" + rent, 0, 4},
+		"block with a clear amount":         {"Rate 0,50 applies.\n\n" + rent + lay("Post", "", "99.80"), 1, 1},
+		"clear amount, no blank line":       {"Rate 0,50 applies.\n" + rent + lay("Post", "", "99.80"), 1, 1},
+		"dates in a german ledger":          {labels + lay("01.01.2025", "Re 15.02", "10,00") + lay("02.01.2025", "Re 16.03", "20,00") + lay("03.01.2025", "Re 17.04", "30,00"), 1, 0},
+		"one dot amount in a german ledger": {labels + lay("01.01.2025", "Re 15.02", "10,00") + lay("02.01.2025", "Re 16.03", "20,00") + lay("03.01.2025", "Re 17.04", "30,00") + lay("04.01.2025", "Server", "99.80"), 1, 0},
+		"dates in a german text":            {january + "\nZeitraum vom 15.02 bis 16.03\n", 1, 0},
+		"booking in the other style":        {labels + january + lay("04.01.2025", "Server", "15.02"), 0, 4},
+		"line of its own, other style":      {labels + january + "\nServer                        15.02\n", 1, 1},
+	} {
+		tables, outside := ExtractTextLines(tc.text, nil)
+		if len(tables) != tc.tables || outside != tc.outside {
+			t.Errorf("%s: %d tables, outside %d, want %d and %d\n%s", name, len(tables), outside, tc.tables, tc.outside, render(tables))
+		}
+	}
+}
+
+// Many rows with the same numbers do not make the matching quadratic.
+func TestTextLinesMatchingIsBounded(t *testing.T) {
+	const n = 3_000
+	var text, md strings.Builder
+	md.WriteString("| Datum | Text | Betrag |\n|---|---|---|\n")
+	for i := range n {
+		name := string([]rune{rune('a' + i%26), rune('a' + i/26%26), rune('a' + i/676)})
+		fmt.Fprintf(&text, "01.01.2025  Kunde%s      1,00\n", name)
+		fmt.Fprintf(&md, "| 01.01.2025 | Firma%s | 1,00 |\n", name)
+	}
+	s := scanner{lines: strings.Split(text.String(), "\n")}
+	s.lex()
+	s.coveredBy(Extract(md.String()))
+	if s.rowChecks < maxRowChecks || s.rowChecks > maxRowChecks+2*n {
+		t.Errorf("%d comparisons, want about %d", s.rowChecks, maxRowChecks)
+	}
+}

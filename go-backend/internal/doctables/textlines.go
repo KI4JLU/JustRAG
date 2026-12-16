@@ -28,9 +28,10 @@ const (
 // ExtractTextLines finds runs of record lines in layout-preserving text (a
 // ledger printed without a grid: pdftotext -layout) and returns them as
 // tables, numbered after known. known are the document's markdown tables; a
-// run with a row of theirs is left out, so no row is in two CSVs. outside is
-// the number of lines with an amount, or of a booking whose amount cannot be
-// read, that are in no table of either kind.
+// run with a row of theirs (knownRows) is left out, so no row is in two CSVs.
+// outside is the number of lines with an amount, or of a booking whose amount
+// cannot be read, or with a number that may be an amount or a date, that are in
+// no table of either kind.
 //
 // A run is returned only when its columns are certain; wrong rows are worse
 // than no rows. The amounts are found first and have to line up. The text
@@ -48,7 +49,7 @@ func ExtractTextLines(text string, known []Table) (tables []Table, outside int) 
 	s.scan()
 	s.refuseBroken()
 
-	inKnown := numberWords(known)
+	covered := s.coveredBy(known)
 	cells := 0
 	for _, r := range s.runs {
 		if r.refused {
@@ -58,9 +59,9 @@ func ExtractTextLines(text string, known []Table) (tables []Table, outside int) 
 		if !ok {
 			continue
 		}
-		if overlaps(t, inKnown) {
+		if s.overlaps(r.rowLines, covered) {
 			for _, i := range r.rowLines {
-				s.info[i].inTable = allIn(digitWords(s.lines[i]), inKnown)
+				s.info[i].inTable = covered[i]
 			}
 			continue
 		}
@@ -72,11 +73,11 @@ func ExtractTextLines(text string, known []Table) (tables []Table, outside int) 
 	}
 	for i := range s.info {
 		l := &s.info[i]
-		if !l.hasAmount() && !l.broken || l.inTable {
+		if !l.counts() || l.inTable {
 			continue
 		}
 		// As in overlaps: a single number in known may be a coincidence.
-		if words := digitWords(s.lines[i]); len(words) > 1 && allIn(words, inKnown) {
+		if covered[i] && len(digitWords(s.lines[i])) > 1 {
 			continue
 		}
 		outside++
@@ -121,10 +122,15 @@ type textLine struct {
 
 	wrap    bool // counted as wrapped text of the record above
 	broken  bool // see refuseBroken
+	doubt   bool // see mayBeAmount
 	heading bool // a balance that ended a run
 }
 
-func (l *textLine) hasAmount() bool   { return len(l.amounts) > 0 || l.unclear || l.amount }
+func (l *textLine) hasAmount() bool { return len(l.amounts) > 0 || l.unclear || l.amount }
+
+// counts reports a line that has to be in a table or be counted.
+func (l *textLine) counts() bool { return l.hasAmount() || l.broken || l.doubt }
+
 func (l *textLine) blank() bool       { return len(l.words) == 0 && !l.tooLong }
 func (l *textLine) cut(s span) string { return string(l.runes[s.start:s.end]) }
 
@@ -176,25 +182,61 @@ func decimals(s string, comma bool) [][]int {
 type scanner struct {
 	lines []string
 	info  []textLine
-	comma bool // the text writes decimals with a comma
 	runs  []*textRun
+
+	rowChecks int // see maxRowChecks
 }
 
+// lex reads the lines. Whether "15.02" is an amount or a date depends on how
+// decimals are written, which is decided for each block of lines without a
+// blank one between: a comma somewhere in the text says nothing about a block
+// that writes "99.80".
 func (s *scanner) lex() {
-	for _, l := range s.lines {
-		for _, m := range decimals(l, false) {
-			if germanRe.MatchString(l[m[0]:m[1]]) {
-				s.comma = true
-			}
-		}
-		if s.comma {
-			break
-		}
-	}
+	comma := slices.ContainsFunc(s.lines, hasGerman)
 	s.info = make([]textLine, len(s.lines))
 	for i, l := range s.lines {
-		s.info[i] = lexLine(l, s.comma)
+		s.info[i] = lexLine(l, comma)
 	}
+	if !comma {
+		return
+	}
+	for from := 0; from < len(s.info); {
+		to := from
+		german, english := false, false
+		for ; to < len(s.info) && !s.info[to].blank(); to++ {
+			l := &s.info[to]
+			if l.hasAmount() && l.prose() {
+				continue // a sentence above the block
+			}
+			german = german || hasGerman(s.lines[to])
+			english = english || slices.ContainsFunc(l.amounts, func(a amountSpan) bool { return englishRe.MatchString(l.cut(a.digits)) })
+		}
+		for i := from; i < to; i++ {
+			if english && !german && !(s.info[i].hasAmount() && s.info[i].prose()) {
+				s.info[i] = lexLine(s.lines[i], false)
+			} else {
+				s.info[i].doubt = s.info[i].mayBeAmount()
+			}
+		}
+		from = to + 1
+	}
+}
+
+// hasGerman reports an amount with a decimal comma.
+func hasGerman(line string) bool {
+	return slices.ContainsFunc(decimals(line, false), func(m []int) bool { return germanRe.MatchString(line[m[0]:m[1]]) })
+}
+
+// mayBeAmount reports a number like "15.02" that was read as a date but is set
+// apart from the text before it, as amounts are.
+func (l *textLine) mayBeAmount() bool {
+	for i := 1; i < len(l.words); i++ {
+		word := strings.Trim(strings.ReplaceAll(l.cut(l.words[i]), "EUR", ""), "€+-−–()")
+		if l.words[i].start-l.words[i-1].end > 1 && dayMonRe.MatchString(word) {
+			return true
+		}
+	}
+	return false
 }
 
 func isDash(s string) bool { return s == "-" || s == "−" || s == "–" || s == "+" }
@@ -1576,21 +1618,6 @@ func rowComplete(line string, row []string) bool {
 
 func squeeze(s string) string { return strings.Join(strings.Fields(s), "") }
 
-// numberWords are the words with a digit in the tables' cells.
-func numberWords(tables []Table) map[string]bool {
-	out := map[string]bool{}
-	for _, t := range tables {
-		for _, r := range append([][]string{t.Header}, t.Rows...) {
-			for _, c := range r {
-				for _, w := range digitWords(c) {
-					out[w] = true
-				}
-			}
-		}
-	}
-	return out
-}
-
 // digitWords returns the words of s that hold a digit, each from its first to
 // its last digit: "1.000,00€" and "1.000,00 €" are the same amount.
 func digitWords(s string) []string {
@@ -1604,29 +1631,137 @@ func digitWords(s string) []string {
 	return out
 }
 
-func allIn(words []string, in map[string]bool) bool {
-	for _, w := range words {
-		if !in[w] {
-			return false
+// letterWords returns the words of s with three letters or more, in lower
+// case, the euro aside.
+func letterWords(s string) []string {
+	var out []string
+	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) }) {
+		if utf8.RuneCountInString(w) > 2 && w != "eur" && w != "euro" {
+			out = append(out, w)
 		}
 	}
-	return len(words) > 0
+	return out
 }
 
-// overlaps reports whether t repeats rows of the tables that known comes from:
-// a row with all its numbers in known, or, where rows have a single number (a
-// coincidence is likely), half of the rows.
-func overlaps(t Table, known map[string]bool) bool {
+// knownRow is a row of a markdown table, its words sorted; left is how many
+// equal rows are not yet matched by a line.
+type knownRow struct {
+	digits, letters []string
+	left            int
+}
+
+// covers reports whether the row holds a line: all its numbers and, where both
+// have a text, a word of it.
+func (k *knownRow) covers(digits, letters []string, exact bool) bool {
+	if k.left == 0 || len(digits) > len(k.digits) || exact && len(digits) != len(k.digits) {
+		return false
+	}
+	at := 0
+	for _, w := range digits { // both sorted
+		for at < len(k.digits) && k.digits[at] < w {
+			at++
+		}
+		if at == len(k.digits) || k.digits[at] != w {
+			return false
+		}
+		at++
+	}
+	return len(letters) == 0 || len(k.letters) == 0 || slices.ContainsFunc(letters, func(w string) bool {
+		_, ok := slices.BinarySearch(k.letters, w)
+		return ok
+	})
+}
+
+// maxRowChecks bounds the comparisons of lines with rows. A line past it is
+// taken for one the tables do not have.
+const maxRowChecks = 2_000_000
+
+// coveredBy matches the lines that count with the rows of tables (headers
+// included: Docling may take a first row for one), a row with one line, and
+// reports the lines that found theirs. Equal rows go first, so that a line
+// with fewer numbers does not take the row of another one. Numbers found in
+// several rows make no line known.
+func (s *scanner) coveredBy(tables []Table) []bool {
+	covered := make([]bool, len(s.lines))
+	byKey := map[string]*knownRow{}
+	byWord := map[string][]*knownRow{}
+	add := func(cells []string) {
+		line := strings.Join(cells, " ")
+		digits, letters := digitWords(line), letterWords(line)
+		if len(digits) == 0 {
+			return
+		}
+		slices.Sort(digits)
+		slices.Sort(letters)
+		key := strings.Join(digits, " ") + "|" + strings.Join(letters, " ")
+		if k := byKey[key]; k != nil {
+			k.left++
+			return
+		}
+		k := &knownRow{digits: digits, letters: letters, left: 1}
+		byKey[key] = k
+		for i, w := range digits {
+			if i == 0 || digits[i-1] != w {
+				byWord[w] = append(byWord[w], k)
+			}
+		}
+	}
+	for _, t := range tables {
+		add(t.Header)
+		for _, r := range t.Rows {
+			add(r)
+		}
+	}
+	if len(byKey) == 0 {
+		return covered
+	}
+	match := func(i int, exact bool) {
+		digits := digitWords(s.lines[i])
+		if len(digits) == 0 {
+			return
+		}
+		slices.Sort(digits)
+		candidates := byWord[digits[0]]
+		for _, w := range digits[1:] {
+			if c := byWord[w]; len(c) < len(candidates) {
+				candidates = c
+			}
+		}
+		letters := letterWords(s.lines[i])
+		for _, k := range candidates {
+			if s.rowChecks++; s.rowChecks > maxRowChecks {
+				return
+			}
+			if k.covers(digits, letters, exact) {
+				k.left--
+				covered[i] = true
+				return
+			}
+		}
+	}
+	for _, exact := range []bool{true, false} {
+		for i := range s.info {
+			if s.info[i].counts() && !covered[i] {
+				match(i, exact)
+			}
+		}
+	}
+	return covered
+}
+
+// overlaps reports whether the rows of a table, read from these lines, repeat
+// rows of the markdown tables: one with several numbers is covered, or, where
+// rows have a single number (a coincidence is likely), half of the rows are.
+func (s *scanner) overlaps(lines []int, covered []bool) bool {
 	single := 0
-	for _, r := range t.Rows {
-		words := digitWords(strings.Join(r, " "))
-		if !allIn(words, known) {
+	for _, i := range lines {
+		if !covered[i] {
 			continue
 		}
-		if len(words) > 1 {
+		if len(digitWords(s.lines[i])) > 1 {
 			return true
 		}
 		single++
 	}
-	return single*2 >= len(t.Rows)
+	return single*2 >= len(lines)
 }

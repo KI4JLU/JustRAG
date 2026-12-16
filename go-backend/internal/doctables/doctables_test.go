@@ -229,3 +229,48 @@ func TestCountCellsAgreesWithSplitRow(t *testing.T) {
 		}
 	}
 }
+
+func mdTable(rows ...string) string {
+	var b strings.Builder
+	for i, r := range rows {
+		b.WriteString("| " + strings.ReplaceAll(r, "|", " | ") + " |\n")
+		if i == 0 {
+			b.WriteString("|" + strings.Repeat("---|", strings.Count(r, "|")+1) + "\n")
+		}
+	}
+	return b.String()
+}
+
+// Two tables of one width with nothing but a blank line between them are one
+// only if the second has no header of its own.
+func TestExtractMergesOnlyContinuations(t *testing.T) {
+	first := []string{"Datum|Text|Betrag", "01.01.2025|Miete|700,00", "02.01.2025|Strom|80,50"}
+	for name, tc := range map[string]struct {
+		first, second []string
+		rows          int // of the merged table; 0 = two tables
+	}{
+		"own header":                 {[]string{"Datum|Soll", "01.01.2025|700,00"}, []string{"Konto|Haben", "02.01.2025|80,50"}, 0},
+		"own header, one row":        {first, []string{"Konto|Inhaber|Haben", "4711|Muster|90,00"}, 0},
+		"repeated header":            {first, []string{first[0], "03.01.2025|Porto|9,00"}, 3},
+		"bookings":                   {first, []string{"03.01.2025|Porto|9,00", "04.01.2025|Wasser|10,00"}, 4},
+		"no date in the booking":     {first, []string{"|Porto|-9,00 €", "04.01.2025|Wasser|10,00"}, 4},
+		"blank header":               {first, []string{"||", "03.01.2025|Porto|9,00"}, 3},
+		"first page without rows":    {first[:1], []string{"03.01.2025|Porto|9,00"}, 1},
+		"header without rows":        {first[:1], []string{"Konto|Inhaber|Haben", "4711|Muster|90,00"}, 0},
+		"header with a year":         {[]string{"Posten|Anzahl", "A|3", "B|4"}, []string{"Posten|2025", "C|5"}, 0},
+		"header with a closing date": {[]string{"Aktiva|31.12.2024", "Kasse|700,00"}, []string{"Passiva|31.12.2024", "Kredit|80,50"}, 0},
+		"header with a date":         {first, []string{"31.01.2025|Konto|Saldo", "4711|Muster|90,00"}, 0},
+		"years":                      {[]string{"Jahr|Anzahl", "2023|3", "2024|4"}, []string{"2025|5", "2026|6"}, 4},
+		"amount like a year":         {[]string{"Datum|Anzahl", "01.01.2025|3"}, []string{"02.01.2025|2025"}, 2},
+		"headers with numbers":       {[]string{"Monat|1|2", "Miete|10|20"}, []string{"Quartal|1|2", "Strom|30|40"}, 0},
+		"text only":                  {[]string{"Stufe|Regel", "A|frei"}, []string{"Rolle|Person", "B|Muster"}, 0},
+	} {
+		got := Extract(mdTable(tc.first...) + "\n" + mdTable(tc.second...))
+		switch {
+		case tc.rows == 0 && len(got) != 2:
+			t.Errorf("%s: merged: %+v", name, got)
+		case tc.rows > 0 && (len(got) != 1 || len(got[0].Rows) != tc.rows):
+			t.Errorf("%s: want one table of %d rows: %+v", name, tc.rows, got)
+		}
+	}
+}

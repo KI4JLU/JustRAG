@@ -133,9 +133,12 @@ func Extract(markdown string) []Table {
 
 // ExtractWithSkipped returns the markdown tables of the text in document
 // order and the number of tables left out because they are wider than
-// MaxColumns or would push the text past MaxCells. A table whose header
-// repeats the previous table's (or that has the same width), with only blank
-// lines between, is the continuation of a page-split table and is merged.
+// MaxColumns or would push the text past MaxCells. A table with only blank
+// lines between it and the previous one is the continuation of a page-split
+// table, and merged, if its header repeats the previous table's, or if it has
+// the same width and no header of its own (headerIsData, or a blank one).
+// Anything else is a table of its own: another header read as a row would mix
+// two tables.
 func ExtractWithSkipped(markdown string) (tables []Table, skipped int) {
 	lines := strings.Split(markdown, "\n")
 	var out []Table
@@ -178,9 +181,11 @@ func ExtractWithSkipped(markdown string) (tables []Table, skipped int) {
 			// the header repeats on the next page
 			out[n-1].Rows = append(out[n-1].Rows, rows...)
 			cells += width * nrows
-		case n > 0 && adjacent && len(out[n-1].Header) == width:
-			// no repeated header: Docling took the continuation's first data
-			// row as its header, so it is data
+		case n > 0 && adjacent && len(out[n-1].Header) == width && isBlankRow(header):
+			out[n-1].Rows = append(out[n-1].Rows, rows...)
+			cells += width * nrows
+		case n > 0 && adjacent && len(out[n-1].Header) == width && out[n-1].headerIsData(header):
+			// Docling took the continuation's first row as its header
 			out[n-1].Rows = append(out[n-1].Rows, header)
 			out[n-1].Rows = append(out[n-1].Rows, rows...)
 			cells += width * (nrows + 1)
@@ -190,6 +195,72 @@ func ExtractWithSkipped(markdown string) (tables []Table, skipped int) {
 		}
 	}
 	return out, skipped
+}
+
+func isBlankRow(cells []string) bool {
+	return !slices.ContainsFunc(cells, func(c string) bool { return c != "" })
+}
+
+// cellKind is what a cell holds, as far as it tells a row from a header.
+type cellKind int
+
+const (
+	kindBlank cellKind = iota
+	kindText
+	kindNumber
+	kindDate
+	kindYear // a bare year names a column as often as it is a value
+)
+
+var (
+	numberCellRe = regexp.MustCompile(`^[-+−–(]?\s*\d[\d.,'’ ]*[-+−–)]?$`)
+	yearCellRe   = regexp.MustCompile(`^(?:19|20)\d\d$`)
+	unitRe       = regexp.MustCompile(`€|EUR|%|\pZ+$|^\pZ+`)
+)
+
+func kindOf(cell string) cellKind {
+	c := strings.TrimSpace(unitRe.ReplaceAllString(cell, ""))
+	switch {
+	case strings.TrimSpace(cell) == "":
+		return kindBlank
+	case yearCellRe.MatchString(c):
+		return kindYear
+	case dayDotRe.MatchString(c), dateRe.MatchString(c):
+		return kindDate
+	case numberCellRe.MatchString(c):
+		return kindNumber
+	}
+	return kindText
+}
+
+// headerIsData reports whether the header of a table of the same width reads
+// as a row of t: a number or date where t has such values below a label, and
+// nothing that does not fit a column of numbers or dates. Without rows in t,
+// the labels alone decide.
+func (t Table) headerIsData(header []string) bool {
+	const sample = 50 // rows; keeps many continuations linear
+	rows := t.Rows[:min(len(t.Rows), sample)]
+	data := false
+	for i, h := range header {
+		kind := kindOf(h)
+		if kind == kindBlank || kind == kindYear {
+			continue
+		}
+		var has [kindYear + 1]bool
+		for _, r := range rows {
+			has[kindOf(r[i])] = true
+		}
+		for _, only := range []cellKind{kindNumber, kindDate} {
+			other := kindNumber + kindDate - only
+			if has[only] && !has[kindText] && !has[other] && kind != only {
+				return false
+			}
+		}
+		if kind != kindText && kindOf(t.Header[i]) != kind && (len(rows) == 0 || has[kind]) {
+			data = true
+		}
+	}
+	return data
 }
 
 // CSV renders the table as RFC 4180 CSV, header first.
