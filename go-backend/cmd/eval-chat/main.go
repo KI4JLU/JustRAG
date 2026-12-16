@@ -46,10 +46,23 @@ var (
 type turnResult struct {
 	Answer, ChatID, AnswerID string
 	// Cited are the files of the sources the answer cites, in order of first
-	// use; Offered are all files of the last sources frame.
-	Cited, Offered       []eval.RetrievedChunk
-	Steps                int
-	FirstTextMs, TotalMs int64
+	// use.
+	Cited   []eval.RetrievedChunk
+	TotalMs int64
+	// AgentAnswered: the topic agent took the question (its start step came).
+	// ToolCalls are the tools it called from then on.
+	AgentAnswered bool
+	ToolCalls     int
+}
+
+// questionResult is the report of one question with what the report has no
+// field for. eval.QuestionReport.Agent is none: cmd/eval averages the number
+// of model calls over every question that carries one, and the stream does not
+// say how many there were.
+type questionResult struct {
+	eval.QuestionReport
+	agentAnswered bool
+	toolCalls     int
 }
 
 type client struct {
@@ -83,18 +96,11 @@ func readTurn(r io.Reader, start time.Time) (turnResult, error) {
 		res     turnResult
 		sb      strings.Builder
 		sources []wireSource
-		sawText bool
 	)
-	markText := func() {
-		if !sawText {
-			sawText = true
-			res.FirstTextMs = time.Since(start).Milliseconds()
-		}
-	}
 	finish := func() {
 		res.Answer = sb.String()
 		res.TotalMs = time.Since(start).Milliseconds()
-		res.Cited, res.Offered = citedFiles(res.Answer, sources)
+		res.Cited = citedFiles(res.Answer, sources)
 	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 32<<20)
@@ -120,6 +126,8 @@ func readTurn(r io.Reader, start time.Time) (turnResult, error) {
 			AIMessageID     string          `json:"aiMessageId"`
 			Error           string          `json:"error"`
 			AgentTrajectory *struct {
+				Decision    string `json:"decision"`
+				Reason      string `json:"reason"`
 				RefinedText string `json:"refined_text"`
 			} `json:"agentTrajectory"`
 		}
@@ -143,7 +151,14 @@ func readTurn(r io.Reader, start time.Time) (turnResult, error) {
 			}
 		}
 		if f.AgentTrajectory != nil {
-			res.Steps++
+			switch step := f.AgentTrajectory; step.Decision {
+			case "agent_dispatch": // the Supervisor's decision, too
+				res.AgentAnswered = res.AgentAnswered || chat.IsAgentQuestionStart(step.Reason)
+			case "agent_tool_call": // the normal chat's tools send it, too
+				if res.AgentAnswered && step.Reason != chat.TopicAgentFilesReason {
+					res.ToolCalls++
+				}
+			}
 			if t := f.AgentTrajectory.RefinedText; t != "" {
 				sb.Reset()
 				sb.WriteString(t)
@@ -151,14 +166,12 @@ func readTurn(r io.Reader, start time.Time) (turnResult, error) {
 		}
 		switch {
 		case f.ReplaceText != nil:
-			markText()
 			sb.Reset()
 			sb.WriteString(*f.ReplaceText)
 		case f.RefinedAnswer != nil:
 			sb.Reset()
 			sb.WriteString(*f.RefinedAnswer)
 		case f.Content != nil:
-			markText()
 			sb.WriteString(*f.Content)
 		}
 	}
@@ -170,18 +183,11 @@ func readTurn(r io.Reader, start time.Time) (turnResult, error) {
 }
 
 // citedFiles maps the citation numbers of the answer to the files of the
-// sources (sources[].index), one entry per file in order of first use, and
-// lists all files offered.
-func citedFiles(answer string, sources []wireSource) (cited, offered []eval.RetrievedChunk) {
+// sources (sources[].index), one entry per file in order of first use.
+func citedFiles(answer string, sources []wireSource) (cited []eval.RetrievedChunk) {
 	byIndex := make(map[int]wireSource, len(sources))
-	seenOffered := map[string]bool{}
 	for _, s := range sources {
 		byIndex[s.Index] = s
-		c := s.chunk()
-		if k := fileKey(c); !seenOffered[k] {
-			seenOffered[k] = true
-			offered = append(offered, c)
-		}
 	}
 	seen := map[string]bool{}
 	for _, span := range chat.ExtractCitationSpans(answer) {
@@ -197,7 +203,7 @@ func citedFiles(answer string, sources []wireSource) (cited, offered []eval.Retr
 			}
 		}
 	}
-	return cited, offered
+	return cited
 }
 
 func fileKey(c eval.RetrievedChunk) string {
@@ -248,14 +254,14 @@ func (c *client) askTurn(ctx context.Context, kbID, question, lang, chatID, pare
 // returns the reports of the turns that ran; a failed turn ends the
 // conversation and the turns after it get "earlier turn failed". unauthorized
 // reports a 401, which ends the conversation without the later turns.
-func (c *client) runConversation(ctx context.Context, qs []eval.Question, kbOverride string, logf func(string, ...any)) (reps []eval.QuestionReport, unauthorized bool) {
+func (c *client) runConversation(ctx context.Context, qs []eval.Question, kbOverride string, logf func(string, ...any)) (reps []questionResult, unauthorized bool) {
 	var chatID, parentID string
 	failed := false
 	for _, q := range qs {
 		if kbOverride != "" {
 			q.KbID = kbOverride
 		}
-		qr := eval.QuestionReport{Question: q}
+		qr := questionResult{QuestionReport: eval.QuestionReport{Question: q}}
 		if failed {
 			qr.Error = "earlier turn failed"
 			reps = append(reps, qr)
@@ -282,7 +288,11 @@ func (c *client) runConversation(ctx context.Context, qs []eval.Question, kbOver
 		}
 		chatID, parentID = res.ChatID, res.AnswerID
 		fillReport(&qr, res)
-		logf("%-24s %6.1fs cited %d/%d\n", q.ID, float64(res.TotalMs)/1000, matched(qr), expectedCount(q))
+		agent := ""
+		if qr.agentAnswered {
+			agent = fmt.Sprintf(" agent, %d tool calls", qr.toolCalls)
+		}
+		logf("%-24s %6.1fs cited %d/%d%s\n", q.ID, float64(res.TotalMs)/1000, matched(qr.QuestionReport), expectedCount(q), agent)
 		reps = append(reps, qr)
 	}
 	return reps, false
@@ -295,26 +305,27 @@ func matched(qr eval.QuestionReport) int {
 	return int(qr.Metrics.RecallAtK*float64(expectedCount(qr.Question)) + 0.5)
 }
 
-func fillReport(qr *eval.QuestionReport, res turnResult) {
+func fillReport(qr *questionResult, res turnResult) {
 	k := max(minK, len(res.Cited))
 	qr.Retrieved = res.Cited
 	qr.Metrics = eval.ScoreChunks(qr.Question, res.Cited, k)
 	qr.LatencyMs = res.TotalMs
 	qr.Judge = &eval.JudgeMetrics{Answer: res.Answer}
+	qr.agentAnswered, qr.toolCalls = res.AgentAnswered, res.ToolCalls
 }
 
 // run asks every row of the golden set. A row with turns is one conversation;
 // conversations run up to parallel at a time, never the turns of one. The
 // reports keep the order of the golden set. On a 401 the run stops at once
 // and returns what is done together with errUnauthorized.
-func run(ctx context.Context, c *client, rows []eval.Question, kbOverride string, parallel int) ([]eval.QuestionReport, error) {
+func run(ctx context.Context, c *client, rows []eval.Question, kbOverride string, parallel int) ([]questionResult, error) {
 	if parallel < 1 {
 		parallel = 1
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	out := make([][]eval.QuestionReport, len(rows))
+	out := make([][]questionResult, len(rows))
 	var (
 		outMu, logMu sync.Mutex
 		stopped      bool
@@ -353,7 +364,7 @@ feed:
 	close(jobs)
 	wg.Wait()
 
-	var all []eval.QuestionReport
+	var all []questionResult
 	for _, reps := range out {
 		all = append(all, reps...)
 	}
@@ -364,7 +375,11 @@ feed:
 }
 
 // buildReport assembles the report the way cmd/eval does for its own runs.
-func buildReport(goldenPath string, reps []eval.QuestionReport) eval.Report {
+func buildReport(goldenPath string, results []questionResult) eval.Report {
+	var reps []eval.QuestionReport
+	for _, r := range results {
+		reps = append(reps, r.QuestionReport)
+	}
 	k := minK
 	for _, r := range reps {
 		k = max(k, len(r.Retrieved))
@@ -386,7 +401,7 @@ func buildReport(goldenPath string, reps []eval.QuestionReport) eval.Report {
 	return rep
 }
 
-func writeReport(path, goldenPath string, reps []eval.QuestionReport) error {
+func writeReport(path, goldenPath string, reps []questionResult) error {
 	b, err := json.MarshalIndent(buildReport(goldenPath, reps), "", "  ")
 	if err != nil {
 		return err
@@ -394,11 +409,13 @@ func writeReport(path, goldenPath string, reps []eval.QuestionReport) error {
 	return os.WriteFile(path, b, 0o600)
 }
 
-// summarize prints how many questions failed and, when answers came back but
-// none cited anything, a warning: a token whose user may not see citations
-// gets the markers stripped by the server and scores 0 across the run.
-func summarize(w io.Writer, reps []eval.QuestionReport) {
-	failed, answered, cited := 0, 0, 0
+// summarize prints how many questions failed and how many the topic agent
+// answered (0 means that its switch did not take effect). When answers came
+// back but none cited anything it warns: a token whose user may not see
+// citations gets the markers stripped by the server and scores 0 across the
+// run.
+func summarize(w io.Writer, reps []questionResult) {
+	failed, answered, cited, agent, toolCalls := 0, 0, 0, 0, 0
 	for _, r := range reps {
 		switch {
 		case r.Error != "":
@@ -406,9 +423,14 @@ func summarize(w io.Writer, reps []eval.QuestionReport) {
 		default:
 			answered++
 			cited += len(r.Retrieved)
+			toolCalls += r.toolCalls
+			if r.agentAnswered {
+				agent++
+			}
 		}
 	}
 	fmt.Fprintf(w, "%d questions written, %d of %d failed\n", len(reps), failed, len(reps))
+	fmt.Fprintf(w, "agent answered %d of %d, %d tool calls\n", agent, len(reps), toolCalls)
 	if answered > 0 && cited == 0 {
 		fmt.Fprintln(w, "warning: no answer cited a source; check that the token's user may see citations (seeCitations)")
 	}

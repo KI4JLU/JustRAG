@@ -48,9 +48,6 @@ func TestReadTurnUsesLastSourcesFrame(t *testing.T) {
 	if len(got.Cited) != 2 || got.Cited[0].FileName != "a.pdf" || got.Cited[1].FileName != "c.pdf" || got.Cited[1].FileID != "id-c" {
 		t.Fatalf("cited %+v", got.Cited)
 	}
-	if len(got.Offered) != 3 {
-		t.Fatalf("offered %+v", got.Offered)
-	}
 }
 
 func TestReadTurnCitationForms(t *testing.T) {
@@ -84,7 +81,7 @@ func TestReadTurnReplacesText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Answer != "refined" || got.Steps != 2 {
+	if got.Answer != "refined" {
 		t.Fatalf("got %+v", got)
 	}
 	got, err = readTurn(strings.NewReader(sse(`{"content":"x"}`, `{"refinedAnswer":"y"}`)), time.Now())
@@ -372,22 +369,83 @@ func TestMissingIDsFailTurn(t *testing.T) {
 }
 
 func TestSummarizeWarnsWithoutCitations(t *testing.T) {
-	cited := eval.QuestionReport{Retrieved: []eval.RetrievedChunk{{FileID: "f"}}}
-	plain := eval.QuestionReport{}
-	failed := eval.QuestionReport{Error: "x"}
+	cited := questionResult{QuestionReport: eval.QuestionReport{Retrieved: []eval.RetrievedChunk{{FileID: "f"}}}}
+	plain := questionResult{}
+	failed := questionResult{QuestionReport: eval.QuestionReport{Error: "x"}}
 	var b bytes.Buffer
-	summarize(&b, []eval.QuestionReport{plain, failed})
+	summarize(&b, []questionResult{plain, failed})
 	if !strings.Contains(b.String(), "1 of 2 failed") || !strings.Contains(b.String(), "warning") {
 		t.Fatalf("out %q", b.String())
 	}
 	b.Reset()
-	summarize(&b, []eval.QuestionReport{plain, cited})
+	summarize(&b, []questionResult{plain, cited})
 	if strings.Contains(b.String(), "warning") {
 		t.Fatalf("out %q", b.String())
 	}
 	b.Reset()
-	summarize(&b, []eval.QuestionReport{failed})
+	summarize(&b, []questionResult{failed})
 	if strings.Contains(b.String(), "warning") {
 		t.Fatalf("all failed must not warn: %q", b.String())
+	}
+}
+
+const (
+	agentStart = `{"agentTrajectory":{"stage":"decision","decision":"agent_dispatch","reason":"Agent bearbeitet die Frage"}}`
+	toolCall   = `{"agentTrajectory":{"stage":"decision","decision":"agent_tool_call","reason":"kb_search"}}`
+)
+
+// The Supervisor sends the same decision, document mode another reason, and
+// the normal chat's tools the same calls: none of them is the question agent.
+func TestReadTurnSeesTheAgent(t *testing.T) {
+	step := func(decision, reason string) string {
+		return fmt.Sprintf(`{"agentTrajectory":{"stage":"decision","decision":"%s","reason":"%s"}}`, decision, reason)
+	}
+	for _, c := range []struct {
+		name   string
+		frames []string
+		agent  bool
+		calls  int
+	}{
+		{"agent", []string{agentStart, toolCall, step("agent_tool_call_result", "kb_search"), toolCall, step("agent_tool_call", "code_exec_files")}, true, 2},
+		{"agent in English, no tool", []string{step("agent_dispatch", "Agent is working on the question")}, true, 0},
+		{"supervisor", []string{step("agent_dispatch", "researcher"), toolCall}, false, 0},
+		{"document mode", []string{step("agent_dispatch", "Agent prüft die Dokumente"), toolCall}, false, 0},
+		{"normal chat", []string{toolCall}, false, 0},
+	} {
+		got, err := readTurn(strings.NewReader(sse(append(c.frames, `{"content":"x"}`)...)), time.Now())
+		if err != nil || got.AgentAnswered != c.agent || got.ToolCalls != c.calls {
+			t.Errorf("%s: agent %v, %d calls, %v; want %v, %d", c.name, got.AgentAnswered, got.ToolCalls, err, c.agent, c.calls)
+		}
+	}
+}
+
+// Who answered is printed and stays out of the report: an agent trace without
+// a count of model calls would lower cmd/eval's mean_llm_calls.
+func TestSummaryCountsAgentAnswers(t *testing.T) {
+	ts, _ := idServer(func(n int) []string {
+		frames := []string{`{"content":"a","chatId":"c","aiMessageId":"m"}`}
+		switch n {
+		case 1:
+			return append([]string{agentStart, toolCall, toolCall}, frames...)
+		case 3:
+			return []string{agentStart, toolCall, `{"error":"boom"}`}
+		}
+		return frames
+	})
+	defer ts.Close()
+	reps, err := run(context.Background(), newClient(ts), goldenRows(), "", 1)
+	if err != nil || len(reps) != 3 {
+		t.Fatalf("%d reports, %v", len(reps), err)
+	}
+	if !reps[0].agentAnswered || reps[0].toolCalls != 2 || reps[1].agentAnswered || reps[2].agentAnswered {
+		t.Fatalf("results %+v", reps)
+	}
+	var b bytes.Buffer
+	summarize(&b, reps)
+	if !strings.Contains(b.String(), "agent answered 1 of 3, 2 tool calls\n") {
+		t.Fatalf("out %q", b.String())
+	}
+	if rep := buildReport("g", reps); rep.Questions[0].Agent != nil || rep.Aggregate.MeanLLMCalls != nil {
+		t.Fatalf("report %+v", rep)
 	}
 }
