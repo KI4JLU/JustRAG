@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Braces, Captions, ChevronDown, Copy, Download, MessageSquareText, Sparkles } from 'lucide-react';
+import { useId, useState, type ReactNode } from 'react';
+import { ChevronDown, ClosedCaption, Code, Copy, Download, MessagesSquare, Summary } from 'lucide-react';
 import {
   Alert,
   AlertAction,
@@ -21,7 +21,6 @@ import {
   ItemDescription,
   ItemMedia,
   ItemTitle,
-  PanelSection,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -96,6 +95,26 @@ export interface ExportPanelProps {
   sample?: boolean;
   /** „Audio hinzufügen" in the example's notice: back to the recording page. */
   onAddAudio?: () => void;
+}
+
+/**
+ * One group of the documents („Dokumente", „Video", „Daten"), as in the Atlas proposal: its name as a
+ * small muted DS eyebrow on an h3, then its choices; no rule between the groups. A labelled section,
+ * so the group is named by its title.
+ */
+function ChoiceGroup({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    // The group's name 12px further down (`margin: 12px 0 0`, the Atlas proposal), 8px to its choices.
+    <section aria-labelledby={id} className="flex flex-col gap-2">
+      <Eyebrow asChild tone="muted">
+        <h3 id={id} className="m-0 mt-3">
+          {title}
+        </h3>
+      </Eyebrow>
+      {children}
+    </section>
+  );
 }
 
 /** A document's name in the list and in the example's preview title. */
@@ -228,20 +247,25 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
     // The list of what to export is the fixed column (300px, DS `--grid-aside-width`; 18rem by
     // default), the preview takes the rest.
     <Grid cols="aside-start" gap="lg" style={{ '--grid-aside-width': '300px' } as React.CSSProperties}>
-      <Card>
-        {/* What to export, in titled groups (the DS section), not hand-made small labels. */}
+      {/* 622px high (the Atlas proposal), at least: a longer list grows the card instead of being cut. */}
+      <Card className="min-h-[622px]">
+        {/* What to export, in titled groups (`ChoiceGroup`, a DS eyebrow over the choices). */}
         <div className="flex flex-col gap-stack-md p-4">
-          <h2 className="sr-only">{t('transcriptionExportChoose')}</h2>
-          <PanelSection title={t('transcriptionExportDocuments')}>
-            {choice('summary', <Sparkles aria-hidden="true" />, t(DOCUMENT_KEYS.summary), t('transcriptionExportSummaryHint'))}
-            {choice('full', <MessageSquareText aria-hidden="true" />, t(DOCUMENT_KEYS.full), t('transcriptionExportFullHint'))}
-          </PanelSection>
-          <PanelSection title={t('transcriptionExportVideo')}>
-            {choice('subtitles', <Captions aria-hidden="true" />, t(DOCUMENT_KEYS.subtitles), t('transcriptionExportSubtitlesHint'))}
-          </PanelSection>
-          <PanelSection title={t('transcriptionExportData')}>
-            {choice('raw', <Braces aria-hidden="true" />, t(DOCUMENT_KEYS.raw), t('transcriptionExportRawHint'))}
-          </PanelSection>
+          {/* The column's visible heading, as in the Atlas proposal: the DS eyebrow on an h2. */}
+          <Eyebrow asChild>
+            <h2 className="m-0">{t('transcriptionExportChoose')}</h2>
+          </Eyebrow>
+          <ChoiceGroup title={t('transcriptionExportDocuments')}>
+            {/* The icons are ki-chat's: a list with an arrow, two speech bubbles, „CC", angle brackets. */}
+            {choice('summary', <Summary aria-hidden="true" />, t(DOCUMENT_KEYS.summary), t('transcriptionExportSummaryHint'))}
+            {choice('full', <MessagesSquare aria-hidden="true" />, t(DOCUMENT_KEYS.full), t('transcriptionExportFullHint'))}
+          </ChoiceGroup>
+          <ChoiceGroup title={t('transcriptionExportVideo')}>
+            {choice('subtitles', <ClosedCaption aria-hidden="true" />, t(DOCUMENT_KEYS.subtitles), t('transcriptionExportSubtitlesHint'))}
+          </ChoiceGroup>
+          <ChoiceGroup title={t('transcriptionExportData')}>
+            {choice('raw', <Code aria-hidden="true" />, t(DOCUMENT_KEYS.raw), t('transcriptionExportRawHint'))}
+          </ChoiceGroup>
         </div>
       </Card>
       <Card className="flex flex-col overflow-hidden">
