@@ -321,10 +321,7 @@ func TestNoBookingIsLostInAHeader(t *testing.T) {
 		var text strings.Builder
 		rows := 0
 		for _, r := range append(tc.first[:len(tc.first):len(tc.first)], tc.second...) {
-			for _, c := range strings.Split(r, "|") {
-				fmt.Fprintf(&text, "%-18s", c)
-			}
-			text.WriteString("\n")
+			text.WriteString(strings.ReplaceAll(r, "|", "   ") + "\n")
 		}
 		for _, tb := range tabs {
 			rows += len(tb.Rows)
