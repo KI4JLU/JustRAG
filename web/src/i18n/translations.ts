@@ -2018,6 +2018,11 @@ export const translations = {
         de: 'Größte Datei, die im Chat angehängt werden kann (1–500 MB, Standard 50). Ob ihr Text passt, entscheidet danach der Anteil am Kontextfenster; die Größe begrenzt nur, wie lange Hochladen und Lesen dauern.',
         en: 'Largest file that can be attached in the chat (1–500 MB, default 50). Whether its text fits is then decided by the context-window share; the size only bounds how long upload and reading take.',
     },
+    chatTopicAgentEnabled: { de: 'Agentenmodus für Dokumentprüfungen', en: 'Agent mode for document checks' },
+    chatTopicAgentEnabledHelp: {
+        de: 'In Chats mit einem angehängten Dokument antwortet ein Agent und berechnet Beträge in der Sandbox. Fragen ohne Dokument werden wie gewohnt beantwortet. Ein Thema kann das in seinen RAG-Settings anders einstellen. Dafür muss die Code-Ausführung (code_exec) eingeschaltet sein, sonst kann der Agent nicht rechnen. Standard: aus.',
+        en: 'In chats with an attached document, an agent answers and computes amounts in the sandbox. Questions without a document are answered as usual. A topic can override this in its RAG settings. Code execution (code_exec) must be switched on, otherwise the agent cannot calculate. Default: off.',
+    },
     chatTopicAgentInlineKbTokens: { de: 'Agentenmodus: Regeln des Themas direkt einbinden (Token)', en: 'Agent mode: inline the topic rules (tokens)' },
     chatTopicAgentInlineKbTokensHelp: {
         de: 'Bis zu dieser Größe (0–200000 Token, Standard 24000) bekommt der Agent die Dokumente eines Themas vollständig als Regelwerk in den Prompt; darüber sucht er bei Bedarf selbst. 0 bindet nie ein. Wirkt nur in Themen mit aktiviertem Agentenmodus für Dokumentprüfungen.',

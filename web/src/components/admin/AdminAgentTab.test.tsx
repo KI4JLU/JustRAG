@@ -174,16 +174,19 @@ describe('AdminAgentTab — control census', () => {
         // fallback context window, max attachments per message): 95.
         // +1 for the max file size per attachment (MB): 96.
         // +5 for the publication thresholds (Veröffentlichung von Themen): 101.
+        //
+        // Document-check agent mode (attachments section): +1 checkbox (63), and +1 number for the
+        // token limit of the inlined rules (102).
         const { container } = renderTab();
 
         // Radix Checkbox renders role="checkbox" on a <button>, plus a hidden
         // bubble <input> for native form submission — count the ARIA role.
-        expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(62);
+        expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(63);
 
         // Radix Select's trigger is role="combobox".
         expect(container.querySelectorAll('[role="combobox"]')).toHaveLength(5);
 
-        expect(container.querySelectorAll('input[type="number"]')).toHaveLength(101);
+        expect(container.querySelectorAll('input[type="number"]')).toHaveLength(102);
         // agent_team_router_model is gone with the agent teams (#192).
         expect(container.querySelectorAll('input[type="text"]')).toHaveLength(17);
         expect(container.querySelectorAll('textarea')).toHaveLength(3);
@@ -278,6 +281,27 @@ describe('AdminAgentTab — bindings survive the migration', () => {
     it('does not show chat_web_search_enabled ticked for "1"', () => {
         renderTab({ chat_web_search_enabled: '1' });
         expect(screen.getByRole('checkbox', { name: tMock('chatWebSearchEnabled') })).toHaveAttribute('aria-checked', 'false');
+    });
+
+    it('reads and writes chat_topic_agent_enabled, off by default', async () => {
+        // ORACLE: docs/feature-reference.md — the global default is off, a topic overrides it, and
+        // the backend reads the strings 'true'/'false' from site_configs.
+        const { latest } = renderTab({});
+
+        const checkbox = screen.getByRole('checkbox', { name: tMock('chatTopicAgentEnabled') });
+        expect(checkbox).toHaveAttribute('aria-checked', 'false');
+
+        await userEvent.click(checkbox);
+        expect(latest().chat_topic_agent_enabled).toBe('true');
+
+        await userEvent.click(screen.getByRole('checkbox', { name: tMock('chatTopicAgentEnabled') }));
+        expect(latest().chat_topic_agent_enabled).toBe('false');
+    });
+
+    it.each([['true', 'true'], ['1', 'true'], ['false', 'false']])('shows chat_topic_agent_enabled "%s" as %s', (stored, checked) => {
+        // ORACLE: the backend's ParseBool (internal/siteconfig/reader.go) reads 'true' and '1' as on.
+        renderTab({ chat_topic_agent_enabled: stored });
+        expect(screen.getByRole('checkbox', { name: tMock('chatTopicAgentEnabled') })).toHaveAttribute('aria-checked', checked);
     });
 
     it('accepts the legacy "1" as checked without rewriting it until toggled', async () => {
@@ -482,7 +506,7 @@ describe('AdminAgentTab — submit', () => {
         const { container } = renderTab();
 
         const numbers = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="number"]'));
-        expect(numbers).toHaveLength(101); // same census as the control-census test above
+        expect(numbers).toHaveLength(102); // same census as the control-census test above
 
         const withDefault = numbers.filter(i => i.getAttribute('value') !== '');
         // 80 of the 92 rows ship a default (60 before the upstream merge, -2
@@ -493,7 +517,8 @@ describe('AdminAgentTab — submit', () => {
         // and an empty value is exempt from range/step validation by the spec.
         // +3 chat-attachment rows, all with a default: 83; +1 max file size (MB): 84.
         // +5 publication thresholds, all with a default: 89.
-        expect(withDefault).toHaveLength(89);
+        // +1 token limit of the inlined rules (agent mode), with a default: 90.
+        expect(withDefault).toHaveLength(90);
 
         const offenders = withDefault
             .filter(input => {

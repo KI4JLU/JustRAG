@@ -217,6 +217,29 @@ func storedShape(added []AddMessageParams) string {
 	return string(raw)
 }
 
+// topicOverrides are a topic's own settings.
+type topicOverrides map[string]*string
+
+func (o topicOverrides) ListKBOverrides(context.Context, string) (map[string]*string, error) {
+	return o, nil
+}
+
+// A topic's own value wins over the global one, both ways.
+func TestTopicAgentTopicOverridesGlobal(t *testing.T) {
+	for _, c := range []struct {
+		global    bool
+		topic     string
+		wantAgent bool
+	}{{true, "false", false}, {false, "true", true}} {
+		tw, fc := documentWiring(t, topicWiringOpts{agentOn: c.global}, &conversationFiles{msgID: "q1"})
+		tw.h.kbConfigStore = topicOverrides{"chat_topic_agent_enabled": &c.topic}
+		tw.send(t, sendMessageRequest{Message: "Was gilt?", ParentMessageID: parityParent})
+		if got := len(fc.requests()) > 0; got != c.wantAgent {
+			t.Errorf("global %v, topic %s: agent ran = %v", c.global, c.topic, got)
+		}
+	}
+}
+
 func runKBChat(t *testing.T, tw *topicWiring, message string, selected []string, change func(*kbChatInput)) string {
 	t.Helper()
 	ctx := kbaccess.WithAccess(auth.WithUser(context.Background(), &auth.Claims{ID: "user1", Role: "user"}),

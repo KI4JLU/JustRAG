@@ -329,9 +329,9 @@ var ignoredKeys = map[string]string{
 	// AG-UI agent chat) rather than switching a stage of this pipeline.
 	"chat_agent_chat_enabled": "AG-UI endpoint gate, not a pipeline stage",
 
-	// Topic agent: per-KB answer-mode gate for document checks, and the global
+	// Topic agent: answer-mode gate for document checks (global, per-KB override), and the global
 	// token limit under which a topic's rules are inlined into its prompt.
-	"chat_topic_agent_enabled":          "per-KB answering-mode gate (document-check agent), not a pipeline stage",
+	"chat_topic_agent_enabled":          "answering-mode gate (document-check agent) of chats with an attached document, not a pipeline stage",
 	"chat_topic_agent_inline_kb_tokens": "global-only token limit for inlining a topic's rules; agent-mode input sizing, not a pipeline stage",
 
 	// Sheet profiler (spreadsheet rework Phase 1): ingest-time knobs. The

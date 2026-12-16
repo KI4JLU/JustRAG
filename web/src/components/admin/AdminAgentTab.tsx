@@ -1169,6 +1169,14 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                         onChange={e => setSiteConfigs(prev => ({ ...prev, chat_attachments_max_file_bytes: attachmentMaxFileBytes(e.target.value) }))}
                     />
 
+                    <CheckboxFieldRow
+                        label={t('chatTopicAgentEnabled')}
+                        help={t('chatTopicAgentEnabledHelp')}
+                        width="wide"
+                        checked={siteConfigs.chat_topic_agent_enabled === 'true' || siteConfigs.chat_topic_agent_enabled === '1'}
+                        onCheckedChange={checked => setSiteConfigs(prev => ({ ...prev, chat_topic_agent_enabled: checked ? 'true' : 'false' }))}
+                    />
+
                     <FieldRow
                         label={t('chatTopicAgentInlineKbTokens')}
                         help={t('chatTopicAgentInlineKbTokensHelp')}
