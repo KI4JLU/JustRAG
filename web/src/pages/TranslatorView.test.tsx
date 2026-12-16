@@ -435,7 +435,7 @@ describe('TranslatorView', () => {
     expect(board).toHaveTextContent('## Title');
   }, TEST_TIMEOUT);
 
-  it('keeps pasted HTML as it is with formatting on: sent, shown and copied as code, never as markdown', async () => {
+  it('shows pasted HTML rendered with formatting on and raw with it off; sends, edits and copies the code', async () => {
     window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, userId: 'user-1', live: false, formatted: true }));
     answer(CONFIG);
     const api = makeApi();
@@ -446,20 +446,26 @@ describe('TranslatorView', () => {
     render(<TranslatorView api={api} />);
     const html = '<h2>Identity and Access Management</h2>\n<div class="accordion-body"><strong>Was ist ein IAM-System?</strong></div>\n';
     const field = await screen.findByRole('textbox', { name: 'translatorText' });
-    expect(field.tagName).not.toBe('TEXTAREA');
     fireEvent.paste(field, { clipboardData: { getData: (type: string) => (type === 'text/plain' ? html : '') } });
-    // The plain field takes it, as typed.
-    const plain = await screen.findByRole('textbox', { name: 'translatorText' });
-    await waitFor(() => expect(plain.tagName).toBe('TEXTAREA'));
-    expect(plain).toHaveValue(html);
+    // Rendered, never parsed as markdown: a heading and bold text, the format named.
+    const source = await screen.findByRole('region', { name: 'translatorText' });
+    expect(within(source).getByRole('heading', { level: 2, name: 'Identity and Access Management' })).toBeInTheDocument();
+    expect(within(source).getByText('Was ist ein IAM-System?').closest('strong')).not.toBeNull();
+    expect(screen.getByText('HTML')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
     await waitFor(() => expect(api.translate).toHaveBeenCalledTimes(1), { timeout: SLOW });
     expect(vi.mocked(api.translate).mock.calls[0][0].text.join('')).toBe(html.trim());
-    // Shown on the plain board, the code as it came back.
-    const board = await screen.findByRole('textbox', { name: 'translatorResult' });
-    await waitFor(() => expect(board).toHaveTextContent('<strong>What is an IAM system?</strong>'));
-    expect(screen.queryByRole('region', { name: 'translatorResult' })).toBeNull();
+    // The prompt is told it is HTML.
+    expect(vi.mocked(api.translate).mock.calls[0][0].format).toBe('html');
+    // The result rendered as well.
+    const result = await screen.findByRole('region', { name: 'translatorResult' });
+    const strong = (_: string, element: Element | null) => element?.tagName === 'STRONG' && element.textContent === 'What is an IAM system?';
+    await waitFor(() => expect(within(result).getByText(strong)).toBeInTheDocument());
+    // A word of the rendered result opens the sentence menu, word suggestions included.
+    await userEvent.click(within(result).getByText('system'));
+    expect(await screen.findByRole('button', { name: 'translatorSentenceReplaceWord' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'translatorSentenceClose' }));
 
     // The clipboard gets the translated code, markup untouched.
     const writeText = vi.fn(async () => undefined);
@@ -470,6 +476,16 @@ describe('TranslatorView', () => {
     expect(writeText).toHaveBeenCalledWith(
       '<h2>Identity and Access Management</h2>\n<div class="accordion-body"><strong>What is an IAM system?</strong></div>',
     );
+
+    // An edit in the rendered source changes only that text in the code.
+    const heading = within(source).getByText('Identity and Access Management');
+    heading.textContent = 'Identitäts- & Zugriffsverwaltung';
+    fireEvent.input(heading);
+    // Raw: the code as it is, with the edit.
+    await userEvent.click(screen.getByRole('switch', { name: 'translatorFormatted' }));
+    const plain = await screen.findByRole('textbox', { name: 'translatorText' });
+    expect(plain.tagName).toBe('TEXTAREA');
+    expect(plain).toHaveValue(html.replace('Identity and Access Management', 'Identitäts- &amp; Zugriffsverwaltung'));
   }, TEST_TIMEOUT);
 
   it('writes the source formatted while formatting is on, and sends it as markdown', async () => {

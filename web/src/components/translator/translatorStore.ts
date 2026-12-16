@@ -7,7 +7,8 @@ import {
   type SourceLanguage,
   type UiLanguage,
 } from './languages';
-import { languageSample, looksLikeCode } from './languageSample';
+import { languageSample } from './languageSample';
+import { detectFormat, requestFormat, type TextFormat } from './textFormat';
 import {
   completeSentenceCount,
   sentenceMapping,
@@ -103,6 +104,8 @@ export interface TranslatorSession {
   showChanges: boolean;
   /** The result is shown as formatted markdown, read-only, instead of the editable sentence board. */
   formatted: boolean;
+  /** Scrolling one side scrolls the other along. */
+  scrollLock: boolean;
   userSetSourceLang: boolean;
   /**
    * The user chose the target by hand: it stays while the source language changes, unless it
@@ -181,6 +184,7 @@ export function parseSession(stored: string | null, defaultTarget: TranslatorLan
     live: true,
     showChanges: false,
     formatted: true,
+    scrollLock: false,
     userSetSourceLang: false,
     userSetTargetLang: false,
   };
@@ -203,6 +207,7 @@ export function parseSession(stored: string | null, defaultTarget: TranslatorLan
       live: raw.live !== false,
       showChanges: raw.showChanges === true,
       formatted: raw.formatted !== false,
+      scrollLock: raw.scrollLock === true,
       userSetSourceLang: raw.userSetSourceLang === true,
       userSetTargetLang: raw.userSetTargetLang === true,
     };
@@ -443,12 +448,16 @@ export class TranslatorStore {
   }
 
   /**
-   * Whether the boards show the text formatted: the switch is on and the source is prose. Code
-   * and markup keep their form as typed (a pasted HTML page read as markdown would come back as
-   * markdown), so they use the plain boards whatever the switch says.
+   * Whether the boards show the text formatted: prose as markdown, markup (HTML, LaTeX) rendered,
+   * code coloured. Off, they show the raw text as it is.
    */
   get showsFormatted(): boolean {
-    return this.state.formatted && !looksLikeCode(this.buffer.source);
+    return this.state.formatted;
+  }
+
+  /** What the source is written in: prose, markdown, HTML, LaTeX or code. */
+  get sourceFormat(): TextFormat {
+    return detectFormat(this.buffer.source);
   }
 
   get targetText(): string {
@@ -518,11 +527,12 @@ export class TranslatorStore {
   setSource(value: string, replacedAll = false): void {
     this.patchBuffer({ source: value });
     if (!value.trim() || replacedAll) {
-      // Starting over: the languages are chosen again, even after the user had chosen them.
-      this.set({ userSetSourceLang: false, userSetTargetLang: false });
+      // Starting over: the languages are chosen again, even after the user had chosen them. The
+      // translation's target is its own: a rewrite starting over leaves it alone.
+      this.set(this.textMode === 'translate' ? { userSetSourceLang: false, userSetTargetLang: false } : { userSetSourceLang: false });
       if (this.buffer.sourceLang !== 'auto') this.setSourceLang('auto', true);
       this.clearResult();
-      this.retarget();
+      if (this.textMode === 'translate') this.retarget();
       if (!value.trim()) return;
     }
     this.scheduleDetection();
@@ -532,10 +542,10 @@ export class TranslatorStore {
   /** The source cleared with its button: text, result and language start over. */
   clearSource(): void {
     this.patchBuffer({ source: '' });
-    this.set({ userSetSourceLang: false, userSetTargetLang: false });
+    this.set(this.textMode === 'translate' ? { userSetSourceLang: false, userSetTargetLang: false } : { userSetSourceLang: false });
     if (this.buffer.sourceLang !== 'auto') this.setSourceLang('auto', true);
     this.clearResult();
-    this.retarget();
+    if (this.textMode === 'translate') this.retarget();
   }
 
   /** The result as the user edited it. */
@@ -723,6 +733,11 @@ export class TranslatorStore {
     if (sentences.length > limits.segmentsMax) return this.showError(new TextLimitError('sentences'));
     const processed = this.state.processed[mode];
     const settings = this.settings();
+    const format = requestFormat(detectFormat(fullText));
+    const sameFormat = (other: string): boolean => {
+      const before = requestFormat(detectFormat(other));
+      return before.format === format.format && before.codeLanguage === format.codeLanguage;
+    };
     const settingsChanged =
       !processed ||
       processed.style !== settings.style ||
@@ -730,7 +745,8 @@ export class TranslatorStore {
       processed.formality !== settings.formality ||
       processed.targetLang !== this.currentTarget() ||
       processed.sourceLang !== buffer.sourceLang ||
-      processed.glossaries !== settings.glossaries;
+      processed.glossaries !== settings.glossaries ||
+      !sameFormat(processed.text);
 
     let changed: number[] | null = null;
     if (!settingsChanged && buffer.sourceSentences.length > 0) {
@@ -757,7 +773,7 @@ export class TranslatorStore {
     }
     // The indexes of the sentences to send: the changed ones, and any the result has no sentence for.
     const changedSet = changed === null ? null : new Set(changed);
-    const toSend =
+    let toSend =
       changedSet === null
         ? null
         : sentences
@@ -823,6 +839,11 @@ export class TranslatorStore {
         mode === 'rephrase' ? (sourceLang === 'auto' ? null : sourceLang) : targetLang,
         settings,
       );
+      // Detection moved the source or the target: the sentences kept would be in another language.
+      if (toSend !== null && (made.targetLang !== processed?.targetLang || made.sourceLang !== processed?.sourceLang)) {
+        toSend = null;
+        this.set({ pendingSentences: null });
+      }
       const redone = toSend ?? sentences.map((_, index) => index);
       const common = {
         text: redone.map((index) => sentences[index]!),
@@ -830,6 +851,8 @@ export class TranslatorStore {
         style: settings.style,
         tone: settings.tone,
         glossaryIds: settings.glossaryIds,
+        // The whole text's format, also when only some of its sentences are sent again.
+        ...format,
       };
       let results: string[] = [];
       if (common.text.length > 0) {
@@ -982,6 +1005,10 @@ export class TranslatorStore {
 
   setFormatted(formatted: boolean): void {
     this.set({ formatted });
+  }
+
+  setScrollLock(scrollLock: boolean): void {
+    this.set({ scrollLock });
   }
 
   setGlossaries(glossaryIds: string[]): void {
@@ -1229,6 +1256,8 @@ export class TranslatorStore {
     const punctuated = (text: string): string =>
       (/[.!?]+$/.test(text.trim()) ? text.trim() : `${text.trim()}.`) + trailing;
     const insertAt = after === -1 ? 0 : after + 1;
+    // The document's format as it is before the sentence goes in (which may leave it unreadable, as JSON).
+    const format = requestFormat(detectFormat(buffer.source));
     const sources = splitIntoSentences(buffer.source);
     const leading = insertAt > 0 && sources[insertAt - 1] && !/[\s\n\r]$/.test(sources[insertAt - 1]!) ? ' ' : '';
     const insert = (text: string): string[] => {
@@ -1272,8 +1301,8 @@ export class TranslatorStore {
       const known = sourceLang !== 'auto' ? sourceLang : detectedSource;
       const response =
         known && known !== targetLang
-          ? await this.api.translate({ text: [sentence], source: targetLang, target: known })
-          : await this.api.translate({ text: [sentence], source: null, target: alternativeTarget(targetLang) });
+          ? await this.api.translate({ text: [sentence], source: targetLang, target: known, ...format })
+          : await this.api.translate({ text: [sentence], source: null, target: alternativeTarget(targetLang), ...format });
       if (unchanged()) finish(punctuated(response.text[0] ?? sentence));
     } catch {
       if (unchanged()) finish(literal);

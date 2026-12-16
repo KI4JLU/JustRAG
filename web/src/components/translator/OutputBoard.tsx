@@ -15,8 +15,10 @@ import {
   type FloatingToolbarAnchor,
 } from '@ki4jlu/design-system';
 import { changePieces, diffWords } from './diff';
+import { FormattedDocument } from './FormattedDocument';
 import { FormattedText } from './FormattedText';
-import { boardHtml, boardTextSize, caretOffset, changesHtml, restoreCaret } from './boardHtml';
+import { rendersHere } from './formatView';
+import { BOARD_CLASSES, boardHtml, boardTextSize, caretOffset, changesHtml, restoreCaret } from './boardHtml';
 import { SentenceMenu, type MenuAnchor } from './SentenceMenu';
 import { SKELETON_EM_PER_LETTER, skeletonWords } from './skeleton';
 import type { TranslatorStore } from './translatorStore';
@@ -51,6 +53,8 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
   const mode = store.textMode;
   const buffer = store.buffer;
   const ref = useRef<HTMLDivElement>(null);
+  // The formatted result (HTML, LaTeX, code), whose sentences open the same menu.
+  const documentRef = useRef<HTMLDivElement>(null);
   const typing = useRef(false);
   const relayout = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The clicked sentence, and what the toolbar hangs on: the sentence is looked up when measured
@@ -65,10 +69,12 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
 
   const target = buffer.targetSentences.join('');
   const showChanges = mode === 'rephrase' && state.showChanges && !!buffer.lastSourceText && !!target.trim();
+  // The surface follows the switch, also while the result is empty: the result is read-only when
+  // formatted. Markup and code with the changes shown are shown plain: the markdown renderer that
+  // marks changes would drop an HTML page, and the document has no place for them.
+  const formatted = store.showsFormatted && !(showChanges && rendersHere(store.sourceFormat));
   // The plain board shows the changes locked; formatted, the formatted result shows them itself.
-  const locked = showChanges && !store.showsFormatted;
-  // The surface follows the switch, also while the result is empty: the result is read-only when formatted.
-  const formatted = store.showsFormatted;
+  const locked = showChanges && !formatted;
   const changes = useMemo(
     () => (showChanges && formatted ? changePieces(diffWords(buffer.lastSourceText, target)) : undefined),
     [showChanges, formatted, buffer.lastSourceText, target],
@@ -113,6 +119,11 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
       element
         .querySelectorAll(`.sentence-item[data-index="${anchor.index}"]`)
         .forEach((sentence) => sentence.setAttribute('data-active', 'true'));
+      if (anchor.tokenIndex !== null) {
+        element
+          .querySelector<HTMLElement>(`.sentence-item[data-index="${anchor.index}"] .word-item[data-token-index="${anchor.tokenIndex}"]`)
+          ?.setAttribute('data-active', 'true');
+      }
     }
     if (caretToRestore.current !== null && document.activeElement === element) {
       restoreCaret(element, caretToRestore.current);
@@ -173,22 +184,20 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
     }
   };
 
-  // The sentence menu belongs to the editable board: formatting closes it, and it does not come
-  // back when formatting goes off again.
+  // Switching formatting draws the result anew: an open sentence menu closes, on both sides.
   const [wasFormatted, setWasFormatted] = useState(formatted);
   if (wasFormatted !== formatted) {
     setWasFormatted(formatted);
-    if (formatted) setMenu(null);
+    setMenu(null);
   }
   useEffect(() => {
-    if (formatted) onSourceActive(null);
+    onSourceActive(null);
   }, [formatted, onSourceActive]);
 
-  const openFor = (sentence: HTMLElement, word: HTMLElement | null, keyboard: boolean): void => {
-    if (!ref.current) return;
+  const openFor = (sentence: HTMLElement, word: HTMLElement | null, keyboard: boolean, board: HTMLElement | null = ref.current): void => {
+    if (!board) return;
     const index = Number(sentence.dataset.index);
     const source = sentence.dataset.sourceIndex;
-    const board = ref.current;
     setMenu({
       anchor: {
         index,
@@ -236,6 +245,21 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
 
   const fullSkeleton = state.loading && state.pendingSentences === null;
   const showFormatted = formatted && !fullSkeleton;
+  // The formatted result of a page, a LaTeX document or code: its sentences open the menu as on the board.
+  const showDocument = showFormatted && rendersHere(store.sourceFormat);
+  const mapping = useMemo(
+    () => (showDocument && buffer.baselineTargetSentences.length > 0 ? store.mapping() : null),
+    // The mapping follows the sentences, which the store replaces on every change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [showDocument, buffer.targetSentences, buffer.baselineTargetSentences, buffer.sourceSentences, mode],
+  );
+
+  const openInDocument = (event: React.MouseEvent<HTMLElement>): void => {
+    if (state.loading) return;
+    const element = event.target as HTMLElement;
+    const sentence = element.closest<HTMLElement>('.sentence-item');
+    if (sentence) openFor(sentence, element.closest<HTMLElement>('.word-item'), false, documentRef.current);
+  };
 
   return (
     <SplitBoardBody>
@@ -258,7 +282,26 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
           label={t(mode === 'rephrase' ? 'translatorRephrasing' : 'translatorTranslating')}
         />
       ) : null}
-      {showFormatted ? (
+      {showDocument ? (
+        // The result is in the source's format: an HTML page comes back as one, and so on.
+        <FormattedDocument
+          ref={documentRef}
+          raw={target}
+          format={store.sourceFormat}
+          small={small}
+          language={language}
+          sentences={buffer.targetSentences}
+          sentenceClassName={BOARD_CLASSES.sentence}
+          mapping={mapping}
+          active={anchor?.index ?? null}
+          activeToken={anchor?.tokenIndex ?? null}
+          aria-label={label}
+          aria-busy={state.loading}
+          onClick={openInDocument}
+          onMouseOver={hover}
+          onMouseLeave={() => onSourceHover(null)}
+        />
+      ) : showFormatted ? (
         <FormattedText
           text={target}
           changes={changes}
@@ -321,7 +364,7 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
           state.pendingSentences && 'opacity-60',
         )}
       />
-      {menu && !showFormatted ? (
+      {menu && (!showFormatted || showDocument) ? (
         <SentenceMenu
           // A click on another sentence or word opens its menu afresh, suggestions closed.
           key={`${menu.anchor.index}-${menu.anchor.tokenIndex}`}

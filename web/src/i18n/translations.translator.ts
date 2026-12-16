@@ -54,6 +54,8 @@ export const translatorTranslations = {
     translatorSource: { de: 'Ausgangssprache', en: 'Source language' },
     translatorTarget: { de: 'Zielsprache', en: 'Target language' },
     translatorPreferredTarget: { de: 'Bevorzugte Zielsprache', en: 'Preferred target language' },
+    translatorFormatDetected: { de: 'Erkanntes Format', en: 'Detected format' },
+    translatorImage: { de: 'Bild', en: 'Image' },
     translatorStarTarget: { de: 'Als bevorzugte Zielsprache markieren', en: 'Star as preferred target language' },
     translatorUnstarTarget: { de: 'Markierung als bevorzugte Zielsprache entfernen', en: 'Unstar as preferred target language' },
     translatorStarredDefaultTarget: {
@@ -104,6 +106,7 @@ export const translatorTranslations = {
     translatorLiveRephrase: { de: 'Live-Überarbeitung', en: 'Live rephrasing' },
     translatorShowChanges: { de: 'Änderungen anzeigen', en: 'Show changes' },
     translatorFormatted: { de: 'Formatierung', en: 'Formatting' },
+    translatorScrollLock: { de: 'Synchrones Scrollen', en: 'Lock scrolling' },
     translatorTaskDone: { de: 'Erledigt', en: 'Done' },
     translatorTaskOpen: { de: 'Offen', en: 'Open' },
     translatorOptions: { de: 'Anpassungen', en: 'Adjustments' },

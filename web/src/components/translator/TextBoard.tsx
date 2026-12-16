@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type SyntheticEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type SyntheticEvent } from 'react';
 import { ArrowLeftRightIcon, LanguagesIcon, WandSparklesIcon, XIcon } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import {
@@ -6,14 +6,18 @@ import {
   SplitBoardFooter, SplitBoardPane, splitBoardContentClassName, splitBoardInsetClassName, Stack, Textarea,
 } from '@ki4jlu/design-system';
 import { useToast } from '../../contexts/ToastContext';
-import { boardTextSize, sourceBoardHtml } from './boardHtml';
+import { BOARD_CLASSES, boardTextSize, sourceBoardHtml } from './boardHtml';
 import { LanguageMenu } from './LanguageMenu';
-import { looksLikeCode, unescapeMarkdown } from './languageSample';
+import { FormattedDocument } from './FormattedDocument';
+import { renderFormatted, rendersHere } from './formatView';
+import { unescapeMarkdown } from './languageSample';
 import { isTranslateShortcut, resolvePreferredTarget, textErrorMessage } from './languages';
 import { OutputBoard } from './OutputBoard';
 import { splitIntoSentences } from './sentences';
 import type { TranslatorStore } from './translatorStore';
+import { detectFormat, formatName, isProse, type TextFormat } from './textFormat';
 import { usePreferredTarget } from './usePreferredTarget';
+import { useScrollLock } from './useScrollLock';
 
 interface TextBoardProps {
   id: string;
@@ -41,34 +45,49 @@ export function TextBoard({ id, store }: TextBoardProps) {
   const translating = mode === 'translate';
   const textRef = useRef<HTMLTextAreaElement>(null);
   const sourceBoardRef = useRef<HTMLDivElement>(null);
+  // The two panes, scrolled together while scrolling is locked.
+  const sourcePane = useRef<HTMLDivElement>(null);
+  const resultPane = useRef<HTMLDivElement>(null);
   const replacedAll = useRef(false);
   const [focused, setFocused] = useState(false);
-  // Formatting on: the source is a markdown field, written and read formatted. It keeps its own
+  // Formatting on: prose is a markdown field, written and read formatted. It keeps its own
   // document after it was mounted, so a change of the text that did not come from it (clear, swap,
-  // a result taken into the source) is loaded by mounting it afresh. Code and markup are never
-  // read as markdown: they use the plain field whatever the switch says (`showsFormatted`).
+  // a result taken into the source) is loaded by mounting it afresh. Markup (HTML, LaTeX) and code
+  // are never read as markdown: they are shown rendered, their readable text editable in place.
   const formatted = store.showsFormatted;
-  // The plain field takes over from the formatted one when code arrives in it: the focus follows.
-  const [focusPlain, setFocusPlain] = useState(false);
-  useEffect(() => {
-    const element = textRef.current;
-    if (!focusPlain || !element) return;
-    element.focus();
-    element.setSelectionRange(element.value.length, element.value.length);
-    setFocusPlain(false);
-  }, [focusPlain, formatted]);
-  // Code pasted into the formatted field goes in as it is, not parsed as markdown (which turns an
-  // HTML page into headings and lists, and the result into markdown).
+  const sourceFormat = store.sourceFormat;
+  // While a field is typed in, it stays: a text that turns into code or back as it is typed
+  // (`function test(`) changes the view once focus leaves, or at once when it was pasted whole.
+  // Formatting switched off shows the plain field at once.
+  const [view, setView] = useState<SourceView>(() => sourceView(formatted, sourceFormat, buffer.source));
+  const [switchNow, setSwitchNow] = useState(false);
+  if (!formatted ? view !== 'plain' : !focused || switchNow) {
+    const next = sourceView(formatted, sourceFormat, buffer.source);
+    if (switchNow) setSwitchNow(false);
+    if (next !== view) {
+      setView(next);
+      // The field typed in is gone: its blur never comes.
+      setFocused(false);
+    }
+  }
+  const rendered = view === 'document';
+  // Markup or code pasted into the markdown field goes in as it is, not parsed as markdown (which
+  // turns an HTML page into headings and lists, and the result into markdown).
   const pasteCode = (event: ClipboardEvent<HTMLElement>): void => {
     markReplacingAll(event);
     const pasted = event.clipboardData.getData('text/plain');
-    if (!looksLikeCode(pasted)) return;
+    if (isProse(detectFormat(pasted))) return;
     event.preventDefault();
     event.stopPropagation();
     const whole = replacedAll.current || !buffer.source.trim();
     replacedAll.current = false;
-    store.setSource(whole ? pasted : `${buffer.source.trimEnd()}\n${pasted}`, whole);
-    setFocusPlain(true);
+    if (!whole) {
+      // Into a text: at the caret, as plain text, in place of what is selected.
+      document.execCommand('insertText', false, pasted);
+      return;
+    }
+    setSwitchNow(true);
+    store.setSource(pasted, true);
   };
   const [emitted, setEmitted] = useState(buffer.source);
   const [editorKey, setEditorKey] = useState(0);
@@ -81,11 +100,19 @@ export function TextBoard({ id, store }: TextBoardProps) {
   const [hoveredSource, setHoveredSource] = useState<number | null>(null);
   const [activeSource, setActiveSource] = useState<number | null>(null);
   // Where on screen the opened result sentence starts: its source sentence lines up with it.
-  const [activeTop, setActiveTop] = useState<number | null>(null);
+  const [clickedTop, setActiveTop] = useState<number | null>(null);
+  // Scrolled together, the sides are already level where they are read: a click only marks the
+  // source sentence, and scrolls only to bring it into view. Otherwise it lines it up with the click.
+  const activeTop = state.scrollLock ? null : clickedTop;
   const openSource = useCallback((index: number | null, top?: number): void => {
     setActiveSource(index);
     setActiveTop(top ?? null);
   }, []);
+  useScrollLock(state.scrollLock, [
+    // A source sentence's index; the result's sentences name the source sentence they come from.
+    { ref: sourcePane, key: 'index' },
+    { ref: resultPane, key: 'sourceIndex' },
+  ], activeTop);
   // The result the source board was put away for, by pointing at or into the source.
   const [dismissed, setDismissed] = useState<object | null>(null);
 
@@ -110,6 +137,10 @@ export function TextBoard({ id, store }: TextBoardProps) {
   const processed = state.processed[mode];
   const unchanged = buffer.source.trim() === (processed?.text ?? '');
   const marked = activeSource ?? hoveredSource;
+  const sourceSentences = useMemo(
+    () => (rendered && unchanged && target ? splitIntoSentences(buffer.source.trim()) : null),
+    [rendered, unchanged, target, buffer.source],
+  );
   const showSourceBoard =
     !formatted &&
     !focused &&
@@ -217,7 +248,7 @@ export function TextBoard({ id, store }: TextBoardProps) {
         ) : null}
       </Stack>
       <SplitBoard>
-        <SplitBoardPane>
+        <SplitBoardPane ref={sourcePane}>
           <SplitBoardBody
             onMouseEnter={() => {
               setHoveringSource(true);
@@ -228,7 +259,31 @@ export function TextBoard({ id, store }: TextBoardProps) {
             <Label htmlFor={`${id}-text`} className="sr-only">
               {t(translating ? 'translatorText' : 'translatorRephraseText')}
             </Label>
-            {formatted ? (
+            {rendered ? (
+              <FormattedDocument
+                key={mode}
+                raw={buffer.source}
+                format={sourceFormat}
+                small={small}
+                language={buffer.sourceLang === 'auto' ? undefined : buffer.sourceLang}
+                aria-label={t(translating ? 'translatorText' : 'translatorRephraseText')}
+                aria-describedby={`${id}-count`}
+                onChange={(raw) => store.setSource(raw)}
+                onKeyDown={(event) => onKeyDown(event)}
+                onFocus={() => {
+                  setFocused(true);
+                  setDismissed(processed);
+                }}
+                onBlur={() => setFocused(false)}
+                // The result's sentences point here: marked while the source is the text they came from.
+                sentences={sourceSentences}
+                sentenceClassName={BOARD_CLASSES.sourceMarkable}
+                active={activeSource}
+                marked={hoveredSource}
+                alignTop={activeTop}
+                alignSentences
+              />
+            ) : view === 'markdown' ? (
               <MarkdownField
                 key={`${mode}-${editorKey}`}
                 aria-label={t(translating ? 'translatorText' : 'translatorRephraseText')}
@@ -247,12 +302,10 @@ export function TextBoard({ id, store }: TextBoardProps) {
                 onChange={(markdown) => {
                   // Code typed into the formatted field arrives escaped as markdown: it goes on as typed.
                   const typed = unescapeMarkdown(markdown);
-                  const code = looksLikeCode(typed);
-                  const value = code ? typed : markdown;
+                  const value = isProse(detectFormat(typed)) ? markdown : typed;
                   setEmitted(value);
                   store.setSource(value, replacedAll.current);
                   replacedAll.current = false;
-                  if (code) setFocusPlain(true);
                 }}
                 onKeyDown={(event) => onKeyDown(event)}
                 onFocus={() => {
@@ -347,11 +400,19 @@ export function TextBoard({ id, store }: TextBoardProps) {
             ) : null}
           </SplitBoardBody>
           <SplitBoardFooter>
-            <Badge id={`${id}-count`} appearance="text" tone="neutral">
-              {t('translatorCount')
-                .replace('{length}', count(buffer.source.length))
-                .replace('{max}', textMax.toLocaleString('de-DE'))}
-            </Badge>
+            <Stack direction="row" gap="sm" align="center">
+              <Badge id={`${id}-count`} appearance="text" tone="neutral">
+                {t('translatorCount')
+                  .replace('{length}', count(buffer.source.length))
+                  .replace('{max}', textMax.toLocaleString('de-DE'))}
+              </Badge>
+              {/* What the text is written in, when it is more than prose: HTML, LaTeX, Python, … */}
+              {formatName(sourceFormat) && sourceFormat.kind !== 'markdown' ? (
+                <Badge appearance="filled" tone="neutral" title={t('translatorFormatDetected')}>
+                  {formatName(sourceFormat)}
+                </Badge>
+              ) : null}
+            </Stack>
             <CopyButton
               text={buffer.source || undefined}
               whenEmpty="confirm"
@@ -360,7 +421,7 @@ export function TextBoard({ id, store }: TextBoardProps) {
             />
           </SplitBoardFooter>
         </SplitBoardPane>
-        <SplitBoardPane>
+        <SplitBoardPane ref={resultPane}>
           <OutputBoard
             id={`${id}-result`}
             store={store}
@@ -424,4 +485,18 @@ export function TextBoard({ id, store }: TextBoardProps) {
       )}
     </Card>
   );
+}
+
+type SourceView = 'document' | 'markdown' | 'plain';
+
+/**
+ * How the source is shown: markup and code rendered with their readable text editable, prose in
+ * the markdown field, and the plain field when formatting is off or a text in a format has
+ * nothing to type in (an image alone, code without a comment): the markdown field would rewrite it.
+ */
+function sourceView(formatted: boolean, format: TextFormat, source: string): SourceView {
+  if (!formatted) return 'plain';
+  if (isProse(format)) return 'markdown';
+  if (!rendersHere(format)) return 'plain';
+  return /\sdata-run="/.test(renderFormatted(source, format).html) ? 'document' : 'plain';
 }

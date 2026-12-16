@@ -5,6 +5,11 @@ import { languageSample, proseWeight } from './languageSample';
 // names and identifiers, and does so for every language the translator offers, scripts without
 // spaces included. The expected samples are written out by hand.
 describe('languageSample', () => {
+  it('reads prose with an inline function call, and prose that starts a line with a keyword', () => {
+    expect(languageSample('Die Funktion `getUser()` liefert den aktuellen Benutzer.', 500)).toContain('liefert den aktuellen Benutzer');
+    expect(languageSample('Hello friend\nif you could help me.', 500)).toContain('help me');
+  });
+
   it('samples plain prose from its start, as it is', () => {
     expect(languageSample('  Das ist ein ganz normaler Text.  ', 500)).toBe('Das ist ein ganz normaler Text.');
     expect(languageSample('Ein Satz. Noch einer, der zu lang ist.', 12)).toBe('Ein Satz.');
@@ -116,5 +121,14 @@ describe('proseWeight', () => {
     expect(proseWeight('userName = getUser().name')).toBe(0);
     expect(proseWeight('snake_case dotted.name camelCase')).toBe(0);
     expect(proseWeight('図書館へようこそ')).toBeGreaterThan(0);
+  });
+});
+
+describe('LaTeX', () => {
+  it('reads the document text, not its commands', () => {
+    const tex = '\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\\section{Introduction}\nDieser Bericht beschreibt die neue Verwaltung der Benutzerkonten an der Universität.\n\\end{document}';
+    const sample = languageSample(tex, 200);
+    expect(sample).toContain('Dieser Bericht beschreibt');
+    expect(sample).not.toMatch(/documentclass|usepackage|graphicx/);
   });
 });
