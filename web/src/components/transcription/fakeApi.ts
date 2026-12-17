@@ -2,7 +2,8 @@ import { fakeAudio } from './fakeAudio';
 import { FAKE_TEMPLATES } from './fakeTemplates';
 import { FAKE_DURATION_SECONDS, FAKE_RESULT } from './fakeResult';
 import { TEMPLATE_BLOCKS_MAX, TEMPLATE_NAME_MAX } from './templateDraft';
-import { blockMarkdown } from './templateStructure';
+import { SAMPLE_DURATION, SAMPLE_NAME, SAMPLE_SEGMENTS } from './sampleTranscript';
+import { blockMarkdown, type PlaceholderValues } from './templateStructure';
 import { joinTranscript, transcriptIdOf } from './transcripts';
 import {
   DEFAULT_MAX_FILE_BYTES,
@@ -10,6 +11,7 @@ import {
   type JobCreate,
   type JobResult,
   type SpeakerCount,
+  type Summary,
   type Template,
   type TemplateInput,
   type TranscriptionApi,
@@ -21,6 +23,41 @@ import {
  * routes exist (`VITE_TRANSCRIPTION_FAKE=1`). A file whose name contains "kaputt" fails while it is
  * transcribed; one containing "zu-gross" is refused by the server's size check on upload.
  */
+
+/** The speakers of a transcript, each once, in the order they first speak. */
+function speakersOf(segments: readonly { speaker?: string | null }[]): string {
+  return [...new Set(segments.flatMap((segment) => (segment.speaker ? [segment.speaker] : [])))].join(', ');
+}
+
+/** What the model would write by a template: each instruction taken up, so a story shows each section. */
+function instructionTakenUp(instruction: string): string {
+  return `- ${instruction.replace(/\.$/, '')}: hier steht, was das Modell dazu im Gespräch gefunden hat.\n- Es ging um die **Evaluation**, die Freitexte und das Budget.`;
+}
+
+/** The example meeting told in a few sentences. */
+const SAMPLE_TOLD =
+  'Die Sitzung hat drei Punkte auf der Tagesordnung. Herr Aydin stellt die Evaluation des Wintersemesters vor: Die Rücklaufquote liegt bei 62 % und damit über dem letzten Semester. Auf Nachfrage von Dr. Weber wird erklärt, dass auch die Freitexte ausgewertet werden. Anschließend leitet Frau Becker zum Budget für das nächste Jahr über.';
+
+/**
+ * What the model would write of the example (`sampleTranscript.ts`), as the Atlas proposal shows it: the
+ * meeting told in a few sentences, its decisions and its tasks — by what an instruction asks for.
+ */
+function sampleWritten(instruction: string): string {
+  // „Fasse … zusammen", the standard protocol: the meeting told.
+  if (/zusammen|protokoll/i.test(instruction)) return SAMPLE_TOLD;
+  if (/entscheid|beschl/i.test(instruction)) {
+    return '- Die Freitexte der Evaluation werden codiert und ausgewertet.\n- 10.000 Euro des Budgets für Tutorien gehen an die Schreibberatung.';
+  }
+  if (/aufgabe|to-do/i.test(instruction)) {
+    return '- Freitexte bis Ende des Monats auswerten (Herr Aydin)\n- Evaluationsbericht bis zur nächsten Sitzung verschicken (Herr Aydin)';
+  }
+  return SAMPLE_TOLD;
+}
+
+function summaryOf(template: Template, values: PlaceholderValues, written: (instruction: string) => string = instructionTakenUp): Summary {
+  const markdown = template.structure.map((block) => blockMarkdown(block, values, written)).join('\n\n');
+  return { markdown, templateId: template.id, generatedAt: new Date().toISOString() };
+}
 
 export interface FakeApiOptions {
   /** The switch the config reports. */
@@ -290,16 +327,26 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       await wait(summaryMs, signal);
       if (templateId === options.failingTemplateId) throw new FakeHttpError(502, 'module_unavailable');
       const length = transcript.files.reduce((sum, file) => sum + file.duration, 0);
-      const values = {
+      return summaryOf(template, {
         title: transcript.name,
         date: new Date(transcript.createdAt).toLocaleDateString('de-DE'),
-        participants: [...new Set(transcript.result.segments.flatMap((segment) => (segment.speaker ? [segment.speaker] : [])))].join(', '),
+        participants: speakersOf(transcript.result.segments),
         duration: `${Math.floor(length / 60)} Min.`,
+      });
+    },
+
+    async createSampleSummary(templateId, signal) {
+      const template = templates.get(templateId);
+      if (!template) throw new FakeHttpError(404, 'not_found');
+      await wait(summaryMs, signal);
+      if (templateId === options.failingTemplateId) throw new FakeHttpError(502, 'module_unavailable');
+      const values = {
+        title: SAMPLE_NAME,
+        date: new Date().toLocaleDateString('de-DE'),
+        participants: speakersOf(SAMPLE_SEGMENTS),
+        duration: `${Math.floor(SAMPLE_DURATION / 60)} Min.`,
       };
-      // What the model would write: the instruction taken up, so a story shows each section.
-      const written = (instruction: string): string => `- ${instruction.replace(/\.$/, '')}: hier steht, was das Modell dazu im Gespräch gefunden hat.\n- Es ging um die **Evaluation**, die Freitexte und das Budget.`;
-      const markdown = template.structure.map((block) => blockMarkdown(block, values, written)).join('\n\n');
-      return { markdown, templateId, generatedAt: new Date().toISOString() };
+      return summaryOf(template, values, sampleWritten);
     },
 
     async deleteJob(id) {

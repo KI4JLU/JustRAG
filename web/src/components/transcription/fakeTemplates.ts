@@ -81,8 +81,10 @@ export const FAKE_TEMPLATES: Template[] = [
     builtIn: false,
     structure: [
       { type: 'heading', level: 1, text: '{{title}}' },
-      { type: 'section', heading: 'Thema', instruction: 'Nenne das Thema der Sitzung in einem Satz.' },
-      { type: 'section', heading: 'Beschlüsse', instruction: 'Liste die gefassten Beschlüsse mit einer kurzen Begründung.' },
+      { type: 'text', text: 'Datum: {{date}} · {{participants}}' },
+      { type: 'section', heading: 'Zusammenfassung', instruction: 'Fasse die Sitzung in 3–4 Sätzen zusammen.' },
+      { type: 'section', heading: 'Entscheidungen', instruction: 'Liste die getroffenen Entscheidungen als Stichpunkte.' },
+      { type: 'section', heading: 'Aufgaben', instruction: 'Liste die Aufgaben mit verantwortlicher Person.' },
     ],
   },
 ];

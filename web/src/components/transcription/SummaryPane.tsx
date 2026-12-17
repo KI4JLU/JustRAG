@@ -2,6 +2,7 @@ import { ChevronRight, FileUser, Sparkles, TriangleAlert } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
+  AlertTitle,
   Button,
   CardStrip,
   Empty,
@@ -21,23 +22,50 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { sectionHeadings } from './templateStructure';
 import type { SummaryController } from './useSummary';
 
-/** The sections a template will write, as headings over grey lines: „Das wird erstellt“. */
+/** The sections a template writes, as headings over grey lines; a template without headings shows lines. */
+function SectionLines({ headings }: { headings: readonly string[] }) {
+  const shown = headings.length > 0 ? headings : [''];
+  return shown.map((heading, index) => (
+    <div key={`${heading}-${index}`} className="flex flex-col gap-2" aria-hidden="true">
+      {heading ? <span className="text-sm font-medium text-on-surface">{heading}</span> : null}
+      <Skeleton className="h-3 w-full" />
+      <Skeleton className="h-3 w-2/3" />
+    </div>
+  ));
+}
+
+/** What a template will write, under „Das wird erstellt“. */
 function WillContain({ headings }: { headings: readonly string[] }) {
   const { t } = useTheme();
-  // A template without section headings (the standard protocol) shows a few lines of text.
-  const shown = headings.length > 0 ? headings : [''];
   return (
     <div className="flex flex-col gap-stack-md">
       <LabeledSeparator>
         <Eyebrow tone="muted">{t('transcriptionSummaryWillContain')}</Eyebrow>
       </LabeledSeparator>
-      {shown.map((heading, index) => (
-        <div key={`${heading}-${index}`} className="flex flex-col gap-2" aria-hidden="true">
-          {heading ? <span className="font-medium text-on-surface">{heading}</span> : null}
+      <SectionLines headings={headings} />
+    </div>
+  );
+}
+
+/**
+ * While the summary is written (the Atlas proposal): a notice with a spinner, then the document taking
+ * shape — two lines for its head, then the template's sections, pulsing.
+ */
+function Writing({ headings }: { headings: readonly string[] }) {
+  const { t } = useTheme();
+  return (
+    <div className="flex flex-col gap-stack-lg">
+      <Alert tone="info" live="polite" icon={<Spinner size="lg" />}>
+        <AlertTitle>{t('transcriptionSummaryWorking')}</AlertTitle>
+        <AlertDescription>{t('transcriptionSummaryWorkingHint')}</AlertDescription>
+      </Alert>
+      <div className="flex flex-col gap-stack-md">
+        <div className="flex flex-col gap-2" aria-hidden="true">
           <Skeleton className="h-3 w-full" />
           <Skeleton className="h-3 w-2/3" />
         </div>
-      ))}
+        <SectionLines headings={headings} />
+      </div>
     </div>
   );
 }
@@ -55,13 +83,13 @@ export function SummaryPane({
   controller: SummaryController;
   onChangeTemplate: () => void;
   /**
-   * The Export tab's example (no transcript of the user's): the template can be chosen and edited, the
-   * example summary is offered but not yet written (it needs the server), and says so.
+   * The Export tab's example (no transcript of the user's): the template can be chosen and edited, and the
+   * summary is of the example and not kept — offered but off while the server cannot write it.
    */
   sample?: boolean;
 }) {
   const { t } = useTheme();
-  const { templates, template, summary, status } = controller;
+  const { templates, template, summary, status, canGenerate } = controller;
 
   return (
     <>
@@ -92,10 +120,15 @@ export function SummaryPane({
       <div className="min-h-0 flex-1 overflow-auto p-6">
         {templates.status === 'loading' ? (
           <Skeleton className="h-24 w-full" />
+        ) : status === 'generating' && template ? (
+          <Writing headings={sectionHeadings(template)} />
         ) : summary ? (
           <div className="flex flex-col gap-stack-md">
+            {/* The Atlas proposal: the example's summary says it is one, and that it is not kept. */}
+            {sample ? <p className="m-0 text-sm text-on-surface-variant">{t('transcriptionSampleSummaryCaption')}</p> : null}
             <Markdown>{summary.markdown}</Markdown>
-            <Button type="button" variant="outline" className="self-start" disabled={status === 'generating'} onClick={controller.generate}>
+            {/* The Atlas proposal: the action in the accent colour, framed (DS primary-outline). */}
+            <Button type="button" variant="primary-outline" className="self-start" disabled={status === 'generating'} onClick={controller.generate}>
               <Sparkles aria-hidden="true" className="size-4" />
               {t('transcriptionSummaryRecreate')}
             </Button>
@@ -109,8 +142,9 @@ export function SummaryPane({
             )}
             {/* What will be made stands inside the same dashed frame as the empty state. */}
             <div className="rounded-xl border border-dashed border-outline">
-              {/* 10px between the header, the button and „Das wird erstellt" (DS Empty: 24px). */}
-              <Empty className="gap-2.5">
+              {/* 10px between the header, the button and „Das wird erstellt" (DS Empty: 24px), and 24px
+                  inside on every screen (DS Empty: 48px from md). */}
+              <Empty className="gap-2.5 md:p-6">
                 {/* The description on two lines, 388px wide and 37px high (the Atlas proposal): 13px on an
                     18.5px line; the header is let out from the DS 384px to hold it. */}
                 <EmptyHeader className="max-w-[388px]">
@@ -128,10 +162,11 @@ export function SummaryPane({
                   </EmptyDescription>
                 </EmptyHeader>
                 <EmptyContent>
-                  {sample ? (
+                  {!canGenerate ? (
                     // Offered as in the Atlas proposal, but off until the server can summarise the example.
                     <>
-                      <Button type="button" disabled aria-describedby="transcription-sample-summary-soon">
+                      {/* As in the Atlas proposal: 320 × 44px (DS size control), 8px below the description. */}
+                      <Button type="button" size="control" className="mt-2 w-80 max-w-full" disabled aria-describedby="transcription-sample-summary-soon">
                         <Sparkles aria-hidden="true" className="size-4" />
                         {t('transcriptionSampleSummaryCreate')}
                       </Button>
@@ -139,12 +174,10 @@ export function SummaryPane({
                         {t('transcriptionSampleSummarySoon')}
                       </p>
                     </>
-                  ) : status === 'generating' ? (
-                    <Spinner label={t('transcriptionSummaryWorking')} />
                   ) : (
-                    <Button type="button" disabled={!template} onClick={controller.generate}>
+                    <Button type="button" size="control" className="mt-2 w-80 max-w-full" disabled={!template} onClick={controller.generate}>
                       <Sparkles aria-hidden="true" className="size-4" />
-                      {t('transcriptionSummaryCreate')}
+                      {t(sample ? 'transcriptionSampleSummaryCreate' : 'transcriptionSummaryCreate')}
                     </Button>
                   )}
                 </EmptyContent>

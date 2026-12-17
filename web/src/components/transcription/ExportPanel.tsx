@@ -146,12 +146,18 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
   const format = formats[document];
   const title = blockTitle(filename);
 
-  const summaryMarkdown = summary.summary?.markdown ?? '';
-  // ↻ writes the summary again: only a finished one of a real transcript, not while one is being written.
-  const canRegenerate = !sample && document === 'summary' && summary.summary !== null && summary.status !== 'generating';
+  // While a summary is written again its old text is hidden, so it is neither downloaded nor copied.
+  const summaryMarkdown = summary.status === 'generating' ? '' : (summary.summary?.markdown ?? '');
+  // ↻ writes the summary again: only a finished one, not while one is being written.
+  const canRegenerate = document === 'summary' && summary.summary !== null && summary.status !== 'generating';
 
   const regenerate = async (): Promise<void> => {
     if (!summary.summary || !summary.template) return;
+    // The example's summary is not kept: nothing is lost, so nothing to ask.
+    if (sample) {
+      summary.generate();
+      return;
+    }
     const time = new Date(summary.summary.generatedAt).toLocaleString(uiLanguage === 'de' ? 'de-DE' : 'en-GB', {
       dateStyle: 'short',
       timeStyle: 'short',

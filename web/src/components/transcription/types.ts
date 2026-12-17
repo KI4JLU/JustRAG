@@ -256,6 +256,12 @@ export interface TranscriptionApi {
   updateTemplate(id: string, input: TemplateInput, signal?: AbortSignal): Promise<Template>;
   /** Writes a summary of a completed transcript (all its files) by a template; takes a while. */
   createSummary(transcriptId: string, templateId: string, signal?: AbortSignal): Promise<Summary>;
+  /**
+   * Writes a summary of the Export tab's example (`sampleTranscript.ts`, which the server holds as well)
+   * by a template; nothing is stored. Absent while the server has no route for it: the example's
+   * summary is then offered but off.
+   */
+  createSampleSummary?(templateId: string, signal?: AbortSignal): Promise<Summary>;
   /** The job's audio, for the player; the session's header goes with the request. */
   fetchAudio(id: string, signal?: AbortSignal): Promise<Blob>;
   /** Also answers when the job is gone already. */

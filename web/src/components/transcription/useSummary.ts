@@ -38,6 +38,11 @@ export interface SummaryController {
   /** The summary of the chosen template, if one was made in this view. */
   summary: Summary | null;
   status: 'idle' | 'generating' | 'failed';
+  /**
+   * Whether a summary can be written at all: always for a transcript of the user's; for the Export
+   * tab's example only once the server can summarise it (`createSampleSummary`).
+   */
+  canGenerate: boolean;
   /** (Re)writes the summary of the chosen template. */
   generate: () => void;
 }
@@ -45,14 +50,15 @@ export interface SummaryController {
 /**
  * The summary of one finished transcript (all its files): the templates to choose from, the chosen one (remembered in the
  * browser) and the summaries written so far, one per template. Without a transcript (`null`, the Export tab's
- * example) the templates work as ever and nothing is written. It lives in the result view, so it
- * stays when the tab changes.
+ * example) the templates work as ever and the summary is of the example, kept only in this view. It
+ * lives in the result view, so it stays when the tab changes.
  */
 export function useSummary(api: TranscriptionApi, transcriptId: string | null): SummaryController {
   const [templates, setTemplates] = useState<SummaryController['templates']>({ status: 'loading', list: [] });
   const [chosen, setChosen] = useState<string | null>(readStoredTemplate);
   const [summaries, setSummaries] = useState<Record<string, Summary>>({});
-  const [working, setWorking] = useState<{ templateId: string; failed: boolean } | null>(null);
+  // Per template: one being written does not hide, or end, the wait for another.
+  const [working, setWorking] = useState<Record<string, 'generating' | 'failed'>>({});
   const alive = useRef(true);
 
   useEffect(() => {
@@ -125,24 +131,31 @@ export function useSummary(api: TranscriptionApi, transcriptId: string | null): 
     [api],
   );
 
+  // The example's summary needs its own route; without it there is nothing to write.
+  const canGenerate = transcriptId !== null || api.createSampleSummary !== undefined;
+
   const generate = useCallback(() => {
-    // No transcript of the user's (the Export tab's example): the server has nothing to summarise.
-    if (!template || transcriptId === null) return;
+    if (!template) return;
     const templateId = template.id;
-    setWorking({ templateId, failed: false });
-    api
-      .createSummary(transcriptId, templateId)
+    const request =
+      transcriptId !== null ? api.createSummary(transcriptId, templateId) : api.createSampleSummary?.(templateId);
+    if (!request) return;
+    setWorking((current) => ({ ...current, [templateId]: 'generating' }));
+    request
       .then((summary) => {
         if (!alive.current) return;
         setSummaries((current) => ({ ...current, [templateId]: summary }));
-        setWorking(null);
+        setWorking((current) => {
+          const rest = { ...current };
+          delete rest[templateId];
+          return rest;
+        });
       })
       .catch(() => {
-        if (alive.current) setWorking({ templateId, failed: true });
+        if (alive.current) setWorking((current) => ({ ...current, [templateId]: 'failed' }));
       });
   }, [api, transcriptId, template]);
 
-  const here = working?.templateId === template?.id ? working : null;
   return {
     templates,
     template,
@@ -150,7 +163,8 @@ export function useSummary(api: TranscriptionApi, transcriptId: string | null): 
     deleteTemplate,
     saveTemplate,
     summary: template ? (summaries[template.id] ?? null) : null,
-    status: here === null ? 'idle' : here.failed ? 'failed' : 'generating',
+    status: (template && working[template.id]) || 'idle',
+    canGenerate,
     generate,
   };
 }

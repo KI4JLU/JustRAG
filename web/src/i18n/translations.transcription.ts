@@ -356,9 +356,13 @@ export const transcriptionTranslations = {
         en: 'Will be written by your template “{name}”.',
     },
     transcriptionSummaryCreate: { de: 'Zusammenfassung erstellen', en: 'Create summary' },
-    transcriptionSummaryRecreate: { de: 'Neu erstellen', en: 'Create again' },
+    transcriptionSummaryRecreate: { de: 'Neu generieren', en: 'Generate again' },
     transcriptionSummaryWillContain: { de: 'Das wird erstellt', en: 'What will be made' },
-    transcriptionSummaryWorking: { de: 'Die Zusammenfassung wird erstellt …', en: 'Writing the summary…' },
+    transcriptionSummaryWorking: { de: 'Zusammenfassung wird erstellt', en: 'Writing the summary' },
+    transcriptionSummaryWorkingHint: {
+        de: 'Je nach Länge des Transkripts dauert das einen Moment.',
+        en: 'Depending on the length of the transcript, this takes a moment.',
+    },
     transcriptionSummaryFailed: {
         de: 'Die Zusammenfassung konnte nicht erstellt werden. Bitte versuche es erneut.',
         en: 'The summary could not be made. Please try again.',
@@ -393,6 +397,7 @@ export const transcriptionTranslations = {
         de: 'Mit dem Beispieltranskript nach deiner Vorlage „{name}“ – so siehst du, was die Vorlage erzeugt.',
         en: 'From the example transcript with your template “{name}” – so you see what the template makes.',
     },
+    transcriptionSampleSummaryCaption: { de: 'Beispiel · wird nicht gespeichert', en: 'Example · not saved' },
     transcriptionSampleSummaryCreate: { de: 'Beispiel-Zusammenfassung erstellen', en: 'Create example summary' },
     transcriptionSampleSummarySoon: {
         de: 'Die Beispiel-Zusammenfassung ist bald verfügbar.',
