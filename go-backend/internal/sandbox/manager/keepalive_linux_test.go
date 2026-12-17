@@ -34,6 +34,10 @@ func TestDeadRunnerIsNoticedSoon(t *testing.T) {
 	idle := get(syscall.IPPROTO_TCP, syscall.TCP_KEEPIDLE)
 	interval := get(syscall.IPPROTO_TCP, syscall.TCP_KEEPINTVL)
 	count := get(syscall.IPPROTO_TCP, syscall.TCP_KEEPCNT)
+	// While data is unacknowledged, Linux sends no probes. Then this limit counts.
+	if ms := get(syscall.IPPROTO_TCP, tcpUserTimeout); ms == 0 || ms > 30_000 {
+		t.Errorf("unacknowledged data is given up after %d ms, want at most 30000", ms)
+	}
 	if after := idle + interval*count; on == 0 || after > 30 {
 		t.Errorf("keep-alive on = %d, a dead runner is noticed after %d s, want at most 30", on, after)
 	}
