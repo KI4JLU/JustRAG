@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -236,7 +237,8 @@ func logEmptyResponse(ctx context.Context, p topicAgentParams, s adkbridge.Strea
 		"tool_call_deltas", s.ToolDeltas,
 		"tool_argument_bytes", s.ToolArgBytes,
 		"tools_offered", s.ToolsOffered,
-		"aborted", s.Err != nil)
+		"aborted", s.Err != nil,
+		"cut", errors.Is(s.Err, adkbridge.ErrStreamCut))
 }
 
 // answerChecks is what the post-response tasks of a question turn work with.

@@ -39,6 +39,8 @@ type TopicAgentDeps struct {
 	// These replace topicAgentFirstByteLimit, topicAgentIdleLimit and the time
 	// limit of a synchronous turn in tests.
 	firstByteLimit, idleLimit, totalLimit time.Duration
+	// noTextLimit replaces topicAgentNoTextLimit in tests.
+	noTextLimit time.Duration
 	// modelFor replaces Models in tests.
 	modelFor func(ctx context.Context, kbID, reasoning string) (*adkbridge.Model, error)
 }
@@ -143,6 +145,13 @@ const (
 	// topicAgentIdleLimit ends a model call in which the provider sends
 	// nothing for that long after that. Thinking streams, so it is no limit on that.
 	topicAgentIdleLimit = 120 * time.Second
+	// topicAgentNoTextLimit ends a model call of a question turn that has shown
+	// no answer text for that long, whatever else it sends: one reply sent
+	// something invisible until the turn's time was up.
+	topicAgentNoTextLimit = 180 * time.Second
+	// topicAgentMaxToolArgBytes ends a model call of a question turn whose tool
+	// arguments grow past it.
+	topicAgentMaxToolArgBytes = 64 << 10
 	// topicAgentCodeFirstCalls caps the calls limited to code_exec (see
 	// topicAgentRun.codeFirst), so a turn cannot get stuck in them.
 	topicAgentCodeFirstCalls = 2
@@ -209,7 +218,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if p.Questions {
 		// As the normal answer; finalRetry sends the same config again.
 		genConfig = &genai.GenerateContentConfig{Temperature: genai.Ptr(float32(ChatAnswerTemperature(ctx, h.siteConfigReader)))}
-		m = m.WatchStreams(adkbridge.StreamWatch{OnEnd: func(s adkbridge.StreamStats) { logEmptyResponse(ctx, p, s) }})
+		m = m.WatchStreams(adkbridge.StreamWatch{
+			NoTextLimit:     cmp.Or(h.topicAgent.noTextLimit, topicAgentNoTextLimit),
+			MaxToolArgBytes: topicAgentMaxToolArgBytes,
+			OnEnd:           func(s adkbridge.StreamStats) { logEmptyResponse(ctx, p, s) },
+		})
 	}
 	a, err := llmagent.New(llmagent.Config{
 		Name:        topicAgentName,
@@ -288,7 +301,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		answered = respReal && (retrying || !called)
 		streamed, respText, respReal = false, false, false
 	}
-	silent := false // the final retry ended without an error and without an answer
+	silent := false // the final retry brought no answer either
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
 		agent.RunConfig{StreamingMode: agent.StreamingModeSSE}) {
@@ -301,17 +314,24 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		show(ev.Content, ev.Partial)
 	}
-	// The run ended without an answer (an empty last response, or one that
-	// still called a tool past the budget): ask once more, without tools. The
-	// model is called directly, so this can neither run a tool nor loop.
-	if !answered && (runErr == nil || errors.Is(runErr, errTopicAgentStepLimit)) {
+	cut := errors.Is(runErr, adkbridge.ErrStreamCut) // only on a question turn
+	if cut {
+		// The cut reply had no final response to close what it wrote.
+		separate = separate || respReal
+		answered, streamed, respText, respReal = false, false, false, false
+	}
+	// The run ended without an answer (an empty last response, one that still
+	// called a tool past the budget, or one that was cut): ask once more,
+	// without tools. The model is called directly, so this can neither run a
+	// tool nor loop.
+	if !answered && (runErr == nil || cut || errors.Is(runErr, errTopicAgentStepLimit)) {
 		req := run.finalRetry(ctx)
 		if req != nil && p.Questions {
 			req = run.plainRetry(ctx, p, instruction, genConfig)
 		}
 		if req != nil {
 			logctx.From(ctx).Warn("chat.topic_agent.no_answer_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
-				"steps", run.result().Steps, "step_limit", runErr != nil, "preamble", wrote)
+				"steps", run.result().Steps, "step_limit", errors.Is(runErr, errTopicAgentStepLimit), "cut", cut, "preamble", wrote)
 			retrying = true
 			var retryErr error
 			for resp, err := range m.GenerateContent(runCtx, req, true) {
@@ -322,6 +342,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 				if resp != nil {
 					show(resp.Content, resp.Partial)
 				}
+			}
+			if errors.Is(retryErr, adkbridge.ErrStreamCut) {
+				// Without text it counts as empty. With text only its tool
+				// arguments can have cut it, and they do not count here.
+				answered, retryErr = respReal, nil
 			}
 			silent = retryErr == nil && !answered
 			if retryErr != nil || answered {

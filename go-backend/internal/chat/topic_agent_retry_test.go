@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/observability"
@@ -254,5 +256,86 @@ func TestTopicAgentLimitsPerMode(t *testing.T) {
 		if reqs := fc.requests(); len(reqs) != 2 || len(reqs[1].Tools) != 0 {
 			t.Errorf("questions %v: the call after the limit still has tools", c.questions)
 		}
+	}
+}
+
+// hangingClient answers its scripted turns; a nil turn streams reasoning
+// until the call is cut.
+type hangingClient struct{ agentFakeClient }
+
+func (c *hangingClient) StreamChatCompletion(ctx context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+	c.mu.Lock()
+	hang := len(c.turns) > 0 && c.turns[0] == nil
+	c.mu.Unlock()
+	scripted, err := c.agentFakeClient.StreamChatCompletion(ctx, req)
+	if !hang {
+		return scripted, err
+	}
+	ch := make(chan ai.StreamChunk)
+	go func() {
+		defer close(ch)
+		for {
+			select {
+			case ch <- ai.StreamChunk{ReasoningContent: "…"}:
+				time.Sleep(time.Millisecond)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ch, nil
+}
+
+// A model call that never shows a word is cut and asked again as a plain
+// request; when that hangs too, the turn gets the normal answer.
+func TestQuestionTurnSurvivesAHangingModelCall(t *testing.T) {
+	for name, c := range map[string]struct {
+		turns  [][]ai.StreamChunk
+		answer string
+		normal int32
+	}{
+		"then the retry answers": {[][]ai.StreamChunk{searchTurn(), nil, agentTextTurn("Doch [4].")}, "Doch [4].", 0},
+		"the retry hangs too":    {[][]ai.StreamChunk{searchTurn(), nil, nil}, "Standard answer [1].", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()})
+			hc := &hangingClient{agentFakeClient{turns: c.turns}}
+			tw.h.topicAgent.modelFor = func(context.Context, string, string) (*adkbridge.Model, error) {
+				return adkbridge.NewModel(hc, "gemma"), nil
+			}
+			tw.h.topicAgent.noTextLimit, tw.h.topicAgent.totalLimit = 50*time.Millisecond, 10*time.Second
+			out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+			if got := storedAnswer(t, tw.h.store).Content; got != c.answer || tw.answers.Load() != c.normal {
+				t.Errorf("stored %q after %d normal answers:\n%s", got, tw.answers.Load(), out)
+			}
+			reqs := hc.requests()
+			if len(reqs) != 3 || len(reqs[2].Messages) != 2 {
+				t.Errorf("%d model calls; want the third to be the plain retry", len(reqs))
+			}
+		})
+	}
+}
+
+// Endless tool arguments next to a preamble: cut by size, and the answer
+// follows the preamble after a blank line.
+func TestQuestionTurnCutsHugeToolArguments(t *testing.T) {
+	huge := []ai.StreamChunk{{Content: "Ich suche."},
+		{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "c", Name: "kb_search", Arguments: strings.Repeat("x", topicAgentMaxToolArgBytes+1)}}},
+		{FinishReason: "tool_calls", Done: true}}
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{huge, agentTextTurn("Ok.")}}
+	p := topicAgentTestParams(false)
+	p.Questions = true
+	var rec topicRecorder
+	res, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+	if got := strings.Join(rec.content, ""); err != nil || got != "Ich suche.\n\nOk." || res.ToolCalls != 0 {
+		t.Errorf("err = %v, content = %q, %d tool calls", err, got, res.ToolCalls)
+	}
+
+	// Document mode has no such limit.
+	p.Questions = false
+	fc = &agentFakeClient{turns: [][]ai.StreamChunk{huge, agentTextTurn("Ok.")}}
+	res, err = topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+	if err != nil || res.ToolCalls != 1 {
+		t.Errorf("document mode: err = %v, %d tool calls", err, res.ToolCalls)
 	}
 }
