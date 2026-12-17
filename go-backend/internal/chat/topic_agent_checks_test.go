@@ -585,6 +585,9 @@ func TestSpreadsheetCellTypes(t *testing.T) {
 		amount string
 		ok     bool
 	}{
+		// A sheet column with a few non-numbers is stored as TEXT: its digits
+		// are still the figure.
+		{"1500", "1.500,00 €", true},
 		{int64(1500), "1.500,00 €", true},
 		{float64(12.5), "12,50 €", true},
 		{"-1234.5", "1.234,50 €", true},

@@ -416,7 +416,9 @@ func (r *TabularRouter) Run(ctx context.Context, in TabularRouterInput) TabularR
 	return res
 }
 
-// plainDecimal is a NUMERIC cell: sqlexec returns it as such a string.
+// plainDecimal is a NUMERIC cell: sqlexec returns it as such a string. A TEXT
+// cell of digits looks the same and counts as a figure too: a sheet column
+// with a few non-numbers is stored as TEXT.
 var plainDecimal = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
 
 func newTabularResult(addendum string, out *sqlexec.Result) *TabularResult {

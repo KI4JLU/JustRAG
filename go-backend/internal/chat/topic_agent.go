@@ -203,8 +203,8 @@ var errTopicAgentNoAnswer = errors.New("chat: topic agent produced no answer")
 var errTopicAgentNotStarted = errors.New("chat: topic agent not started")
 
 // errTopicAgentEmpty: the agent ran on a question turn, but the model gave no
-// answer, also when it was asked once more; at most a preamble was written. The
-// turn may still be answered as a normal one.
+// answer, because a call failed or it stayed empty when asked once more; at
+// most a preamble was written. The turn may still be answered as a normal one.
 var errTopicAgentEmpty = errors.New("chat: topic agent got no answer from the model")
 
 var errTopicAgentStepLimit = errors.New("chat: topic agent step limit reached")
@@ -385,7 +385,6 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		answered = respReal && (retrying || !called)
 		streamed, respText, respReal = false, false, false
 	}
-	silent := false // the final retry brought no answer either
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
 		agent.RunConfig{StreamingMode: agent.StreamingModeSSE}) {
@@ -443,7 +442,6 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 				// tool call, which does not count here.
 				answered, retryErr = respReal, nil
 			}
-			silent = retryErr == nil && !answered
 			if retryErr != nil || answered {
 				runErr = retryErr
 			}
@@ -463,7 +461,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			write(deferred)
 			answered = true
 			if retried {
-				runErr, silent = nil, false
+				runErr = nil
 			}
 		}
 		if runErr != nil {
@@ -477,7 +475,9 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		runErr = errors.New("empty answer")
 	}
 	if runErr != nil {
-		if p.Questions && silent && ctx.Err() == nil {
+		// respReal: the failed response already showed text, so a second
+		// answer would follow half of the first.
+		if p.Questions && !answered && !respReal && ctx.Err() == nil {
 			runErr = fmt.Errorf("%w: %w", errTopicAgentEmpty, runErr)
 		}
 		if !wrote {
@@ -682,6 +682,7 @@ func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string
 			}
 			r.sources = append(r.sources, ChatSource{
 				Index: n, FileName: c.FileName, FileID: c.FileID, Content: c.Content, Score: c.Score, ChunkID: c.ID,
+				Pages: c.Pages, NodeKind: c.NodeKind, TreeLevel: c.TreeLevel,
 			})
 		}
 		chunk := map[string]any{"source": n, "id": c.ID, "file_name": c.FileName, "content": c.Content}

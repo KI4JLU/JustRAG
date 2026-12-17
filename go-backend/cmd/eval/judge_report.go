@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -34,7 +35,7 @@ func validateJudgeReportFlags(in, out, golden, pairwiseA string) error {
 		return fmt.Errorf("--judge-report cannot be combined with --golden")
 	case pairwiseA != "":
 		return fmt.Errorf("--judge-report cannot be combined with --pairwise-a")
-	case filepath.Clean(in) == filepath.Clean(out):
+	case sameReportFile(in, out):
 		return fmt.Errorf("--judge-report-out must not overwrite the input report")
 	}
 	return nil
@@ -46,6 +47,7 @@ type judgeReportResult struct {
 	Judged     int // coverage set
 	Failed     int // judge call failed (entry in JudgeErrors)
 	NoAnswer   int // expected points but no stored answer
+	NotJudged  int // cancelled run: in flight or not reached, coverage cleared
 }
 
 // judgeReportAnswers scores the stored answers of rep in place. A failed
@@ -64,10 +66,22 @@ func judgeReportAnswers(ctx context.Context, completer eval.Completer, rep *eval
 			res.NoAnswer++
 			continue
 		}
+		if ctx.Err() != nil {
+			// Cancelled: no more calls, and no score from the input stays.
+			qr.Judge.Coverage = nil
+			res.NotJudged++
+			continue
+		}
 		c, warnings, err := judge.Coverage(ctx, qr.Question, qr.Judge.Answer)
+		if ctx.Err() != nil && err != nil {
+			qr.Judge.Coverage = nil // the call in flight when the run was cancelled
+			res.NotJudged++
+			continue
+		}
 		qr.Judge.JudgeWarnings = append(qr.Judge.JudgeWarnings, warnings...)
 		if err != nil {
 			qr.Judge.JudgeErrors = append(qr.Judge.JudgeErrors, fmt.Sprintf("coverage: %v", err))
+			qr.Judge.Coverage = nil // a score from the input would feed the new mean
 			res.Failed++
 			continue
 		}
@@ -102,32 +116,51 @@ func writeJudgeReportSummary(w io.Writer, res judgeReportResult, rep *eval.Repor
   without an answer              = %d
   mean coverage                  = %s
 `, in, out, model, res.WithPoints, res.Judged, res.Failed, res.NoAnswer, mean)
+	if err == nil && res.NotJudged > 0 {
+		_, err = fmt.Fprintf(w, "  not judged (run cancelled)     = %d\n", res.NotJudged)
+	}
 	return err
 }
 
-// writeReportJSON writes rep to path, readable by the owner only: the report
-// holds the stored answers.
+// writeReportJSON writes rep to path, readable by the owner only (also when
+// path exists with a looser mode): the report holds the stored answers.
 func writeReportJSON(path string, rep *eval.Report) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", path, err)
-	}
-	if err := eval.WriteJSONReport(f, *rep); err != nil {
-		_ = f.Close()
+	var buf bytes.Buffer
+	if err := eval.WriteJSONReport(&buf, *rep); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	return f.Close()
+	if err := eval.WritePrivateFile(path, buf.Bytes()); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// sameReportFile reports whether in and out name the same file: the same
+// absolute path, or (when both exist) the same inode via a symlink or a
+// hard link.
+func sameReportFile(in, out string) bool {
+	ai, e1 := filepath.Abs(in)
+	ao, e2 := filepath.Abs(out)
+	if e1 == nil && e2 == nil && ai == ao {
+		return true
+	}
+	si, e1 := os.Stat(in)
+	so, e2 := os.Stat(out)
+	return e1 == nil && e2 == nil && os.SameFile(si, so)
 }
 
 // runJudgeReportMode is the entrypoint for --judge-report.
 func runJudgeReportMode(in, out, judgeModel string, w io.Writer) error {
+	if err := eval.CheckWritable(out); err != nil {
+		return fmt.Errorf("--judge-report-out: %w", err)
+	}
 	rep, err := readReportFile(in)
 	if err != nil {
 		return err
 	}
 	kbID := pairwiseKBID(rep)
 	if kbID == "" {
-		return fmt.Errorf("the report carries no kb_id — the judge model is resolved per KB")
+		return fmt.Errorf("the report carries no kb_id")
 	}
 
 	cfg, err := config.Load()
@@ -158,5 +191,9 @@ func runJudgeReportMode(in, out, judgeModel string, w io.Writer) error {
 	if err := writeReportJSON(out, rep); err != nil {
 		return err
 	}
-	return writeJudgeReportSummary(w, res, rep, in, out, judgeModel)
+	if err := writeJudgeReportSummary(w, res, rep, in, out, judgeModel); err != nil {
+		return err
+	}
+	// A cancelled run saved its partial report, but did not finish.
+	return ctx.Err()
 }

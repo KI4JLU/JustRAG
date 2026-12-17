@@ -896,8 +896,9 @@ func sourceNumbers(sources []ChatSource) map[int]bool {
 // error wrapping errTopicAgentNotStarted having written nothing (no frame,
 // no [DONE]), so the caller can answer on the standard path. Once the agent
 // started, every failure ends the turn like a failed stream, except on a
-// question turn for which the model gave no answer (errTopicAgentEmpty): that
-// one gets the normal answer from the first search.
+// question turn without an answer (errTopicAgentEmpty: the model stayed empty
+// or a call failed before its text was shown): that one gets the normal answer
+// from the first search.
 func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream, p chatResponseParams) (err error) {
 	stream.start(ctx)
 	defer func() {

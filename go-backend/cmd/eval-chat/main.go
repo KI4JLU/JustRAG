@@ -406,7 +406,7 @@ func writeReport(path, goldenPath string, reps []questionResult) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	return eval.WritePrivateFile(path, b)
 }
 
 // summarize prints how many questions failed and how many the topic agent
@@ -451,6 +451,11 @@ func main() {
 	rows, err := eval.LoadGoldenSet(*golden)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "golden:", err)
+		os.Exit(2)
+	}
+	// A finished run must not be lost to an output that cannot be written.
+	if err := eval.CheckWritable(*out); err != nil {
+		fmt.Fprintln(os.Stderr, "out:", err)
 		os.Exit(2)
 	}
 	c := &client{base: strings.TrimRight(*base, "/"), token: token, http: &http.Client{Timeout: 25 * time.Minute}}
