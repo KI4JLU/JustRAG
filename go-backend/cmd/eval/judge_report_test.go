@@ -205,14 +205,59 @@ func TestJudgeReportClearsStaleCoverageOnFailure(t *testing.T) {
 	}
 }
 
-func TestJudgeReportStopsWhenCancelled(t *testing.T) {
-	rep := judgeReportFixture()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	fc := &fakeJudgeCompleter{}
-	res := judgeReportAnswers(ctx, fc, rep)
-	if fc.calls != 0 || res.Failed != 0 {
-		t.Errorf("calls=%d failed=%d, want none after cancel", fc.calls, res.Failed)
+// cancelOnCall cancels the run during its n-th call. With fail the call
+// returns the context error (it was in flight); else it still answers.
+type cancelOnCall struct {
+	inner  *fakeJudgeCompleter
+	cancel context.CancelFunc
+	n      int
+	fail   bool
+	seen   int
+}
+
+func (c *cancelOnCall) Complete(ctx context.Context, prompt, sys string) (string, error) {
+	c.seen++
+	if c.seen == c.n {
+		c.cancel()
+		if c.fail {
+			return "", ctx.Err()
+		}
+	}
+	return c.inner.Complete(ctx, prompt, sys)
+}
+
+// A cancelled run keeps no old score: the question in flight and every one
+// not reached lose their stored coverage, and none of them is an error.
+func TestJudgeReportCancelledClearsUnjudgedCoverage(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		rep := judgeReportFixture()
+		rep.Questions[0].Judge.Coverage = ptr(0.5) // A, judged first
+		rep.Questions[2].Judge.Coverage = ptr(1)   // C, not reached
+		ctx, cancel := context.WithCancel(context.Background())
+		fc := &cancelOnCall{
+			inner:  &fakeJudgeCompleter{replies: map[string]string{"alpha question": `{"covered":[true,true,true,true]}`}},
+			cancel: cancel, n: 1, fail: fail,
+		}
+		res := judgeReportAnswers(ctx, fc, rep)
+		wantJudged, wantNot := 1, 1 // C
+		if fail {
+			wantJudged, wantNot = 0, 2 // A was in flight
+		}
+		if res.Judged != wantJudged || res.NotJudged != wantNot || res.Failed != 0 {
+			t.Errorf("fail %v: res = %+v, want %d judged, %d not judged, 0 failed", fail, res, wantJudged, wantNot)
+		}
+		for _, i := range []int{0, 2} {
+			q := rep.Questions[i].Judge
+			if len(q.JudgeErrors) != 0 {
+				t.Errorf("fail %v: question %d has errors %v", fail, i, q.JudgeErrors)
+			}
+			if (q.Coverage != nil) != (i == 0 && !fail) {
+				t.Errorf("fail %v: question %d coverage = %v", fail, i, q.Coverage)
+			}
+		}
+		if m := rep.Aggregate.MeanCoverage; fail == (m != nil) || (m != nil && *m != 1) {
+			t.Errorf("fail %v: mean = %v", fail, m)
+		}
 	}
 }
 
