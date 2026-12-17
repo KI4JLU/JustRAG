@@ -351,6 +351,14 @@ func TestClaimRestoresOnlyTheClaimedWork(t *testing.T) {
 	require.Equal(t, []string{"mine"}, w.tasks)
 	require.Len(t, w.contents, 2)
 	require.Equal(t, "report mine", w.report())
+
+	// A sub-agent that cannot start gives it back under the id the model knows.
+	w.release(ctx)
+	_, err = newSubagentWork(ctx, progress, "third", "atlas/x", "", "", "same")
+	require.ErrorIs(t, err, errNoSavedWork)
+	again, err := newSubagentWork(ctx, progress, "third", "atlas/x", "", "", "old")
+	require.NoError(t, err)
+	require.Equal(t, "report mine", again.report())
 }
 
 // Oracle: a result that could not be saved is saved when it is reported again,

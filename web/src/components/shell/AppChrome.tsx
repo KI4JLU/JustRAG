@@ -410,7 +410,7 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
      on the overview pages. Choosing a hit navigates through `AppNavContext`. */
   const globalSearch = (
     <div className="w-full" data-testid="app-chrome-search">
-      <GlobalSearch agentChatEnabled={agentChatEnabled}
+      <GlobalSearch
         ref={searchRef}
         defaultGroups={searchDefaults}
         query={query}

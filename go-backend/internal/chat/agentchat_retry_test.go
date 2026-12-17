@@ -40,3 +40,24 @@ func TestRestoredReport(t *testing.T) {
 	require.Len(t, w.contents, 1)
 	require.Equal(t, "half", w.report())
 }
+
+// Oracle: results are saved by call id alone. Where the id was used twice, the
+// saved one can be the first call's, so the open second call has none.
+func TestReusedIDTakesNoSavedResult(t *testing.T) {
+	event := func(p *genai.Part) *session.Event {
+		ev := &session.Event{}
+		ev.Content = &genai.Content{Parts: []*genai.Part{p}}
+		return ev
+	}
+	call := func(query string) *session.Event {
+		return event(&genai.Part{FunctionCall: &genai.FunctionCall{ID: "x", Name: "web_search", Args: map[string]any{"query": query}}})
+	}
+	alpha := map[string]any{"result": "alpha"}
+	saved := map[string]map[string]any{"x": alpha}
+	done := event(&genai.Part{FunctionResponse: &genai.FunctionResponse{ID: "x", Name: "web_search", Response: alpha}})
+	closing, _, _ := closeOpenCalls([]*session.Event{call("alpha"), done, call("beta")}, saved, nil)
+	require.Len(t, closing, 1)
+	require.Equal(t, interruptedCallText, closing[0].Content.Parts[0].FunctionResponse.Response["error"])
+	closing, _, _ = closeOpenCalls([]*session.Event{call("alpha")}, saved, nil)
+	require.Equal(t, alpha, closing[0].Content.Parts[0].FunctionResponse.Response)
+}

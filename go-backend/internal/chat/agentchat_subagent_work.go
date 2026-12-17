@@ -112,7 +112,7 @@ func newSubagentWork(ctx context.Context, progress *turnProgress, callID, actor,
 			return err
 		}
 		// Only the claimed rows: others can have the new call's id already.
-		rows, err := tx.Query(ctx, `WITH claimed AS (UPDATE harness_plugin_events SET details=jsonb_set(details-'interrupted','{call_id}',to_jsonb($2::text))
+		rows, err := tx.Query(ctx, `WITH claimed AS (UPDATE harness_plugin_events SET details=jsonb_set(details-'interrupted','{call_id}',to_jsonb($2::text))||jsonb_build_object('taken_from',details->'call_id')
 			WHERE kind=$3 AND actor=$4 AND COALESCE(details->>'revision','')=$7 AND details ? 'interrupted' AND chat_id=(SELECT chat_id FROM chat_turns WHERE id=$1)
 			  AND details->>'call_id'=COALESCE(NULLIF($5,''),(SELECT e.details->>'call_id' FROM harness_plugin_events e
 				WHERE e.chat_id=(SELECT chat_id FROM chat_turns WHERE id=$1) AND e.kind=$3 AND e.actor=$4 AND COALESCE(e.details->>'revision','')=$7 AND e.details ? 'interrupted' AND e.details->>'task'=$6
@@ -135,6 +135,22 @@ func newSubagentWork(ctx context.Context, progress *turnProgress, callID, actor,
 		return nil, errNoSavedWork
 	}
 	return w, nil
+}
+
+// release gives back the work a sub-agent took over but did not go on with, so
+// that the next call can resume it by the id the model knows.
+func (w *subagentWork) release(ctx context.Context) {
+	if !w.resumed() {
+		return
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subagentSaveTimeout)
+	defer cancel()
+	if _, err := w.progress.store.pool.Exec(saveCtx, `UPDATE harness_plugin_events
+		SET details=jsonb_set(details-'taken_from','{call_id}',details->'taken_from')||'{"interrupted":true}'
+		WHERE chat_id=(SELECT chat_id FROM chat_turns WHERE id=$1 AND status='running') AND kind=$2 AND actor=$3 AND details->>'call_id'=$4 AND details ? 'taken_from'`,
+		w.progress.turnID, subagentWorkKind, w.actor, w.callID); err != nil {
+		logctx.From(ctx).Warn("agentchat: give back sub-agent work", "error", err)
+	}
 }
 
 // restore rebuilds the conversation from its rows. A call without a saved
@@ -275,16 +291,17 @@ func (w *subagentWork) result(ctx context.Context, callID string, result map[str
 			open[callID] = false
 		}
 	}()
-	// First the numbers the result cites; without them it is worth nothing.
-	if !w.progress.save(ctx, true) {
-		return
-	}
 	row := subagentWorkRow{ResultOf: callID, Result: result}
 	if w.sources != nil {
 		row.Refs = w.sources.all()
 	}
 	if w.web != nil {
 		row.URLs = w.web.knownURLs()
+	}
+	// First the numbers the result cites; without them it is worth nothing. The
+	// refs were read before: a parallel call can add one the save misses.
+	if !w.progress.save(ctx, true) {
+		return
 	}
 	saved = w.save(ctx, row)
 }

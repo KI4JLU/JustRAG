@@ -285,7 +285,7 @@ type allChatsDBRow struct {
 const historySelection = `
 	SELECT c.id, c.kb_id, c.user_id, c.title, c.type, c.created_at, c.updated_at,
 	       c.branched_from_chat_id, c.role_id, c.preview_role, c.harness_agent_id, c.harness_steps,
-	       c.harness_paused_limit, c.pinned_at, c.pin_position, c.section_id, `
+	       c.harness_paused_limit, c.turn_revision_floor, c.pinned_at, c.pin_position, c.section_id, `
 
 func visibleChatHistory(includeAgentChats bool) string {
 	sql := historySelection + `v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role,
