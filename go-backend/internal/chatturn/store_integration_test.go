@@ -645,3 +645,47 @@ func countRows(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
 	require.NoError(t, pool.QueryRow(t.Context(), sql, args...).Scan(&n))
 	return n
 }
+
+// Oracle: a client drops a history state whose seq is not above the last one,
+// or whose turn revision is below it. A retry removes the failed turn, and its
+// states must still come after that turn's.
+func TestPGRetryKeepsHistoryMovingForward(t *testing.T) {
+	ctx := t.Context()
+	pool := integrationPool(t)
+	store := NewStore(pool, testMessages{}, nil)
+	userID := seedUser(t, pool)
+	chatID := seedChat(t, pool, userID)
+	last := HistoryState{Seq: -1}
+	next := func(step string, status Status) {
+		t.Helper()
+		event, err := ReadHistoryEvent(ctx, pool, userID, chatID)
+		require.NoError(t, err)
+		require.Equal(t, status, event.Turn.Status, step)
+		require.Greater(t, event.Seq, last.Seq, step)
+		if last.Turn != nil {
+			require.GreaterOrEqual(t, event.Turn.Revision, last.Turn.Revision, step)
+		}
+		last = event.HistoryState
+	}
+	failed, owner, err := store.admit(ctx, storedAdmission(userID, chatID, "first"), 2, time.Minute)
+	require.NoError(t, err)
+	next("asked", Running)
+	_, err = store.settle(ctx, owner, progress{}, ending{status: Failed, reason: Interrupted})
+	require.NoError(t, err)
+	next("failed", Failed)
+
+	retry := storedAdmission(userID, chatID, "retry")
+	insert := retry.InsertQuestion
+	retry.InsertQuestion = func(ctx context.Context, tx pgx.Tx, id string) (string, error) {
+		removed, err := RemoveFailedTx(ctx, tx, chatID, failed.AnswerMessageID)
+		require.NoError(t, err)
+		require.True(t, removed)
+		return insert(ctx, tx, id)
+	}
+	_, owner, err = store.admit(ctx, retry, 2, time.Minute)
+	require.NoError(t, err)
+	next("retried", Running)
+	_, err = store.settle(ctx, owner, progress{}, ending{status: Finished})
+	require.NoError(t, err)
+	next("answered", Finished)
+}
