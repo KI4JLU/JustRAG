@@ -1,4 +1,4 @@
-import { Alert, AlertDescription, Container, PageHeader } from '@ki4jlu/design-system';
+import { Alert, AlertDescription, Container, PageHeader, TabsContent } from '@ki4jlu/design-system';
 import { TriangleAlert } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { AppChrome } from '../components/shell/AppChrome';
@@ -7,6 +7,7 @@ import { UploadSkeleton } from '../components/transcription/TranscriptionSkeleto
 import { useTranscriptionConfig } from '../components/transcription/transcriptionConfig';
 import { useTranscriptionHistorySource } from '../components/transcription/transcriptionHistory';
 import type { TranscriptionApi } from '../components/transcription/types';
+import { TranscriptionTabs } from '../components/transcription/TranscriptionTabs';
 import { UploadWorkspace } from '../components/transcription/UploadWorkspace';
 
 /** Anchors the skip link; must match the `contentId` handed to `AppChrome`. */
@@ -43,7 +44,12 @@ export function TranscriptionView({ api = defaultTranscriptionApi }: Transcripti
               <AlertDescription>{t('transcriptionDisabled')}</AlertDescription>
             </Alert>
           ) : (
-            <UploadWorkspace config={config} api={api} />
+            // The four views of a transcription; this page is „Aufnahme", the others open a transcript.
+            <TranscriptionTabs value="record" transcriptId={null}>
+              <TabsContent value="record">
+                <UploadWorkspace config={config} api={api} />
+              </TabsContent>
+            </TranscriptionTabs>
           )}
         </Container>
       </section>

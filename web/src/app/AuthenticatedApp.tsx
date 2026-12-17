@@ -122,6 +122,11 @@ function AuthenticatedAppInner() {
   const route = useAppRoute();
   const { view } = route;
   const navigateTo = useAppNavigate();
+  // The editor of a transcript is not built yet: its URL leads to the preview, without a history entry.
+  const transcriptEditId = route.view === 'transcription-result' && route.tab === 'edit' ? route.transcriptId : null;
+  useEffect(() => {
+    if (transcriptEditId) navigateTo({ view: 'transcription-result', transcriptId: transcriptEditId }, { replace: true });
+  }, [transcriptEditId, navigateTo]);
 
   // Local state kept here to avoid circular deps with useKnowledgeBases
   const [currentKb, setCurrentKb] = useState<KnowledgeBase | null>(null);
@@ -462,7 +467,7 @@ function AuthenticatedAppInner() {
     onViewTranslator: () => navigateTo({ view: 'translator' }),
     onViewNotifications: () => navigateTo({ view: 'notifications' }),
     onViewTranscription: () => navigateTo({ view: 'transcription' }),
-    onOpenTranscriptionResult: (transcriptId) => navigateTo({ view: 'transcription-result', transcriptId }),
+    onOpenTranscriptionResult: (transcriptId, tab) => navigateTo({ view: 'transcription-result', transcriptId, tab }),
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
@@ -661,7 +666,8 @@ function AuthenticatedAppInner() {
     main = <TranscriptionView />;
   } else if (route.view === 'transcription-result') {
     active = 'transcription';
-    main = <TranscriptionResultView transcriptId={route.transcriptId} />;
+    // `/edit` has no editor yet: it shows the preview (its URL is replaced below).
+    main = <TranscriptionResultView transcriptId={route.transcriptId} tab={route.tab === 'edit' ? 'preview' : route.tab} />;
   } else if (view === 'files') {
     active = 'files';
     main = (

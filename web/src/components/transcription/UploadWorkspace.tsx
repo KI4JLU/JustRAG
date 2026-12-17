@@ -4,10 +4,14 @@ import { FileText, Folder, Play, Plus, Trash2 } from 'lucide-react';
 import {
   Button,
   Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
   CardStrip,
-  Container,
+  CardTitle,
   Eyebrow,
   FileDropzone,
+  InlineHint,
   IconAction,
   Sortable,
   SortableDropZone,
@@ -20,6 +24,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
 import { useToast } from '../../contexts/ToastContext';
 import { QueueRow } from './QueueRow';
+import { RecordingCard } from './RecordingCard';
 import { SpeakerDialog } from './SpeakerDialog';
 import type { ItemPhase, QueueGroup, QueueItem, RefusedFile } from './queueStore';
 import type { TranscriptionApi, TranscriptionConfig } from './types';
@@ -147,10 +152,19 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
     />
   );
 
-  /** The drop area: roomy and alone on an empty page, compact beside the list once files are chosen. */
-  const dropzone = (
+  const browse = (
+    <Button type="button" size={hasQueue ? 'sm' : 'default'} onClick={() => input.current?.click()}>
+      {t('transcriptionBrowse')}
+    </Button>
+  );
+  /**
+   * The drop area. Alone on an empty page (DS `size="lg"`), as in the Atlas proposal: the title, what
+   * else to do, the accepted files, then the button (`actionPlacement="end"`). Compact beside the list
+   * once files are chosen.
+   */
+  const dropzone = hasQueue ? (
     <FileDropzone
-      size={hasQueue ? 'compact' : 'lg'}
+      size="compact"
       title={t('transcriptionDropTitle')}
       hint={
         <>
@@ -158,11 +172,21 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
           <span className="block">{t('transcriptionDropLimit').replace('{size}', String(limitMb))}</span>
         </>
       }
-      action={
-        <Button type="button" size={hasQueue ? 'sm' : 'default'} onClick={() => input.current?.click()}>
-          {t('transcriptionBrowse')}
-        </Button>
-      }
+      action={browse}
+      onFiles={addFiles}
+      onBrowse={() => input.current?.click()}
+    />
+  ) : (
+    <FileDropzone
+      size="lg"
+      // 224px high instead of lg's 284: 20px inset top and bottom (lg: 40px) and 10px between icon,
+      // text and button (lg: 20px); the 6px between the lines of text stay.
+      className="gap-2.5 py-5"
+      title={t('transcriptionFilesEmpty')}
+      description={t('transcriptionFilesEmptyDescription')}
+      hint={t('transcriptionFilesEmptyFormats').replace('{size}', String(limitMb))}
+      action={browse}
+      actionPlacement="end"
       onFiles={addFiles}
       onBrowse={() => input.current?.click()}
     />
@@ -185,9 +209,33 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
         }}
       />
 
+      {/* The recording card stands above the files in both states, as in the Atlas proposal's „Aufnahme" view.
+          Rendered once, outside the switch below, so a file added while it records does not remount it and
+          cut the recording off. */}
+      <RecordingCard
+        settings={state.settings}
+        onSettingsChange={(patch) => queue.setSettings(patch)}
+        onRecorded={(file) => addFiles([file])}
+      />
       {!hasQueue ? (
-        // One reading column wide, centred, as the drop area of ki-chat's transcript page.
-        <Container size="reading">{dropzone}</Container>
+        // The empty start, after the Atlas proposal's „Aufnahme“ view: record on top, the files below.
+        // No file yet, so the list's place holds the drop area.
+        <div className="flex flex-col gap-stack-lg">
+          {/* DS card head: CardHeader + CardTitle (an h2, the card names a section of the page; size sm, 18px under the page title) + CardContent. */}
+          <Card>
+            <CardHeader>
+              <CardTitle asChild size="sm">
+                <h2>{t('transcriptionFilesTitle')}</h2>
+              </CardTitle>
+              <CardDescription>{t('transcriptionFilesHint')}</CardDescription>
+            </CardHeader>
+            {/* The drop area, then a quiet DS InlineHint under it (the Atlas proposal). */}
+            <CardContent className="flex flex-col gap-4">
+              {dropzone}
+              <InlineHint>{t('transcriptionFilesElsewhere')}</InlineHint>
+            </CardContent>
+          </Card>
+        </div>
       ) : (
         // As on the translator page: the work on the left; the settings are a button in the toolbar row
         // (a column beside the list, a card from the button, the frame's sheet on a phone).

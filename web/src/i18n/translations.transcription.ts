@@ -7,9 +7,15 @@ export const transcriptionTranslations = {
     transcriptionNav: { de: 'Transkription', en: 'Transcription' },
     transcriptionTitle: { de: 'Transkription', en: 'Transcription' },
     transcriptionDescription: {
-        de: 'Audiodateien in Text umwandeln.',
-        en: 'Turn audio files into text.',
+        de: 'Nimm Audio auf oder öffne eine vorhandene Audiodatei. Zu jeder Datei entsteht automatisch ein erster Transkript-Entwurf.',
+        en: 'Record audio or open an existing audio file. Each file automatically gets a first draft transcript.',
     },
+    // The views of a transcription (tabs under the page header)
+    transcriptionViews: { de: 'Ansicht', en: 'View' },
+    transcriptionViewRecord: { de: 'Aufnahme', en: 'Recording' },
+    transcriptionViewEdit: { de: 'Bearbeiten', en: 'Edit' },
+    transcriptionViewPreview: { de: 'Vorschau', en: 'Preview' },
+    transcriptionViewExport: { de: 'Export', en: 'Export' },
     // The sidebar's menu of a transcript (as a chat's)
     transcriptionRename: { de: 'Transkription umbenennen', en: 'Rename transcription' },
     transcriptionRenamePrompt: { de: 'Neuer Name für die Transkription:', en: 'New name for the transcription:' },
@@ -23,6 +29,62 @@ export const transcriptionTranslations = {
     transcriptionDisabled: {
         de: 'Die Transkription ist für dich nicht freigeschaltet.',
         en: 'Transcription is not switched on for you.',
+    },
+
+    // Recording in the browser and the empty start (after the Atlas proposal's „Aufnahme“ view)
+    transcriptionRecordStart: { de: 'Aufnahme starten', en: 'Start recording' },
+    transcriptionRecordStop: { de: 'Aufnahme beenden', en: 'Stop recording' },
+    // The frame bar's last step while it records: „Transkription / Neue Aufnahme".
+    transcriptionRecordNew: { de: 'Neue Aufnahme', en: 'New recording' },
+    transcriptionRecordRunning: { de: 'Aufnahme läuft · {device}', en: 'Recording · {device}' },
+    transcriptionRecordLevel: { de: 'Eingangspegel', en: 'Input level' },
+    transcriptionRecordMicrophone: { de: 'Mikrofon', en: 'Microphone' },
+    transcriptionRecordDefaultMic: { de: 'Standardmikrofon', en: 'Default microphone' },
+    transcriptionRecordChooseMic: { de: 'Mikrofon wählen', en: 'Choose a microphone' },
+    transcriptionRecordMicN: { de: 'Mikrofon {n}', en: 'Microphone {n}' },
+    transcriptionRecordSettings: { de: 'Diktat-Einstellungen', en: 'Dictation settings' },
+    transcriptionRecordLanguage: { de: 'Sprache des Transkripts', en: 'Transcript language' },
+    transcriptionRecordFileName: { de: 'Aufnahme {date}', en: 'Recording {date}' },
+    transcriptionRecordDenied: {
+        de: 'Der Zugriff auf das Mikrofon ist blockiert. Erlaube ihn in deinem Browser oder lade unten eine Audiodatei hoch.',
+        en: 'Access to the microphone is blocked. Allow it in your browser or upload an audio file below.',
+    },
+    transcriptionRecordNoDevice: {
+        de: 'Kein Mikrofon gefunden. Lade unten eine Audiodatei hoch.',
+        en: 'No microphone found. Upload an audio file below.',
+    },
+    transcriptionRecordUnsupported: {
+        de: 'Dein Browser kann nicht aufnehmen. Lade unten eine Audiodatei hoch.',
+        en: 'Your browser cannot record. Upload an audio file below.',
+    },
+    transcriptionRecordInterrupted: {
+        de: 'Die Verbindung zum Mikrofon wurde getrennt.',
+        en: 'The microphone was disconnected.',
+    },
+    transcriptionRecordInterruptedKept: {
+        de: 'Die Verbindung zum Mikrofon wurde getrennt. Die Aufnahme bis dahin wurde behalten.',
+        en: 'The microphone was disconnected. The recording up to that point was kept.',
+    },
+    transcriptionFilesTitle: { de: 'Aufnahmen und Audiodateien', en: 'Recordings and audio files' },
+    transcriptionFilesHint: {
+        de: 'Alle deine Audiodateien erscheinen hier automatisch, egal wo du sie hochgeladen hast.',
+        en: 'All your audio files show up here automatically, wherever you uploaded them.',
+    },
+    // The empty page's drop area, as in the Atlas proposal: title, what else to do, the files, the button.
+    transcriptionFilesEmpty: { de: 'Audiodatei hierher ziehen', en: 'Drop an audio file here' },
+    transcriptionFilesEmptyDescription: {
+        de: 'oder klicke, um eine Datei auszuwählen. Du kannst auch oben direkt aufnehmen.',
+        en: 'or click to choose a file. You can also record directly above.',
+    },
+    // The formats the upload takes (TRANSCRIPTION_EXTENSIONS), not the proposal's „und weitere":
+    // no other audio or video format is accepted.
+    transcriptionFilesElsewhere: {
+        de: 'Audiodateien, die du als Chat-Anhang, als Quelle in einem Thema oder in der Dateibibliothek hochlädst, erscheinen hier ebenfalls automatisch.',
+        en: 'Audio files you upload as a chat attachment, as a source in a topic or in the file library show up here automatically too.',
+    },
+    transcriptionFilesEmptyFormats: {
+        de: 'MP3, WAV, M4A, MP4, OGG und WEBM, maximal {size} MB pro Datei',
+        en: 'MP3, WAV, M4A, MP4, OGG and WEBM, at most {size} MB per file',
     },
 
     // Choosing files
@@ -61,7 +123,7 @@ export const transcriptionTranslations = {
     transcriptionSettingsTitle: { de: 'Einstellungen', en: 'Settings' },
     transcriptionSettingsLabel: { de: 'Einstellungen der Transkription', en: 'Transcription settings' },
     transcriptionLanguage: { de: 'Sprache der Aufnahme', en: 'Language of the recording' },
-    transcriptionLanguageAuto: { de: 'Automatisch erkennen', en: 'Detect automatically' },
+    transcriptionLanguageAuto: { de: 'Wie gesprochen', en: 'As spoken' },
     transcriptionLanguageDe: { de: 'Deutsch', en: 'German' },
     transcriptionLanguageEn: { de: 'Englisch', en: 'English' },
     transcriptionSpeakers: { de: 'Sprecher', en: 'Speakers' },
@@ -186,9 +248,6 @@ export const transcriptionTranslations = {
     transcriptionSeekTo: { de: 'Zu {time} springen', en: 'Jump to {time}' },
     transcriptionCopyBlock: { de: 'Beitrag von {name} kopieren', en: 'Copy the part of {name}' },
     transcriptionResultCardTitle: { de: 'KI-Transkript · Vorschau', en: 'AI transcript · Preview' },
-    transcriptionTabPreview: { de: 'Vorschau', en: 'Preview' },
-    transcriptionTabExport: { de: 'Export', en: 'Export' },
-    transcriptionTabs: { de: 'Ansicht des Ergebnisses', en: 'View of the result' },
     transcriptionExportChoose: { de: 'Was möchtest du exportieren?', en: 'What do you want to export?' },
     transcriptionExportDocuments: { de: 'Dokumente', en: 'Documents' },
     transcriptionExportVideo: { de: 'Video', en: 'Video' },

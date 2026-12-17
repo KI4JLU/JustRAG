@@ -13,9 +13,14 @@ const named = (name: string): RegExp => new RegExp(`^${name.replace(/[.*+?^${}()
 
 vi.mock('../api', () => ({ API_BASE_URL: '' }));
 // The sidebar's list of finished transcriptions is read again when a job finishes or goes: the page says so.
+// The view tabs open the newest transcript of „Verlauf": a test sets what the list holds.
+const history: { transcripts: { id: string; name: string; updatedAt: string; pinned: boolean; unread: boolean }[] } = { transcripts: [] };
+const markTranscriptRead = vi.fn();
 vi.mock('../components/transcription/transcriptionHistory', () => ({
   refreshTranscriptionHistory: vi.fn(async () => {}),
   useTranscriptionHistorySource: vi.fn(),
+  useTranscriptionHistory: () => ({ state: { status: 'ready', transcripts: history.transcripts }, retry: () => {} }),
+  markTranscriptRead: (id: string) => markTranscriptRead(id),
 }));
 // The shell is the subject of its own tests; here the page is.
 vi.mock('../components/shell/AppChrome', () => ({
@@ -76,13 +81,16 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  // A test that gave the browser a microphone takes it away again.
+  Reflect.deleteProperty(navigator, 'mediaDevices');
 });
 
 describe('TranscriptionView: availability', () => {
   it('says so when transcription is switched off', async () => {
     renderView({ enabled: false });
     expect(await screen.findByText('transcriptionDisabled')).toBeInTheDocument();
-    expect(screen.queryByText('transcriptionDropTitle')).toBeNull();
+    expect(screen.queryByText('transcriptionFilesEmpty')).toBeNull();
   });
 
   it('says so when the config cannot be read', async () => {
@@ -93,18 +101,134 @@ describe('TranscriptionView: availability', () => {
   });
 
   // ORACLE: the text asked for (ki-chat's): the types on one line, the limit on the next, 25 MB from the config.
-  it('names the accepted types and the size limit from the config in the drop area, on two lines', async () => {
+  // ORACLE: the Atlas proposal's empty drop area — title, what else to do, the files, then the button.
+  it('reads title, description and the accepted types with the configured limit, the button last, on the empty page', async () => {
     themeMock.t = german;
     renderView({ limits: { maxFileBytes: 25 * MB } });
-    expect(await screen.findByText('Wir unterstützen .mp3, .wav, .m4a und .ogg.')).toBeInTheDocument();
-    expect(screen.getByText('Maximal 25MB pro Datei.')).toBeInTheDocument();
+    const title = await screen.findByText('Audiodatei hierher ziehen');
+    const description = screen.getByText('oder klicke, um eine Datei auszuwählen. Du kannst auch oben direkt aufnehmen.');
+    const formats = screen.getByText('MP3, WAV, M4A, MP4, OGG und WEBM, maximal 25 MB pro Datei');
+    const button = screen.getByRole('button', { name: 'Vom Computer auswählen' });
+    const follows = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(title, description)).toBe(true);
+    expect(follows(description, formats)).toBe(true);
+    expect(follows(formats, button)).toBe(true);
+  });
+
+  it('says under the empty drop area that files uploaded elsewhere show up here too', async () => {
+    themeMock.t = german;
+    renderView();
+    const hint = await screen.findByText(
+      'Audiodateien, die du als Chat-Anhang, als Quelle in einem Thema oder in der Dateibibliothek hochlädst, erscheinen hier ebenfalls automatisch.',
+    );
+    const button = screen.getByRole('button', { name: 'Vom Computer auswählen' });
+    expect(Boolean(button.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+});
+
+describe('TranscriptionView: the views', () => {
+  afterEach(() => {
+    history.transcripts = [];
+  });
+
+  // ORACLE: the Atlas proposal's four views; without any transcript only „Aufnahme" can be chosen.
+  it('shows the four views as tabs, „Aufnahme" chosen and the others disabled while „Verlauf" is empty', async () => {
+    renderView();
+    const list = await screen.findByRole('tablist', { name: 'transcriptionViews' });
+    const tabs = within(list).getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'transcriptionViewRecord',
+      'transcriptionViewEdit',
+      'transcriptionViewPreview',
+      'transcriptionViewExport',
+    ]);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    for (const tab of tabs.slice(1)) expect(tab).toBeDisabled();
+    // The recording and the files are the chosen tab's panel.
+    expect(screen.getByRole('tabpanel', { name: 'transcriptionViewRecord' })).toHaveTextContent('transcriptionFilesTitle');
+  });
+
+  // ORACLE: the Atlas proposal: „Vorschau" without an open file opens the newest transcript of „Verlauf"
+  // and marks it read; the decision (14.12.) keeps „Bearbeiten" off until the editor exists.
+  it('opens the newest transcript of „Verlauf" from „Vorschau" and „Export", and marks it read', async () => {
+    history.transcripts = [
+      { id: 'newest', name: 'Neu', updatedAt: '2026-12-14T10:00:00Z', pinned: false, unread: true },
+      { id: 'older', name: 'Alt', updatedAt: '2026-12-01T10:00:00Z', pinned: false, unread: false },
+    ];
+    renderView();
+    const preview = await screen.findByRole('tab', { name: 'transcriptionViewPreview' });
+    expect(preview).toBeEnabled();
+    expect(screen.getByRole('tab', { name: 'transcriptionViewEdit' })).toBeDisabled();
+    await user().click(preview);
+    expect(onOpenTranscriptionResult).toHaveBeenLastCalledWith('newest', 'preview');
+    expect(markTranscriptRead).toHaveBeenCalledWith('newest');
+    await user().click(screen.getByRole('tab', { name: 'transcriptionViewExport' }));
+    expect(onOpenTranscriptionResult).toHaveBeenLastCalledWith('newest', 'export');
+  });
+});
+
+describe('TranscriptionView: the microphone menu', () => {
+  // ORACLE: the Atlas proposal's picker: the input level, the microphones as a choice, a line,
+  // „Diktat-Einstellungen" and „Sprache des Transkripts" with its value, switched in place.
+  it('shows the level, the microphones and the language, and sets the language for the next files', async () => {
+    // A browser that can record; the permission prompt stays open (the promise never settles).
+    vi.stubGlobal('MediaRecorder', { isTypeSupported: () => true });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: () => new Promise(() => undefined), enumerateDevices: async () => [] },
+    });
+    renderView();
+    const clicks = user();
+    await clicks.click(await screen.findByRole('button', { name: /transcriptionRecordChooseMic/ }));
+    const menu = await screen.findByRole('menu', { name: /transcriptionRecordChooseMic/ });
+    expect(within(menu).getByRole('meter', { name: 'transcriptionRecordLevel' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitemradio', { name: 'transcriptionRecordDefaultMic' })).toHaveAttribute('aria-checked', 'true');
+    expect(within(menu).getByText('transcriptionRecordSettings')).toBeInTheDocument();
+    const language = within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ });
+    expect(language).toHaveTextContent('transcriptionLanguageAuto');
+    // No second menu: each press switches to the next language, and the menu stays open.
+    expect(language).not.toHaveAttribute('aria-haspopup');
+    await clicks.click(language);
+    expect(within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageDe');
+    expect(screen.queryAllByRole('menu')).toHaveLength(1);
+    // By keyboard as well: Enter on the row, and after the last language the first again.
+    within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ }).focus();
+    await clicks.keyboard('{Enter}');
+    expect(within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageEn');
+    await clicks.keyboard('{Enter}');
+    expect(within(menu).getByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageAuto');
+    await clicks.keyboard('{Enter}');
+    // Closed and opened again, the choice is kept for the next files.
+    await clicks.keyboard('{Escape}');
+    await clicks.click(await screen.findByRole('button', { name: /transcriptionRecordChooseMic/ }));
+    expect(await screen.findByRole('menuitem', { name: /transcriptionRecordLanguage/ })).toHaveTextContent('transcriptionLanguageDe');
+  });
+  it('says in the menu why there is no level when the browser cannot record', async () => {
+    // jsdom has no MediaRecorder and no getUserMedia: the recorder is unsupported.
+    renderView();
+    await user().click(await screen.findByRole('button', { name: /transcriptionRecordChooseMic/ }));
+    const menu = await screen.findByRole('menu', { name: /transcriptionRecordChooseMic/ });
+    expect(within(menu).queryByRole('meter')).toBeNull();
+    expect(within(menu).getByText('transcriptionRecordUnsupported')).toBeInTheDocument();
   });
 });
 
 describe('TranscriptionView: the queue', () => {
+  // ORACLE: the Atlas proposal's „Aufnahme" view keeps its recording card above the files in every state.
+  it('keeps the recording card above the list once files are chosen', async () => {
+    const { input } = renderView();
+    expect(await screen.findByRole('button', { name: 'transcriptionRecordStart' })).toBeInTheDocument();
+    await user().upload(input(), audio('Interview.mp3'));
+    await screen.findByText(named('Interview.mp3'));
+    const record = screen.getByRole('button', { name: 'transcriptionRecordStart' });
+    const list = screen.getByRole('heading', { name: /transcriptionQueueTitle/ });
+    // Before the list in the document, so above it on the page.
+    expect(record.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('shows a chosen file ready, with its size, and nothing else yet', async () => {
     const { input } = renderView();
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('Interview.mp3', 2 * MB));
     expect(await screen.findByText(named('Interview.mp3'))).toBeInTheDocument();
     expect(screen.getByText('transcriptionPhaseReady')).toBeInTheDocument();
@@ -115,7 +239,7 @@ describe('TranscriptionView: the queue', () => {
 
   it('names the files it refuses, and takes the others', async () => {
     const { input } = renderView({ limits: { maxFileBytes: 5 * MB } });
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), [
       audio('a.mp3'),
       new File(['x'], 'notes.txt', { type: 'text/plain' }),
@@ -130,7 +254,7 @@ describe('TranscriptionView: the queue', () => {
 
   it('runs a file from the start to done, with a bar on the way', async () => {
     const { input } = renderView();
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('Interview.mp3'));
     await user().click(await screen.findByRole('button', { name: 'transcriptionStart' }));
 
@@ -152,7 +276,7 @@ describe('TranscriptionView: the queue', () => {
 
   it('says why the start is off once every file is started, and names a file chosen twice', async () => {
     const { input } = renderView();
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('Interview.mp3'));
     // A ready file: the start is on and nothing needs explaining.
     expect(await screen.findByRole('button', { name: 'transcriptionStart' })).toBeEnabled();
@@ -172,7 +296,7 @@ describe('TranscriptionView: the queue', () => {
 
   it('shows why a file failed and offers to try it again', async () => {
     const { input } = renderView();
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('zu-gross.mp3'));
     await user().click(await screen.findByRole('button', { name: 'transcriptionStart' }));
     await act(() => vi.advanceTimersByTimeAsync(2000));
@@ -185,7 +309,7 @@ describe('TranscriptionView: the queue', () => {
   it('offers the AI optimisation on, sends the choice with the job, and shows it off when the server has none', async () => {
     const { input, api } = renderView();
     const createJob = vi.spyOn(api, 'createJob');
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('a.mp3'));
     const option = await screen.findByRole('switch', { name: 'transcriptionOptimizeSpeakers' });
     expect(option).toBeChecked();
@@ -197,7 +321,7 @@ describe('TranscriptionView: the queue', () => {
 
   it('disables the AI optimisation when the server does not offer it', async () => {
     const { input } = renderView({ llmCorrection: false });
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('a.mp3'));
     const option = await screen.findByRole('switch', { name: 'transcriptionOptimizeSpeakers' });
     expect(option).toBeDisabled();
@@ -207,7 +331,7 @@ describe('TranscriptionView: the queue', () => {
   it('counts the files and their size in the list header', async () => {
     themeMock.t = german;
     const { input } = renderView();
-    await screen.findByText('Audiodateien hierher ziehen, oder');
+    await screen.findByText('Audiodatei hierher ziehen');
     await user().upload(input(), [audio('a.mp3', 2 * MB), audio('b.mp3', 3 * MB, 2)]);
     // ORACLE: two files, 2 MB and 3 MB, the sum written out.
     expect(await screen.findByText('Dateiliste (2)')).toBeInTheDocument();
@@ -216,7 +340,7 @@ describe('TranscriptionView: the queue', () => {
 
   it('lets a file be listened to before it is started, and shows its length', async () => {
     const { input, container } = renderView();
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('a.mp3', 2 * MB));
     expect(await screen.findByRole('slider', { name: 'transcriptionPlayerSeek' })).toBeInTheDocument();
     expect(screen.getByText('2.0 MB')).toBeInTheDocument();
@@ -231,7 +355,7 @@ describe('TranscriptionView: the queue', () => {
 
   it('puts a grip on a file that is not started, named after the file, and none on a started one', async () => {
     const { input } = renderView();
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('a.mp3'));
     expect(await screen.findByRole('button', { name: 'transcriptionMoveNamed' })).toBeInTheDocument();
     await user().click(screen.getByRole('button', { name: 'transcriptionStart' }));
@@ -244,7 +368,7 @@ describe('TranscriptionView: the queue', () => {
     it('analyses a chosen file, then offers the button with the number of voices without a name', async () => {
       themeMock.t = german;
       const { input } = renderView({ speakerAnalysis: true });
-      await screen.findByText('Audiodateien hierher ziehen, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       expect(await screen.findByText('Analysiere Sprecher …')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Sprecher anpassen/ })).toBeNull();
@@ -257,7 +381,7 @@ describe('TranscriptionView: the queue', () => {
     // ORACLE: ki-chat's dialog (the developer's screenshot, 3.12.2026): a card per voice with its name (the default
     // „Stimme n“ to start with), a button to take it out, „Beispiel 1“ … and a plus; „Stimme hinzufügen“ below.
     const openDialog = async (input: () => HTMLInputElement) => {
-      await screen.findByText('Audiodateien hierher ziehen, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       await act(() => vi.advanceTimersByTimeAsync(100));
       // A sortable row swallows a click in the first 300 ms of the clock (the DS starts its „last drop“ at 0).
@@ -540,7 +664,7 @@ describe('TranscriptionView: the queue', () => {
     it('has no button where the server offers no analysis, and none on a started file', async () => {
       themeMock.t = german;
       const { input } = renderView({ speakerAnalysis: false });
-      await screen.findByText('Audiodateien hierher ziehen, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       expect(await screen.findByText('Bereit für Transkription')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Sprecher anpassen/ })).toBeNull();
@@ -563,7 +687,7 @@ describe('TranscriptionView: the queue', () => {
 
   it('takes files dropped anywhere on the page, but once when the drop area took them', async () => {
     renderView();
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     const dropped = (name: string) => ({
       dataTransfer: { files: [audio(name)], types: ['Files'] },
     });
@@ -592,7 +716,7 @@ describe('TranscriptionView: the queue', () => {
     it('starts with one transcript, and keeps it, saying it is empty, when its last file is removed', async () => {
       themeMock.t = german;
       const { input } = renderView();
-      await screen.findByText('Audiodateien hierher ziehen, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       expect(await screen.findByRole('region', { name: 'Transkript 1' })).toBeInTheDocument();
       expect(groupOf('Transkript 1').getByText(named('a.mp3'))).toBeInTheDocument();
@@ -607,7 +731,7 @@ describe('TranscriptionView: the queue', () => {
     it('makes a new empty transcript with the plus, and the next files go to the last one', async () => {
       themeMock.t = german;
       const { input } = renderView();
-      await screen.findByText('Audiodateien hierher ziehen, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       await user().click(await screen.findByRole('button', { name: 'Neues Transkript hinzufügen' }));
       expect(screen.getByRole('region', { name: 'Transkript 2' })).toBeInTheDocument();
@@ -670,7 +794,7 @@ describe('TranscriptionView: the queue', () => {
     it('asks before it deletes a transcript of files not yet started too, and names every file', async () => {
       themeMock.t = german;
       const { input } = renderView();
-      await screen.findByText('Audiodateien hierher ziehen, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), [audio('huckfinn_01.mp3'), audio('huckfinn_02.mp3')]);
       showConfirm.mockResolvedValueOnce(false);
       await user().click(await screen.findByRole('button', { name: 'Transkript 1 löschen' }));
@@ -687,7 +811,7 @@ describe('TranscriptionView: the queue', () => {
       themeMock.t = german;
       const { input, api } = renderView();
       const deleteJob = vi.spyOn(api, 'deleteJob');
-      await screen.findByText('Audiodateien hierher ziehen, oder');
+      await screen.findByText('Audiodatei hierher ziehen');
       await user().upload(input(), audio('a.mp3'));
       await user().click(await screen.findByRole('button', { name: 'Transkription starten' }));
       await act(() => vi.advanceTimersByTimeAsync(50));
@@ -754,7 +878,7 @@ describe('TranscriptionView: the queue', () => {
   it('asks before it removes a file that is not started yet too, in the words of ki-chat', async () => {
     themeMock.t = german;
     const { input } = renderView();
-    await screen.findByText('Audiodateien hierher ziehen, oder');
+    await screen.findByText('Audiodatei hierher ziehen');
     await user().upload(input(), audio('a.mp3'));
     showConfirm.mockResolvedValueOnce(false);
     await user().click(await screen.findByRole('button', { name: 'Datei a.mp3 entfernen' }));
@@ -771,7 +895,7 @@ describe('TranscriptionView: the queue', () => {
   it('asks before it deletes a file that has a job on the server', async () => {
     const { input, api } = renderView();
     const deleteJob = vi.spyOn(api, 'deleteJob');
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('a.mp3'));
     await user().click(await screen.findByRole('button', { name: 'transcriptionStart' }));
     await act(() => vi.advanceTimersByTimeAsync(50));
@@ -831,7 +955,7 @@ describe('TranscriptionView: the settings in the frame', () => {
         <TranscriptionView api={api} />
       </ChromeSheetContext.Provider>,
     );
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(view.container.querySelector('input[type="file"]') as HTMLInputElement, audio('Interview.mp3'));
     await screen.findByText(named('Interview.mp3'));
     return view;
@@ -887,7 +1011,7 @@ describe('TranscriptionView: the settings in the frame', () => {
 describe('TranscriptionView: the sidebar list of finished transcriptions', () => {
   it('tells the list to read again when a file finishes', async () => {
     const { input, api } = renderView();
-    await screen.findByText('transcriptionDropTitle');
+    await screen.findByText('transcriptionFilesEmpty');
     await user().upload(input(), audio('Interview.mp3'));
     await screen.findByText(named('Interview.mp3'));
     // A file that is only chosen is no finished transcription: nothing to tell yet.

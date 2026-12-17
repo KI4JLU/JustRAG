@@ -61,6 +61,8 @@ interface HarnessArgs {
 }
 
 function Harness({ mode = 'default', onBack }: HarnessArgs) {
+  // A view tab navigates; here it switches the view in place, as the router would by the URL.
+  const [tab, setTab] = useState<'preview' | 'export'>('preview');
   const [api] = useState<TranscriptionApi>(() => {
     const running: Job = { ...COMPLETED, status: 'transcribing', progress: { percent: 30 } };
     const fake = createFakeApi({ jobs: mode === 'group' ? PARTS : [mode === 'notReady' ? running : COMPLETED] });
@@ -77,7 +79,7 @@ function Harness({ mode = 'default', onBack }: HarnessArgs) {
             onViewTranslator: fn(),
             onViewFiles: fn(),
             onViewTranscription: onBack ?? fn(),
-            onOpenTranscriptionResult: fn(),
+            onOpenTranscriptionResult: (_id, next) => setTab(next === 'export' ? 'export' : 'preview'),
             onViewProfile: fn(),
             onViewLegal: fn(),
             onOpenTopic: fn(),
@@ -91,6 +93,7 @@ function Harness({ mode = 'default', onBack }: HarnessArgs) {
             <TranscriptionResultView
               transcriptId={mode === 'notFound' ? 'unknown-job' : mode === 'group' ? GROUP.groupId : COMPLETED.id}
               api={api}
+              tab={tab}
             />
           </StoryKbSearchProvider>
         </AppNavProvider>
@@ -198,7 +201,7 @@ export const NotFound: Story = {
 export const ExportTab: Story = {
   play: async ({ canvas }) => {
     await canvas.findByRole('list', { name: 'Transkript' });
-    await userEvent.click(canvas.getByRole('button', { name: 'Export' }));
+    await userEvent.click(canvas.getByRole('tab', { name: 'Export' }));
     // The summary starts the tab; the full text next, as Word: its preview is the record it is made from.
     await userEvent.click(canvas.getByRole('button', { name: /Volltext-Transkript/ }));
     const preview = await canvas.findByLabelText('Vorschau', { selector: 'pre' });
@@ -227,7 +230,7 @@ export const ExportTab: Story = {
 export const Summary: Story = {
   play: async ({ canvas }) => {
     await canvas.findByRole('list', { name: 'Transkript' });
-    await userEvent.click(canvas.getByRole('button', { name: 'Export' }));
+    await userEvent.click(canvas.getByRole('tab', { name: 'Export' }));
     await expect(await canvas.findByText('Noch keine Zusammenfassung')).toBeInTheDocument();
     await expect(canvas.getByText('Zusammenfassung noch nicht erstellt')).toBeInTheDocument();
     await expect(canvas.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeDisabled();

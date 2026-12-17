@@ -11,11 +11,6 @@ import {
   EmptyMedia,
   EmptyTitle,
   Eyebrow,
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemMedia,
-  ItemTitle,
   LabeledSeparator,
   Markdown,
   Skeleton,
@@ -59,25 +54,23 @@ export function SummaryPane({ controller, onChangeTemplate }: { controller: Summ
     <>
       <CardStrip tone="muted" className="flex flex-col gap-2">
         <Eyebrow tone="muted">{t('transcriptionTemplateLabel')}</Eyebrow>
-        <Item asChild variant="outline" size="sm">
-          {/* eslint-disable-next-line design-system/no-raw-ui-elements -- the DS Item as a button (its `asChild`) */}
-          <button
-            type="button"
-            disabled={templates.status !== 'ready' || templates.list.length === 0}
-            onClick={onChangeTemplate}
-          >
-            <ItemMedia>
-              <FileText aria-hidden="true" className="size-4" />
-            </ItemMedia>
-            <ItemContent>
-              <ItemTitle>{template?.name ?? (templates.status === 'error' ? t('transcriptionTemplatesFailed') : t('transcriptionTemplateNone'))}</ItemTitle>
-            </ItemContent>
-            <ItemActions className="text-primary">
-              {t('transcriptionTemplateChange')}
-              <ChevronRight aria-hidden="true" className="size-4" />
-            </ItemActions>
-          </button>
-        </Item>
+        {/* As ki-chat's template field: a white, framed button on the tinted strip (DS Button `outline`). */}
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full justify-start"
+          disabled={templates.status !== 'ready' || templates.list.length === 0}
+          onClick={onChangeTemplate}
+        >
+          <FileText aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
+          <span className="min-w-0 flex-1 truncate text-left font-semibold">
+            {template?.name ?? (templates.status === 'error' ? t('transcriptionTemplatesFailed') : t('transcriptionTemplateNone'))}
+          </span>
+          <span className="flex shrink-0 items-center gap-1 text-primary">
+            {t('transcriptionTemplateChange')}
+            <ChevronRight aria-hidden="true" className="size-4" />
+          </span>
+        </Button>
       </CardStrip>
 
       <div className="max-h-[60vh] flex-1 overflow-auto p-6">

@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { Sparkles } from 'lucide-react';
 import { Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SwitchRow } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
+import { LANGUAGE_KEYS } from './languageLabels';
 import {
   LANGUAGES,
   SPEAKER_COUNTS,
@@ -10,11 +11,6 @@ import {
   type TranscriptionLanguage,
 } from './types';
 
-const LANGUAGE_KEYS: Record<TranscriptionLanguage, string> = {
-  auto: 'transcriptionLanguageAuto',
-  de: 'transcriptionLanguageDe',
-  en: 'transcriptionLanguageEn',
-};
 
 const SPEAKER_KEYS: Record<SpeakerCount, string> = {
   auto: 'transcriptionSpeakersAuto',

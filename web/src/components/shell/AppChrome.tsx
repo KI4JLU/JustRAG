@@ -51,6 +51,7 @@ import { canOpenKbTopicSettings, kbSourceRights, kbSuperadminElevated } from '..
 import { loadTranscriptionConfig, resetTranscriptionConfig, useTranscriptionEnabled } from '../transcription/transcriptionConfig';
 import { loadTranslatorConfig, resetTranslatorConfig, useTranslatorEnabled } from '../translator/translatorConfig';
 import { TranscriptionBreadcrumb } from '../transcription/TranscriptionBreadcrumb';
+import { useRecordingSession } from '../transcription/recordingSession';
 import { TranscriptionHistoryPanel } from '../transcription/TranscriptionHistoryPanel';
 import { topicSection } from '../../utils/topicSection';
 import { visibilityState } from '../../utils/kbVisibility';
@@ -479,6 +480,9 @@ export function AppFrame({ active, contentId, topic = null, transcriptionId = nu
     else onViewSharedTopics();
   };
   const transcriptionResultOpen = active === 'transcription' && !topic && transcriptionId !== null;
+  // The recording page while it records: the bar says „Transkription / Neue Aufnahme".
+  const recordingNow = useRecordingSession();
+  const transcriptionRecording = active === 'transcription' && !topic && transcriptionId === null && recordingNow;
   const pageLabel = topic ? (
     <Breadcrumb aria-label={t('breadcrumbNav')} className="min-w-0">
       <BreadcrumbList className="flex-nowrap">
@@ -599,14 +603,17 @@ export function AppFrame({ active, contentId, topic = null, transcriptionId = nu
         // The overview pages have no bar: navigation and search are in the
         // sidebar, and the page brings its own heading. A topic has one, for
         // its breadcrumb and settings; so has a transcription's result, for
-        // its breadcrumb („Transkription / <file>").
-        bar={topic !== null || transcriptionResultOpen}
+        // its breadcrumb („Transkription / <file>"), and the recording page
+        // while it records („Transkription / Neue Aufnahme").
+        bar={topic !== null || transcriptionResultOpen || transcriptionRecording}
         pageLabel={
           topic
             ? pageLabel
             : transcriptionResultOpen && transcriptionId
               ? <TranscriptionBreadcrumb transcriptId={transcriptionId} onViewTranscription={onViewTranscription} />
-              : undefined
+              : transcriptionRecording
+                ? <TranscriptionBreadcrumb transcriptId={null} onViewTranscription={onViewTranscription} />
+                : undefined
         }
         // The caller's Berechtigung (and the way into the preview), then the
         // settings gear for those who may open it. The chip only on a topic
