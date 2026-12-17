@@ -308,6 +308,9 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 				retriever.sources[i].ChunkID = id
 			}
 			retriever.called = true
+			if !props.codeEnabled {
+				retriever.filesGone()
+			}
 		}
 	}
 	if !props.codeEnabled && (prior == nil || len(prior.Outputs) == 0) {
@@ -319,7 +322,11 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 		return ctx, nil, err
 	}
 	if props.codeEnabled {
+		props.hasFiles = manifest != ""
 		ctx = codeexec.WithTurn(ctx, codeTurn)
+	}
+	if !props.hasFiles {
+		retriever.filesGone()
 	}
 	return ctx, codeTurn, nil
 }
