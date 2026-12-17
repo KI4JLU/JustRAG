@@ -84,4 +84,51 @@ func TestCreateFile_LibraryBacked_RoundTrip(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT user_file_id IS NULL FROM files WHERE id = $1::uuid`, rec2.ID).Scan(&isNull); err != nil || !isNull {
 		t.Fatalf("plain row user_file_id NULL = %v, %v", isNull, err)
 	}
+	t.Run("concurrent confirmations link one copy", func(t *testing.T) {
+		hash := strings.Repeat("b", 64)
+		confirmed := make([]files.CreateFileData, 0, 2)
+		for range 2 {
+			id := uuid.NewString()
+			f, _, err := userfiles.NewStore(pool).Insert(ctx, userfiles.NewUserFile{
+				ID: id, OwnerUserID: userID, Name: "independent.txt", Mime: "text/plain", Size: 3,
+				SHA256: hash, StoragePath: "users/" + userID + "/" + id, SeparateCopy: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := pool.Exec(ctx, "DELETE FROM files WHERE user_file_id=$1", id); err != nil {
+					t.Error(err)
+				}
+				if _, err := pool.Exec(ctx, "DELETE FROM user_files WHERE id=$1", id); err != nil {
+					t.Error(err)
+				}
+			})
+			confirmed = append(confirmed, files.CreateFileData{
+				KbID: kbID, Name: f.Name, Type: f.Mime, Size: 3, Origin: "text", UploadedBy: userID,
+				UserFileID: id, StoragePath: f.StoragePath, TextContentHash: hash,
+			})
+		}
+		start := make(chan struct{})
+		out := make(chan error, len(confirmed))
+		for _, data := range confirmed {
+			go func() {
+				<-start
+				_, err := store.CreateFile(ctx, data)
+				out <- err
+			}()
+		}
+		close(start)
+		linked := 0
+		for range confirmed {
+			if err := <-out; err == nil {
+				linked++
+			} else if err.Error() != "already in KB" {
+				t.Fatal(err)
+			}
+		}
+		if linked != 1 {
+			t.Fatalf("linked %d copies, want one", linked)
+		}
+	})
 }

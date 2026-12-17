@@ -120,3 +120,25 @@ func TestWorkTime(t *testing.T) {
 		cancel()
 	}
 }
+
+// Oracle: ToolSpec.NoReserve — near the run's deadline a call keeps its own
+// Timeout instead of WorkTime's half of what is left.
+func TestNoReserveKeepsTheToolTimeout(t *testing.T) {
+	for _, noReserve := range []bool{false, true} {
+		var left time.Duration
+		tl := NewTool(ToolSpec{Name: "calculator", Timeout: time.Minute, NoReserve: noReserve},
+			func(ctx context.Context, _, _ string, _ json.RawMessage) (mcp.ToolResult, error) {
+				end, _ := ctx.Deadline()
+				left = time.Until(end)
+				return mcp.ToolResult{Text: "ok"}, nil
+			})
+		ctx, cancel := context.WithTimeout(WithScope(t.Context(), Scope{UserID: "u", KBID: "kb", Role: "view"}), 3*time.Minute)
+		if _, err := tl.(*dispatchTool).dispatchChecked(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		if full := left > 50*time.Second; full != noReserve {
+			t.Errorf("NoReserve=%v: the call had %s", noReserve, left)
+		}
+	}
+}

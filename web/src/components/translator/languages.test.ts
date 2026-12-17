@@ -3,10 +3,13 @@ import { AxiosError, type AxiosResponse } from 'axios';
 import { translations } from '../../i18n/translations';
 import {
   alternativeTarget,
-  defaultTarget,
+  automaticTarget,
   isTranslateShortcut,
   languageNameKey,
   languageOptions,
+  resolvePreferredTarget,
+  sameLanguage,
+  systemPreferredTarget,
   textErrorMessage,
   TextLimitError,
 } from './languages';
@@ -60,20 +63,62 @@ describe('languageOptions', () => {
   });
 });
 
-describe('defaultTarget', () => {
-  it('takes the configured language while it is one the translator offers, else British English', () => {
-    expect(defaultTarget({ defaultTargetLanguage: 'fr' })).toBe('fr');
-    expect(defaultTarget({ defaultTargetLanguage: 'tlh' })).toBe('en-gb');
-    expect(defaultTarget({ defaultTargetLanguage: '' })).toBe('en-gb');
-    expect(defaultTarget(null)).toBe('en-gb');
+// Oracle: the translator's language rules — source and target are never the same language (English variants are one
+// language); the preferred target defaults to the language opposite the UI language; a text in
+// the preferred target goes into the alternative (the UI language, or German ↔ English).
+describe('sameLanguage', () => {
+  it('counts regional variants as one language', () => {
+    expect(sameLanguage('en-gb', 'en-us')).toBe(true);
+    expect(sameLanguage('de', 'de')).toBe(true);
+    expect(sameLanguage('de', 'en-gb')).toBe(false);
+  });
+});
+
+describe('systemPreferredTarget / resolvePreferredTarget', () => {
+  it('is the language opposite the UI language until one is starred', () => {
+    expect(systemPreferredTarget('de')).toBe('en-gb');
+    expect(systemPreferredTarget('en')).toBe('de');
+    expect(resolvePreferredTarget('system', 'de')).toBe('en-gb');
+    expect(resolvePreferredTarget('system', 'en')).toBe('de');
+    expect(resolvePreferredTarget('fr', 'de')).toBe('fr');
   });
 });
 
 describe('alternativeTarget', () => {
-  it('replaces a target equal to the source with German, or British English for German', () => {
-    expect(alternativeTarget('en-gb')).toBe('de');
-    expect(alternativeTarget('fr')).toBe('de');
-    expect(alternativeTarget('de')).toBe('en-gb');
+  it('is the UI language, or German ↔ English for a text in the UI language', () => {
+    expect(alternativeTarget('en-gb', 'de')).toBe('de');
+    expect(alternativeTarget('en-us', 'de')).toBe('de');
+    expect(alternativeTarget('fr', 'de')).toBe('de');
+    expect(alternativeTarget('de', 'de')).toBe('en-gb');
+    expect(alternativeTarget('fr', 'en')).toBe('en-gb');
+    expect(alternativeTarget('en-us', 'en')).toBe('de');
+    expect(alternativeTarget('de', 'en')).toBe('en-gb');
+  });
+});
+
+describe('automaticTarget', () => {
+  it('switches with the detected language: German into English, English into German', () => {
+    expect(automaticTarget('de', 'en-gb', 'de')).toBe('en-gb');
+    expect(automaticTarget('en-gb', 'en-gb', 'de')).toBe('de');
+    expect(automaticTarget('en-us', 'en-gb', 'de')).toBe('de');
+    expect(automaticTarget('de', 'de', 'en')).toBe('en-gb');
+    expect(automaticTarget('en-gb', 'de', 'en')).toBe('de');
+  });
+
+  it('keeps a starred target for other languages and the unknown', () => {
+    expect(automaticTarget('fr', 'it', 'de')).toBe('it');
+    expect(automaticTarget(null, 'it', 'de')).toBe('it');
+    expect(automaticTarget('it', 'it', 'de')).toBe('de');
+  });
+
+  it('never gives the source language back, for every pair', () => {
+    for (const source of TRANSLATOR_LANGUAGES) {
+      for (const preferred of TRANSLATOR_LANGUAGES) {
+        for (const ui of ['de', 'en'] as const) {
+          expect(sameLanguage(automaticTarget(source, preferred, ui), source)).toBe(false);
+        }
+      }
+    }
   });
 });
 

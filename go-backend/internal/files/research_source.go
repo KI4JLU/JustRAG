@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/hibiken/asynq"
@@ -37,6 +38,14 @@ type ResearchFiles interface {
 	// KBHasRoomFor reports whether kbID takes one more file of size bytes
 	// under the caps an upload has (kbFileLimitReached).
 	KBHasRoomFor(ctx context.Context, kbID string, size int64) (bool, error)
+	// CopyState is a topic file's ingest status and uploader.
+	CopyState(ctx context.Context, id string) (status, uploadedBy string, err error)
+	// ResetFileForRetry puts an errored file back to pending (false: it is
+	// not in error).
+	ResetFileForRetry(ctx context.Context, id string) (bool, error)
+	// MarkFileError puts a file back in error (a reset copy that could not
+	// be queued).
+	MarkFileError(ctx context.Context, fileID, stage, message string) error
 }
 
 // ResearchReport is a finished research run's report, to be stored.
@@ -58,7 +67,7 @@ type ResearchReport struct {
 }
 
 // ResearchSourceWriter stores a research report as a library source (the
-// research-execution job, Atlas#314): a library file of origin "research"
+// research-run job, Atlas#314): a library file of origin "research"
 // owned by the runner, and a copy of it in the topic the run was started
 // from, queued for ingest like a text source. A new version of an earlier
 // report records the lineage and, in that topic, replaces the old copy the
@@ -111,7 +120,9 @@ func (w *ResearchSourceWriter) WriteReport(ctx context.Context, r ResearchReport
 	// a failed write charges nobody's quota (only while nothing uses it).
 	dropNew := func() {
 		if created && w.unused != nil {
-			if _, err := w.unused.DeleteUserFileIfUnused(context.WithoutCancel(ctx), r.OwnerID, uf.ID); err != nil {
+			cctx, cancel := cleanupContext(ctx)
+			defer cancel()
+			if _, err := w.unused.DeleteUserFileIfUnused(cctx, r.OwnerID, uf.ID); err != nil {
 				slog.Warn("research report: remove unused new file", "userFileId", uf.ID, "error", err)
 			}
 		}
@@ -139,17 +150,7 @@ func (w *ResearchSourceWriter) WriteReport(ctx context.Context, r ResearchReport
 		return SavedReport{}, fmt.Errorf("research report: find copy: %w", err)
 	}
 	if existing != "" {
-		if replaces != "" {
-			// The report is in this topic already (an earlier run wrote the
-			// same text): that copy takes the earlier report's place. The
-			// report is stored either way, so a failure here only logs.
-			if marked, err := w.markReplace(ctx, r.KBID, existing, replaces); err != nil {
-				slog.Warn("research report: replace earlier copy", "copyId", existing, "error", err)
-			} else if marked {
-				w.finalizeNow(ctx, existing)
-			}
-		}
-		return SavedReport{UserFileID: uf.ID, CopyID: existing}, nil
+		return w.reuseCopy(ctx, r, uf, existing, replaces), nil
 	}
 	// A full topic takes no copy, as it takes no upload: the report stays in
 	// the library only.
@@ -171,14 +172,16 @@ func (w *ResearchSourceWriter) WriteReport(ctx context.Context, r ResearchReport
 			// A concurrent write of the same report added it meanwhile.
 			copyID, gerr := w.files.GetKBCopy(ctx, r.KBID, uf.ID)
 			if gerr == nil && copyID != "" {
-				return SavedReport{UserFileID: uf.ID, CopyID: copyID}, nil
+				return w.reuseCopy(ctx, r, uf, copyID, replaces), nil
 			}
 		}
 		dropNew()
 		return SavedReport{}, fmt.Errorf("research report: create copy: %w", err)
 	}
 	dropCopy := func() {
-		if derr := w.files.DeleteFileRecord(context.WithoutCancel(ctx), rec.ID); derr != nil {
+		cctx, cancel := cleanupContext(ctx)
+		defer cancel()
+		if derr := w.files.DeleteFileRecord(cctx, rec.ID); derr != nil {
 			slog.Warn("research report: drop unqueued copy", "copyId", rec.ID, "error", derr)
 		}
 		dropNew()
@@ -201,6 +204,72 @@ func (w *ResearchSourceWriter) WriteReport(ctx context.Context, r ResearchReport
 		w.finalizeNow(ctx, rec.ID)
 	}
 	return SavedReport{UserFileID: uf.ID, CopyID: rec.ID, Indexing: w.enq != nil}, nil
+}
+
+// reuseCopy takes the topic's copy of this very report (an earlier run, or
+// a concurrent one, wrote the same text). It takes the earlier report's
+// place as a new copy would. Indexing tells the caller whether an ingest's
+// end will tell the runner: only a failed copy queued again here. The report is stored either way, so
+// a failure here only logs.
+func (w *ResearchSourceWriter) reuseCopy(ctx context.Context, r ResearchReport, uf *userfiles.UserFile, copyID, replaces string) SavedReport {
+	saved := SavedReport{UserFileID: uf.ID, CopyID: copyID}
+	if replaces != "" {
+		if marked, err := w.markReplace(ctx, r.KBID, copyID, replaces); err != nil {
+			slog.Warn("research report: replace earlier copy", "copyId", copyID, "error", err)
+		} else if marked {
+			w.finalizeNow(ctx, copyID)
+		}
+	}
+	status, uploader, err := w.files.CopyState(ctx, copyID)
+	if err != nil {
+		slog.Warn("research report: read copy state", "copyId", copyID, "error", err)
+		return saved
+	}
+	toldAtEnd := r.UploaderID != "" && uploader == r.UploaderID
+	// Only an ingest queued here is known to tell the runner at its end: a
+	// copy already pending or processing may be a re-embed that tells
+	// nobody, so the run's end tells them (a rare double is the lesser harm).
+	switch status {
+	case "error":
+		// A failed copy is queued again, as the file's retry does.
+		if w.enq == nil {
+			return saved
+		}
+		if ok, err := w.files.ResetFileForRetry(ctx, copyID); err != nil || !ok {
+			if err != nil {
+				slog.Warn("research report: reset failed copy", "copyId", copyID, "error", err)
+			}
+			return saved
+		}
+		if err := w.enqueueRetry(copyID, r, uf); err != nil {
+			slog.Warn("research report: requeue failed copy", "copyId", copyID, "error", err)
+			// Back to error, as the file retry does, so the copy does not
+			// sit in pending with no task behind it.
+			cctx, cancel := cleanupContext(ctx)
+			defer cancel()
+			if merr := w.files.MarkFileError(cctx, copyID, "queue", "Could not be queued for processing"); merr != nil {
+				slog.Warn("research report: revert unqueued copy", "copyId", copyID, "error", merr)
+			}
+			return saved
+		}
+		saved.Indexing = toldAtEnd
+	}
+	return saved
+}
+
+// enqueueRetry queues a failed copy's ingest again, as the file retry
+// endpoint does (a re-embedding clears what the failed run left).
+func (w *ResearchSourceWriter) enqueueRetry(copyID string, r ResearchReport, uf *userfiles.UserFile) error {
+	payload, err := json.Marshal(jobs.FileProcessingPayload{
+		FileID: copyID, KbID: r.KBID, FilePath: uf.StoragePath, OriginalName: copyName(r.Goal),
+		MimeType: researchMime, UserFileID: uf.ID, NotifyUser: true,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = w.enq.Enqueue(asynq.NewTask(jobs.TypeReEmbedding, payload),
+		asynq.Queue(jobs.QueueQuick), asynq.MaxRetry(3), asynq.Timeout(jobs.TimeoutFor(jobs.TypeReEmbedding)))
+	return err
 }
 
 // markReplace marks newCopy to take the place of the earlier report's copy
@@ -251,6 +320,15 @@ func (w *ResearchSourceWriter) enqueueIngest(rec *FileRecord, kbID string, uf *u
 		return fmt.Errorf("research report: enqueue ingest: %w", err)
 	}
 	return nil
+}
+
+// cleanupTimeout bounds undoing a failed write.
+const cleanupTimeout = 30 * time.Second
+
+// cleanupContext outlives ctx's cancellation (a failed write is undone
+// even when the job's context is gone) but is bounded by cleanupTimeout.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 }
 
 // maxCopyNameRunes is files.name's varchar(255).

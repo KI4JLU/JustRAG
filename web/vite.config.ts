@@ -8,6 +8,7 @@ import tailwindcss from '@tailwindcss/vite'
 import compression from 'vite-plugin-compression'
 import { VitePWA } from 'vite-plugin-pwa'
 import { ViteImageOptimizer } from 'vite-plugin-image-optimizer'
+import { changelogHeads } from './changelogHeads'
 import { renderAppShell } from './src/utils/appNameShell'
 
 /**
@@ -210,6 +211,7 @@ export default defineConfig({
   plugins: [
     localDesignSystem(),
     react(),
+    changelogHeads(),
     versionedIcons(),
     appNameShell(),
     // Compiles the @ki4jlu/design-system `@theme` block in src/index.css into

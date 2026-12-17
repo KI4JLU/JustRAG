@@ -7,10 +7,9 @@ import {
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { DEFAULT_NAMES, resolveNames } from '../../../utils/systemNames';
-import type { CustomRule, RuleSet } from './api';
+import type { BehaviorCatalog, CustomRule, RuleSet } from './api';
 import { useOpenGroups } from './openGroups';
 import { activeRuleTexts, newId, promptParts } from './roleModel';
-import { useAssistantSettings } from './useAssistantSettings';
 
 /** One rule — the catalog's or an own one: label, description, switch; `action` before the switch. */
 function RuleRow({ label, description, on, onToggle, action }: { label: string; description?: string; on: boolean; onToggle: (v: boolean) => void; action?: React.ReactNode }) {
@@ -109,10 +108,13 @@ function LayerHead({ n, tone, title, aside }: { n: number; tone: 'primary' | 'ou
  * show as they are sent; with `onRulesChange` (the edit screen) the rules are
  * switched and written here, and `promptEditor` takes the prompt's place.
  * `aside` sits in the top right corner (the preview's close button).
+ * `catalog` is read in the language the prompt is compiled in (a KB's, or
+ * the language a role template is written in).
  */
 export function SystemPromptPanel({
-    prompt, template, rules, onRulesChange, promptEditor, ragPrompt, aside,
+    catalog, prompt, template, rules, onRulesChange, promptEditor, ragPrompt, aside,
 }: {
+    catalog: BehaviorCatalog | null;
     prompt: string;
     /** A catalog template: its prompt is fixed. */
     template: boolean;
@@ -123,7 +125,6 @@ export function SystemPromptPanel({
     aside?: React.ReactNode;
 }) {
     const { t } = useTheme();
-    const { catalog } = useAssistantSettings();
     const [ruleDraft, setRuleDraft] = useState<{ id?: string; text: string } | null>(null);
     const ruleInputRef = useRef<HTMLInputElement>(null);
     // The inline rule input takes the focus when it opens (new rule or edit).

@@ -3,7 +3,7 @@ import {
     SidebarUserMenu,
 } from '@ki4jlu/design-system';
 import {
-    Accessibility, Bell, ExternalLink, FileText, LifeBuoy, LogOut, Settings, Shield, ShieldCheck, User,
+    Accessibility, Bell, ExternalLink, FileText, LifeBuoy, LogOut, Settings, Shield, ShieldCheck, Sparkles, User,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -96,14 +96,22 @@ export function AppUserMenu() {
                     <DropdownMenuItem onSelect={() => onViewLegal('terms')}>
                         <FileText size={16} aria-hidden="true" />
                         {t('termsOfUse')}
+                        <ExternalLink className="ml-auto !size-3.5 text-on-surface-variant" aria-hidden="true" />
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => onViewLegal('privacy')}>
                         <ShieldCheck size={16} aria-hidden="true" />
                         {t('privacyPolicy')}
+                        <ExternalLink className="ml-auto !size-3.5 text-on-surface-variant" aria-hidden="true" />
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => onViewLegal('accessibility')}>
                         <Accessibility size={16} aria-hidden="true" />
                         {t('accessibility')}
+                        <ExternalLink className="ml-auto !size-3.5 text-on-surface-variant" aria-hidden="true" />
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onViewLegal('changelog')}>
+                        <Sparkles size={16} aria-hidden="true" />
+                        {t('whatsNew')}
+                        <ExternalLink className="ml-auto !size-3.5 text-on-surface-variant" aria-hidden="true" />
                     </DropdownMenuItem>
                 </DropdownMenuSubContent>
             </DropdownMenuSub>

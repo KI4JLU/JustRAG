@@ -338,3 +338,29 @@ func TestSyncProfile(t *testing.T) {
 		t.Fatalf("partial sync: %+v %v", got, err)
 	}
 }
+
+// Oracle: a pending invite is an explicit grant — applied over a self-joined
+// view membership (joined_public) it clears the marker, so unpublishing the
+// topic no longer revokes it.
+func TestApplyPendingInvites_ClearsSelfJoin(t *testing.T) {
+	pool := testPool(t)
+	store := authhandler.NewStore(pool)
+
+	owner := insertUser(t, pool, "selfjoin-owner-"+uuid.NewString()[:8])
+	name := "selfjoin-invitee-" + uuid.NewString()[:8]
+	invitee := insertUser(t, pool, name)
+	kbID := insertKB(t, pool, owner)
+	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES ($1, $2, 'view', true)`, kbID, invitee)
+	mustExec(t, pool, `
+		INSERT INTO pending_kb_invites (kb_id, username, role, invited_by)
+		VALUES ($1, LOWER($2), 'view', $3)`, kbID, name, owner)
+
+	if err := store.ApplyPendingInvites(context.Background(), invitee, name); err != nil {
+		t.Fatalf("ApplyPendingInvites: %v", err)
+	}
+	var joinedPublic bool
+	if err := mustQueryRow(t, pool, `SELECT joined_public FROM kb_members WHERE kb_id = $1 AND user_id = $2`,
+		kbID, invitee).Scan(&joinedPublic); err != nil || joinedPublic {
+		t.Fatalf("joined_public = %v (%v), want false", joinedPublic, err)
+	}
+}
