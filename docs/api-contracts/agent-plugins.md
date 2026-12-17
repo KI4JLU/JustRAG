@@ -1,6 +1,6 @@
 # Atlas Agent plugins
 
-Migrations 0137, 0139 and 0141. The global `agent_chat_enabled` switch gates every route below. The independent Atlas Agent uses the caller's available plugins at turn execution and rebuilds its tool catalog on approval resume. System admins manage plugins. Each signed-in user owns their Fähigkeiten switches.
+Migrations 0148, 0150 and 0152. The global `agent_chat_enabled` switch gates every route below. The independent Atlas Agent uses the caller's available plugins at turn execution and rebuilds its tool catalog on approval resume. System admins manage plugins. Each signed-in user owns their Fähigkeiten switches.
 
 ## Repository format
 

@@ -63,3 +63,40 @@ func TestPGStore_MessageAttachmentsRoundTrip(t *testing.T) {
 		t.Fatalf("message links after chat delete: %d (err %v), want 0", links, err)
 	}
 }
+
+// A file that is gone when the message is saved: an answer is saved with the
+// links that remain, a question is refused.
+func TestPGStore_VanishedFile(t *testing.T) {
+	pool := conflictTestPool(t)
+	store := NewStore(pool)
+	ctx := context.Background()
+	chatID := seedChat(t, pool, "vanished-file")
+	var userID string
+	if err := pool.QueryRow(ctx, `SELECT user_id::text FROM chats WHERE id = $1::uuid`, chatID).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	gone := seedLibraryFile(t, pool, userID, "gone.csv", "d")
+	kept := seedLibraryFile(t, pool, userID, "kept.csv", "e")
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM user_files WHERE id = ANY($1::uuid[])`, []string{gone, kept}) //nolint:errcheck
+	})
+	if _, err := pool.Exec(ctx, `DELETE FROM user_files WHERE id = $1::uuid`, gone); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := []string{gone, kept}
+	msg, err := store.AddMessage(ctx, AddMessageParams{ChatID: chatID, Role: "ai", Content: "a", AttachmentIDs: ids})
+	if err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	got, err := store.MessageAttachments(ctx, []string{msg.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].File.ID != kept {
+		t.Fatalf("answer links = %+v, want the remaining file", got)
+	}
+	if _, err := store.AddMessage(ctx, AddMessageParams{ChatID: chatID, Role: "user", Content: "q", AttachmentIDs: ids}); err == nil {
+		t.Fatal("a question was saved without its document")
+	}
+}

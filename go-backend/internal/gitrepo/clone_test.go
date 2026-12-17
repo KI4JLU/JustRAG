@@ -35,6 +35,7 @@ func initFixtureRepo(t *testing.T) string {
 		}
 	}
 	write("README.md", "# fixture")
+	write("docs/guide.md", "# guide")
 	write("main.go", "package main")
 	write("node_modules/x/index.js", "skip me")
 	write("logo.png", "\x89PNG\x00binary")
@@ -59,10 +60,10 @@ func TestCloneAndCollect(t *testing.T) {
 	for _, f := range res.Files {
 		got[f.Path] = true
 	}
-	if !got["README.md"] || !got["main.go"] {
-		t.Fatalf("expected README.md and main.go, got %v", got)
+	if !got["docs/guide.md"] || !got["main.go"] {
+		t.Fatalf("expected docs/guide.md and main.go, got %v", got)
 	}
-	if got["node_modules/x/index.js"] || got["logo.png"] {
+	if got["README.md"] || got["node_modules/x/index.js"] || got["logo.png"] {
 		t.Fatalf("filter leaked skipped files: %v", got)
 	}
 }

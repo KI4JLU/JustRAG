@@ -268,7 +268,7 @@ func TestBehavior_NewKBDefaults(t *testing.T) {
 	}
 	t.Cleanup(func() { pool.Exec(context.Background(), `DELETE FROM knowledge_bases WHERE id = $1::uuid`, created.ID) }) //nolint:errcheck
 	s, err := kbbehavior.NewStore(pool).Load(ctx, created.ID)
-	if err != nil || !s.Customized || s.Behavior.ActiveRoleID != kbbehavior.DefaultRoleID() || !kbbehavior.RulesFor(s.Behavior, s.Behavior.ActiveRoleID).Rules["pages"] {
+	if err != nil || !s.Customized || s.Behavior.ActiveRoleID != kbbehavior.DefaultRoleID() || !kbbehavior.RulesFor(s.Behavior, s.Behavior.ActiveRoleID, "de").Rules["pages"] {
 		t.Fatalf("new KB = %+v (%v)", s, err)
 	}
 

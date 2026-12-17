@@ -63,6 +63,7 @@ type world struct {
 	rows   map[string]userfiles.UserFile
 	blobs  map[string]string
 	opened []string
+	gets   int
 	scopes []string
 	ingest func(up *uploadcheck.Upload, data string) (*userfiles.UserFile, error) // nil = store it
 }
@@ -82,6 +83,7 @@ func (w *world) add(id, name, data string) userfiles.UserFile {
 func (w *world) Get(_ context.Context, ownerID, id string) (*userfiles.UserFile, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.gets++
 	f, ok := w.rows[id]
 	if !ok || f.OwnerUserID != ownerID {
 		return nil, userfiles.ErrNotFound
@@ -126,11 +128,11 @@ func (w *world) executor(url string) *Executor {
 
 func mustRun(t *testing.T, e *Executor, turn *Turn, code string) string {
 	t.Helper()
-	text, err := e.Run(WithTurn(context.Background(), turn), code)
+	res, err := e.Run(WithTurn(context.Background(), turn), code)
 	if err != nil {
 		t.Fatalf("Run: %v (cause %v)", err, errors.Unwrap(err))
 	}
-	return text
+	return res.Text
 }
 
 func wantText(t *testing.T, text string, parts ...string) {
@@ -344,11 +346,12 @@ func TestCancelledWhileSaving(t *testing.T) {
 		return &userfiles.UserFile{ID: "1"}, nil
 	}
 	turn := NewTurn(testUser, nil)
-	text, err := w.executor(startRunner(t, nil).URL).Run(WithTurn(ctx, turn),
+	res, err := w.executor(startRunner(t, nil).URL).Run(WithTurn(ctx, turn),
 		`for n in "abc": open("out/" + n + ".txt", "w").write(n)`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	text := res.Text
 	wantText(t, text, `Not saved, the call was cancelled or ran out of time: "b.txt", "c.txt"`)
 	if strings.Contains(text, "storage error") {
 		t.Errorf("a cancel reads as a storage error:\n%s", text)
@@ -584,4 +587,173 @@ func TestStreamsCappedAgain(t *testing.T) {
 		t.Errorf("%d characters kept", n)
 	}
 	wantText(t, text, "cut off")
+}
+
+// LimitText: stdout gets the room first, the end of stderr what is left, and
+// the caller still gets all of stdout.
+func TestLimitText(t *testing.T) {
+	const limit = 16 << 10
+	e := newWorld().executor(startRunner(t, nil).URL)
+	run := func(code string) (text, stdout string) {
+		t.Helper()
+		turn := NewTurn(testUser, nil)
+		turn.LimitText(limit)
+		res, err := e.Run(WithTurn(context.Background(), turn), code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := mcp.JSONSize(res.Text); n > limit {
+			t.Errorf("text has %d bytes, want at most %d", n, limit)
+		}
+		stdout, _ = res.Meta[mcp.MetaStdout].(string)
+		return res.Text, stdout
+	}
+
+	text, stdout := run(`
+import sys
+print("Summe 12.50"); print("ä<" * 20000); print("LAST")
+print("warnung", file=sys.stderr)`)
+	wantText(t, text, "ran without an error", "print less", "<stdout>\nSumme 12.50")
+	if strings.Contains(text, "LAST") || strings.Contains(text, "warnung") || !strings.HasSuffix(text, "</stdout>") {
+		t.Error("stdout does not come first, or is not cut")
+	}
+	if !strings.HasPrefix(stdout, "Summe 12.50\n") || !strings.HasSuffix(stdout, "LAST\n") {
+		t.Errorf("stdout for the caller is cut: %d bytes", len(stdout))
+	}
+
+	text, _ = run(`
+import sys
+print("ok")
+print("x" * 40000, file=sys.stderr)
+raise ValueError("the cause")`)
+	wantText(t, text, "exit code 1", "print less", "<stdout>\nok", "ValueError: the cause")
+
+	text, stdout = run(`print("kurz")`)
+	if strings.Contains(text, "print less") || stdout != "kurz\n" {
+		t.Errorf("a short output was changed: %q, stdout %q", text, stdout)
+	}
+}
+
+func TestDerivedInputsReachTheRun(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, []userfiles.UserFile{w.add("1", "doc.pdf", "pdf")})
+	turn.AddDerived(DerivedFile{"doc.txt", []byte("text")}, DerivedFile{"t1.csv", []byte("a;b")})
+	text := mustRun(t, e, turn, listInputs)
+	wantText(t, text, "doc.pdf=pdf", "doc.txt=text", "t1.csv=a;b", `"/work/in/doc.txt"`)
+	if w.gets != 1 {
+		t.Errorf("FileStore.Get called %d times, want 1", w.gets)
+	}
+}
+
+func TestDerivedInputsNeverStored(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, nil)
+	turn.AddDerived(DerivedFile{"doc.txt", []byte("text")}, DerivedFile{"empty.csv", nil})
+	text := mustRun(t, e, turn, listInputs)
+	wantText(t, text, "doc.txt=text", "empty.csv=")
+	if w.gets != 0 || len(w.opened) != 0 || len(w.scopes) != 0 || len(turn.Outputs()) != 0 {
+		t.Errorf("gets=%d opened=%v ingested=%v outputs=%v", w.gets, w.opened, w.scopes, turn.Outputs())
+	}
+}
+
+func TestDerivedNameCollision(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, []userfiles.UserFile{w.add("1", "a.csv", "real")})
+	turn.AddDerived(DerivedFile{"a.csv", []byte("derived")})
+	wantText(t, mustRun(t, e, turn, listInputs), "a.csv=real", "a (2).csv=derived")
+}
+
+func TestDerivedCountsAgainstBudget(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	f := w.add("1", "big.bin", "x")
+	f.Size = 40 << 20
+	w.rows["1"] = f
+	turn := NewTurn(testUser, []userfiles.UserFile{f})
+	turn.AddDerived(DerivedFile{"d.txt", make([]byte, 11<<20)}, DerivedFile{"small.txt", []byte("s")})
+	text := mustRun(t, e, turn, listInputs)
+	wantText(t, text, "big.bin=x", "small.txt=s", `50 MiB: "/work/in/d.txt"`)
+}
+
+func TestDerivedCountsAgainstFileLimit(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, nil)
+	for i := range maxInputFiles + 1 {
+		turn.AddDerived(DerivedFile{fmt.Sprintf("d%d.txt", i), []byte("x")})
+	}
+	text := mustRun(t, e, turn, `import os; print("n", len(os.listdir("in")))`)
+	wantText(t, text, fmt.Sprintf("n %d", maxInputFiles), "a run gets at most 100")
+}
+
+func TestOutputNamedLikeDerivedIsNewFile(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, nil)
+	turn.AddDerived(DerivedFile{"x.csv", []byte("derived")})
+	text := mustRun(t, e, turn, `open("out/x.csv", "w").write("derived")`)
+	if strings.Contains(text, "older file") {
+		t.Errorf("reported a rename:\n%s", text)
+	}
+	outs := turn.Outputs()
+	if len(outs) != 1 || outs[0].Name != "x.csv" || outs[0].ID != "out-1" {
+		t.Fatalf("outputs = %+v", outs)
+	}
+	wantText(t, mustRun(t, e, turn, listInputs), "x.csv=derived", "x (2).csv=derived")
+}
+
+func TestTurnMounts(t *testing.T) {
+	w := newWorld()
+	turn := NewTurn(testUser, []userfiles.UserFile{w.add("1", "a.csv", "real")})
+	turn.AddDerived(DerivedFile{"a.csv", []byte("x")}, DerivedFile{"b/c.txt", nil})
+	got := turn.Mounts()
+	want := []Mount{
+		{UserFileID: "1", DerivedIndex: -1, Name: "a.csv", Fits: true},
+		{DerivedIndex: 0, Name: "a (2).csv", Fits: true},
+		{DerivedIndex: 1, Name: SafeName("b/c.txt"), Fits: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Mounts() = %+v, want %+v", got, want)
+	}
+}
+
+// Only a run that ended without an error is marked as one; the others still
+// hand over what they printed.
+func TestRunOKMark(t *testing.T) {
+	srv := startRunner(t, func(c *runner.Config) { c.MaxRun = 3 * time.Second })
+	for code, want := range map[string]bool{
+		`print("812.40")`:                                    true,
+		`print("812.40"); 1/0`:                               false,
+		`print("812.40"); raise SystemExit(3)`:               false,
+		`print("812.40", flush=True)` + "\nwhile True: pass": false,
+	} {
+		res, err := newWorld().executor(srv.URL).Run(WithTurn(context.Background(), NewTurn(testUser, nil)), code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, _ := res.Meta[mcp.MetaRunOK].(bool)
+		if ok != want || res.Meta[mcp.MetaStdout] != "812.40\n" {
+			t.Errorf("%s: ok %v, want %v, stdout %q", code, ok, want, res.Meta[mcp.MetaStdout])
+		}
+	}
+}
+
+// What is left of a number at the cap is no number the program printed.
+func TestStdoutEndsWithWholeWord(t *testing.T) {
+	e := newWorld().executor(startRunner(t, nil).URL)
+	for code, want := range map[string]string{
+		`print("800.25"); print("x" * (64*1024 - 7 - 1 - 3) + "\n123456")`: "800.25\n" + strings.Repeat("x", 64<<10-7-1-3) + "\n",
+		`print("800.25\n123", end="")`:                                     "800.25\n123",
+	} {
+		res, err := e.Run(WithTurn(context.Background(), NewTurn(testUser, nil)), code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := res.Meta[mcp.MetaStdout].(string); got != want || res.Meta[mcp.MetaRunOK] != true {
+			t.Errorf("%s: %d bytes ending in %q, want %d, meta ok %v", code[:20], len(got), got[max(0, len(got)-10):], len(want), res.Meta[mcp.MetaRunOK])
+		}
+	}
 }
