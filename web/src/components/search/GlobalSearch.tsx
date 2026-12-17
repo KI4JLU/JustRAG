@@ -64,7 +64,6 @@ export interface SearchDefaultGroup {
 }
 
 export interface GlobalSearchProps {
-  agentChatEnabled?: boolean;
   /** The field text. Held by the caller so it survives a remount. */
   query: string;
   onQueryChange: (next: string) => void;
@@ -143,7 +142,7 @@ function HitText({ primary, secondary }: { primary: ReactNode; secondary?: React
 export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(function GlobalSearch(
   {
     query, onQueryChange, scopeKbId, scopeLabel,
-    onOpenTopic, onOpenSource, agentChatEnabled, canOpenSource, onOpenChat, onOpenMessage, onShowAllTopics, defaultGroups, onClose,
+    onOpenTopic, onOpenSource, canOpenSource, onOpenChat, onOpenMessage, onShowAllTopics, defaultGroups, onClose,
   },
   ref,
 ) {
@@ -247,8 +246,8 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
   // Scoped mode drops the Topics group: every hit is in the one topic anyway.
   const topics = results && !scoped ? results.topics : [];
   const sources = results ? (canOpenSource ? results.sources.filter(canOpenSource) : results.sources) : [];
-  const chats = results?.chats.filter(hit => hit.type !== 'agent' || agentChatEnabled) ?? [];
-  const messages = results?.messages.filter(hit => hit.chatType !== 'agent' || agentChatEnabled) ?? [];
+  const chats = results?.chats ?? [];
+  const messages = results?.messages ?? [];
   const nothingFound = !!results && topics.length + sources.length
     + chats.length + messages.length === 0;
   // The row is offered once a scoped request has settled, found or not —

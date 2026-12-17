@@ -185,8 +185,7 @@ func (h *AgentChatHandler) scriptTool(props *agentChatProps, skills map[string]i
 			definition = fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n%s", s.Name, quoteYAML(s.Description), s.Body)
 		}
 		files["SKILL.md"] = definition
-		output, err := h.d.CodeExecutor.RunSkill(ctx, card.SkillScript, files)
-		return mcp.ToolResult{Text: output}, err
+		return h.d.CodeExecutor.RunSkill(ctx, card.SkillScript, files)
 	})
 }
 func quoteYAML(value string) string { b, _ := json.Marshal(value); return string(b) }

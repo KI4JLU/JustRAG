@@ -73,22 +73,22 @@ func (e *Executor) Run(ctx context.Context, code string) (mcp.ToolResult, error)
 	return e.execute(ctx, code, nil, nil)
 }
 
-// RunSkill executes an activated snapshot in the existing one-run sandbox.
-func (e *Executor) RunSkill(ctx context.Context, spec sandbox.SkillScript, resources map[string]string) (string, error) {
+// RunSkill executes an activated snapshot in the existing one-run sandbox. Its
+// result is the one of Run.
+func (e *Executor) RunSkill(ctx context.Context, spec sandbox.SkillScript, resources map[string]string) (mcp.ToolResult, error) {
 	if _, ok := resources[spec.Path]; !ok || !spec.Valid() || len(resources) > maxInputFiles {
-		return "", &mcp.VisibleError{Msg: "Invalid skill script or too many skill files."}
+		return mcp.ToolResult{}, &mcp.VisibleError{Msg: "Invalid skill script or too many skill files."}
 	}
 	files := make([]sandbox.File, 0, len(resources))
 	for _, path := range slices.Sorted(maps.Keys(resources)) {
 		if !sandbox.SafeSkillPath(path) {
-			return "", &mcp.VisibleError{Msg: "Invalid skill resource path."}
+			return mcp.ToolResult{}, &mcp.VisibleError{Msg: "Invalid skill resource path."}
 		}
 		body := resources[path]
 		files = append(files, sandbox.File{FileInfo: sandbox.FileInfo{Name: spec.Prefix() + path, Size: int64(len(body))}, Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }})
 	}
 	// An older runner ignores skillScript. Fail visibly on such deployments.
-	res, err := e.execute(ctx, "raise SystemExit('Sandbox runner upgrade required for skill scripts')", &spec, files)
-	return res.Text, err
+	return e.execute(ctx, "raise SystemExit('Sandbox runner upgrade required for skill scripts')", &spec, files)
 }
 
 func (e *Executor) execute(ctx context.Context, code string, spec *sandbox.SkillScript, resources []sandbox.File) (mcp.ToolResult, error) {
