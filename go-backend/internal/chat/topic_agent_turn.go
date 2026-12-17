@@ -33,7 +33,8 @@ import (
 // model, so the opening frames, persistence and post-response tasks are the
 // standard path's. An agent that cannot be built leaves nothing written and
 // the turn is answered on the standard path; once it started (start step
-// emitted) a failure ends the turn with an error frame.
+// emitted) a failure ends the turn with an error frame; only a question turn
+// for which the model wrote nothing still gets the normal answer.
 // ---------------------------------------------------------------------------
 
 type topicAgentTurnKey struct{}
