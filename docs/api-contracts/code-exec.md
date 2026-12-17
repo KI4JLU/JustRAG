@@ -92,9 +92,10 @@ A finished run is a normal tool result (`result`). Its text says how the run end
 |---|---|
 | The code ran | `result`: "The code ran without an error." |
 | Python error | `result`: "The code ended with an error (exit code 1)." plus stderr |
+| One process needs more than 900 MiB | usually `result`: as for a Python error, with `MemoryError` in stderr |
 | Stopped after 60 s | `result`: "The code was stopped at the time limit of 60 seconds. …" plus partial output and the files written so far |
 | No free pod within 15 s, or the user has another run | `error`: "The code sandbox is busy. The code did not run. Try again in a moment." |
-| The runner died during the run or its answer was broken, usually out of memory (1 GiB) | `error`: "The run crashed, probably because it used too much memory …" |
+| The runner died during the run or its answer was broken, usually because several processes together used more than 1 GiB | `error`: "The run crashed, probably because it used too much memory …" |
 | Manager or runner pod unreachable, no answer in time, or an error from an ingress | `error`: "The code sandbox is not available at the moment. …" |
 | Code or files larger than the sandbox accepts | `error`: "The code did not run: the input files or the code are too large for the sandbox." |
 | The turn was cancelled | `error`: "The code run was cancelled." |
