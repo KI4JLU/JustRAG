@@ -88,7 +88,7 @@ describe('TranslatorStore', () => {
     store.setSource('Das ist ein deutscher Text mit genug Zeichen.');
     clock.run();
     await flush();
-    // The sample is the first 50 characters, as the contract allows up to 500.
+    // A short text is sampled whole (up to 200 characters while typing, 500 before a request).
     expect(api.detect).toHaveBeenCalledWith({ text: 'Das ist ein deutscher Text mit genug Zeichen.' });
     expect(store.getState().translate.sourceLang).toBe('de');
 
@@ -268,6 +268,16 @@ describe('TranslatorStore', () => {
     await store.run();
     store.clearSource();
     expect(store.getState().translate).toMatchObject({ source: '', sourceLang: 'auto', targetSentences: [] });
+  });
+
+  it('keeps the translation’s chosen target when a rewrite is cleared', () => {
+    const { store } = setup();
+    store.setTargetLang('fr');
+    store.switchMode('rephrase');
+    store.setSource('Ein Text zum Umschreiben.');
+    store.clearSource();
+    store.switchMode('translate');
+    expect(store.getState().translate.targetLang).toBe('fr');
   });
 
   it('undoes a changed sentence and knows which ones the user added', async () => {
@@ -902,5 +912,179 @@ describe('TranslatorStore: review fixes', () => {
     const list = await store.loadSuggestions({ kind: 'sentence', index: 0, tokenIndex: null });
     expect(list).toEqual([]);
     expect(api.suggest).not.toHaveBeenCalled();
+  });
+});
+
+// Oracle: the translator's language rules — while the source is detected, the target follows it: the preferred target,
+// or its alternative for a text already in that language (German ↔ English as the original
+// translator did it). A target the user chose stays unless it becomes the source's language; a
+// new text hands the target back. Source and target are never the same language.
+describe('TranslatorStore: the target follows the source', () => {
+  it('turns a German text into English and an English one into German', async () => {
+    const detect = vi.fn(async (): Promise<TranslatorLanguage | null> => 'de');
+    const { store, api } = setup({ detect });
+    store.setSource('Das ist ein deutscher Text.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[0]![0]).toMatchObject({ source: 'de', target: 'en-gb' });
+
+    detect.mockResolvedValue('en-us');
+    store.setSource('This is an English text, typed anew.', true);
+    await store.run();
+    // Plain English stays "Automatisch", and American English is English too: German it is.
+    expect(vi.mocked(api.translate).mock.calls[1]![0]).toMatchObject({ source: null, target: 'de' });
+    expect(store.getState().translate.targetLang).toBe('de');
+  });
+
+  it('redoes every sentence when detecting an edit moves the target', async () => {
+    const detect = vi.fn(async (): Promise<TranslatorLanguage | null> => 'en-gb');
+    const { store, api } = setup({ detect });
+    store.setSource('One sentence here. Two sentences here.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[0]![0]).toMatchObject({ target: 'de' });
+    detect.mockResolvedValue('fr');
+    store.setSource('Une phrase ici. Two sentences here.');
+    await store.run();
+    // Kept sentences would still be German while the rest turns English.
+    expect(vi.mocked(api.translate).mock.calls[1]![0]).toMatchObject({ source: 'fr', target: 'en-gb' });
+    expect(vi.mocked(api.translate).mock.calls[1]![0].text).toHaveLength(2);
+    expect(store.hasChanges).toBe(false);
+  });
+
+  it('redoes every sentence when the text turns into another format', async () => {
+    const { store, api } = setup();
+    store.setSource('Eins hier. Zwei hier.');
+    await store.run();
+    store.setSource('<p>Eins hier.</p> Zwei hier.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[1]![0]).toMatchObject({ format: 'html' });
+    expect(vi.mocked(api.translate).mock.calls[1]![0].text).toHaveLength(2);
+  });
+
+  it('switches the target as soon as typing shows the language', async () => {
+    const { store, clock } = setup({ detect: vi.fn(async () => 'en-gb' as const) });
+    store.setSource('This is an English text, long enough to tell.');
+    clock.run();
+    await flush();
+    expect(store.getState().translate.targetLang).toBe('de');
+  });
+
+  it('follows the preferred target, and takes a newly starred one over', async () => {
+    const { store, api } = setup({ detect: vi.fn(async () => 'de' as const) });
+    store.setPreferences({ preferred: 'fr', ui: 'de' });
+    expect(store.getState().translate.targetLang).toBe('fr');
+    store.setSource('Das ist ein deutscher Text.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[0]![0]).toMatchObject({ source: 'de', target: 'fr' });
+    store.preferTarget({ preferred: 'de', ui: 'de' });
+    // German starred, but the text is German: the alternative.
+    expect(store.getState().translate.targetLang).toBe('en-gb');
+  });
+
+  it('keeps a target the user chose until it becomes the source language, and a new text hands it back', async () => {
+    const detect = vi.fn(async (): Promise<TranslatorLanguage | null> => 'de');
+    const { store, api } = setup({ detect });
+    store.setTargetLang('it');
+    store.setSource('Das ist ein deutscher Text.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[0]![0]).toMatchObject({ target: 'it' });
+
+    store.setSourceLang('it');
+    expect(store.getState().translate.targetLang).toBe('de');
+
+    store.clearSource();
+    expect(store.getState().translate.targetLang).toBe('en-gb');
+    expect(store.getState().userSetTargetLang).toBe(false);
+  });
+
+  it('never translates English into English, whichever variant', async () => {
+    const { store, api } = setup({ detect: vi.fn(async () => 'en-us' as const) });
+    store.setTargetLang('en-gb');
+    store.setSource('This is a text in American English.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[0]![0]).toMatchObject({ target: 'de' });
+  });
+
+  it('does not guess the language of markup typed before its prose, and detects the prose once it is there', async () => {
+    const detect = vi.fn(async (): Promise<TranslatorLanguage | null> => 'de');
+    const { store, clock } = setup({ detect });
+    store.setSource('<div class="container"><header class="site-header"><nav><a href="/">Home</a>');
+    clock.run();
+    await flush();
+    // Only markup and one English word so far: no detection, nothing changes.
+    expect(detect).not.toHaveBeenCalled();
+    expect(store.getState().translate.sourceLang).toBe('auto');
+
+    store.setSource(`${store.getState().translate.source}</nav></header><h1>Willkommen in der Universitätsbibliothek</h1>`);
+    clock.run();
+    await flush();
+    expect(detect).toHaveBeenCalledWith({ text: 'Willkommen in der Universitätsbibliothek' });
+    expect(store.getState().translate.sourceLang).toBe('de');
+    expect(store.getState().translate.targetLang).toBe('en-gb');
+  });
+
+  it('swaps a detected source into the target', async () => {
+    const { store } = setup({
+      detect: vi.fn(async () => 'en-gb' as const),
+      translate: vi.fn(async (request: TranslateRequest) => ({
+        text: request.text.map((s) => `DE:${s}`),
+        detectedSource: 'en-gb' as const,
+      })),
+    });
+    store.setSource('Good morning, everybody.');
+    await store.run();
+    store.swap();
+    expect(store.getState().translate.sourceLang).toBe('de');
+    expect(store.getState().translate.targetLang).toBe('en-gb');
+  });
+});
+
+// Oracle: the translator's language rules — a language chosen by hand redoes a shown result, with
+// live editing off as well; without a result, and for other settings, live editing decides.
+describe('TranslatorStore: a language chosen by hand', () => {
+  it('translates again when the source or the target language changes, also with live editing off', async () => {
+    const { store, api } = setup({ detect: vi.fn(async () => 'de' as const) });
+    store.setSource('Das ist ein deutscher Text.');
+    await store.run();
+    expect(api.translate).toHaveBeenCalledTimes(1);
+
+    store.setSourceLang('fr');
+    await flush();
+    expect(api.translate).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.translate).mock.calls[1]![0]).toMatchObject({ source: 'fr' });
+
+    store.setTargetLang('it');
+    await flush();
+    expect(api.translate).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(api.translate).mock.calls[2]![0]).toMatchObject({ source: 'fr', target: 'it' });
+  });
+
+  it('waits for the button while nothing was translated yet and live editing is off', async () => {
+    const { store, api } = setup();
+    store.setSource('Das ist ein deutscher Text.');
+    store.setSourceLang('fr');
+    await flush();
+    expect(api.translate).not.toHaveBeenCalled();
+  });
+
+  it('redoes once the request on its way is back, when the language changed meanwhile', async () => {
+    const second = deferred<TranslateResponse>();
+    let calls = 0;
+    const translate = vi.fn((request: TranslateRequest): Promise<TranslateResponse> => {
+      calls += 1;
+      if (calls === 2) return second.promise;
+      return Promise.resolve({ text: request.text.map((s) => `X:${s}`), detectedSource: null });
+    });
+    const { store } = setup({ translate, detect: vi.fn(async () => 'de' as const) });
+    store.setSource('Das ist ein deutscher Text.');
+    await store.run();
+    store.setSourceLang('fr');
+    await flush();
+    expect(store.getState().loading).toBe(true);
+    store.setTargetLang('it');
+    second.resolve({ text: ['X'], detectedSource: null });
+    await flush();
+    await flush();
+    expect(translate).toHaveBeenCalledTimes(3);
+    expect(translate.mock.calls[2]![0]).toMatchObject({ source: 'fr', target: 'it' });
   });
 });

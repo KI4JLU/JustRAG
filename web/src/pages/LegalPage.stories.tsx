@@ -52,7 +52,6 @@ const meta = {
   title: 'Pages/LegalPage',
   component: LegalPage,
   parameters: { layout: 'fullscreen' },
-  args: { onBack: () => {} },
   argTypes: {
     page: { control: 'radio', options: ['terms', 'privacy', 'accessibility'] },
   },

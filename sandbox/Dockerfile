@@ -8,7 +8,7 @@
 #
 # (On an SELinux host append ,z to the volume's "ro".)
 
-FROM golang:1.26.11-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 WORKDIR /build
 
 # Same default mirror as the main Dockerfile, for the same reason. Override:

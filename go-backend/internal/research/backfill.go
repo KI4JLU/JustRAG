@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +58,8 @@ type LegacyChatBackfill struct {
 	pool   *pgxpool.Pool
 	writer ReportWriter
 	minAge time.Duration
+	// owner limits the backfill to one user's chats ("" = everyone's).
+	owner string
 }
 
 // NewLegacyChatBackfill wires the backfill.
@@ -68,6 +71,13 @@ func NewLegacyChatBackfill(pool *pgxpool.Pool, writer ReportWriter) *LegacyChatB
 // (tests: 0).
 func (b *LegacyChatBackfill) WithMinAge(d time.Duration) *LegacyChatBackfill {
 	b.minAge = d
+	return b
+}
+
+// WithOwner limits the backfill to userID's chats (tests: other users' chats
+// in a shared database stay untouched).
+func (b *LegacyChatBackfill) WithOwner(userID string) *LegacyChatBackfill {
+	b.owner = userID
 	return b
 }
 
@@ -115,7 +125,9 @@ func (b *LegacyChatBackfill) backfillLocked(ctx context.Context) (moved, dropped
 		return 0, 0, 1, nil // another worker is at it; look again later
 	}
 	defer func() {
-		if _, uerr := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, legacyLockKey); uerr != nil {
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if _, uerr := conn.Exec(uctx, `SELECT pg_advisory_unlock($1)`, legacyLockKey); uerr != nil {
 			slog.Warn("legacy research backfill: unlock", "error", uerr)
 		}
 	}()
@@ -185,10 +197,11 @@ func (b *LegacyChatBackfill) load(ctx context.Context) ([]legacyChat, error) {
 		  FROM chats c
 		  LEFT JOIN knowledge_bases kb ON kb.id = c.kb_id
 		 WHERE c.type = ANY($1::text[])
+		   AND ($3 = '' OR c.user_id = NULLIF($3, '')::uuid)
 		   AND c.updated_at <= now() - make_interval(secs => $2)
 		   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id
 		                    AND m.created_at > now() - make_interval(secs => $2))
-		 ORDER BY c.created_at, c.id`, legacyChatTypes, b.minAge.Seconds())
+		 ORDER BY c.created_at, c.id`, legacyChatTypes, b.minAge.Seconds(), b.owner)
 	if err != nil {
 		return nil, fmt.Errorf("list research chats: %w", err)
 	}
@@ -204,7 +217,7 @@ func (b *LegacyChatBackfill) load(ctx context.Context) ([]legacyChat, error) {
 		rows, err := b.pool.Query(ctx, `
 			SELECT m.role, COALESCE(m.content, ''), m.sources::jsonb
 			  FROM messages m WHERE m.chat_id = $1::uuid
-			 ORDER BY m.created_at, m.id`, chats[i].ID)
+			 ORDER BY m.created_at, (m.role = 'user') DESC, m.id`, chats[i].ID)
 		if err != nil {
 			return nil, fmt.Errorf("list research chat messages: %w", err)
 		}
@@ -266,7 +279,13 @@ func convertLegacy(c legacyChat) legacyConversion {
 		}
 		if isAnswer(m.Role) {
 			sb.WriteString("\n\n" + text)
-			conv.sources = appendNewSources(conv.sources, legacySources(m.Sources))
+			if add := legacySources(m.Sources); len(add) > 0 {
+				conv.sources = appendNewSources(conv.sources, add)
+			} else if note := chatSourceNote(m.Sources); note != "" {
+				// A follow-up answered from the topic cites its documents,
+				// which have no address for the source list.
+				sb.WriteString("\n\n_Quellen: " + note + "_")
+			}
 		} else {
 			sb.WriteString("\n\n**Frage:** " + text)
 		}
@@ -322,6 +341,43 @@ func legacySources(raw []byte) []ReportSource {
 		out = appendNewSources(out, []ReportSource{{Title: title, URL: u}})
 	}
 	return out
+}
+
+// chatSource is an ordinary chat answer's source (chat.ChatSource), as a
+// follow-up answered from the topic stored it.
+type chatSource struct {
+	FileName string `json:"fileName"`
+	Pages    []int  `json:"pages"`
+}
+
+// chatSourceNote names a follow-up's documents with their pages
+// ("a.pdf (S. 3, 4); b.docx"), "" when raw holds none.
+func chatSourceNote(raw []byte) string {
+	var srcs []chatSource
+	if len(raw) == 0 || json.Unmarshal(raw, &srcs) != nil {
+		return ""
+	}
+	seen := map[string]bool{}
+	var parts []string
+	for _, s := range srcs {
+		name := strings.TrimSpace(s.FileName)
+		if name == "" {
+			continue
+		}
+		label := name
+		if len(s.Pages) > 0 {
+			pages := make([]string, len(s.Pages))
+			for i, p := range s.Pages {
+				pages[i] = strconv.Itoa(p)
+			}
+			label += " (S. " + strings.Join(pages, ", ") + ")"
+		}
+		if !seen[label] {
+			seen[label] = true
+			parts = append(parts, label)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // appendNewSources appends the sources of add whose address is not in to yet.
