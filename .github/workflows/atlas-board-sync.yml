@@ -6,6 +6,11 @@ name: Atlas board sync
 #   Refs KI4JLU/Atlas#123     partial work: status only
 # The rules live in .github/scripts/atlas-board-sync.cjs.
 #
+# Job `link` is the required check "Atlas issue link": a PR must name its
+# issue or say "No planning issue: <reason>" (.github/scripts/atlas-issue-link-check.cjs).
+# It runs on every push (`synchronize`), so each head commit has a result.
+# A PR without an issue becomes a card of its own on the board.
+#
 # Needs the "Atlas board sync" GitHub App (Atlas issues write, org projects
 # write, pull requests and contents read) and, on the org or this repo:
 #   ATLAS_SYNC_APP_ID           the App's ID, as a variable or a secret
@@ -28,7 +33,7 @@ name: Atlas board sync
 
 on:
   pull_request_target:
-    types: [opened, edited, reopened, ready_for_review, converted_to_draft, closed]
+    types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft, closed]
   pull_request_review:
     types: [submitted, dismissed]
 
@@ -81,3 +86,45 @@ jobs:
           script: |
             const sync = require('./.github/scripts/atlas-board-sync.cjs');
             await sync({ github, context, core });
+
+  # Required status check of the development and main rulesets. The job name
+  # is the check's name: renaming it unblocks nothing, it blocks every PR.
+  link:
+    name: Atlas issue link
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - id: setup
+        env:
+          APP_ID: ${{ vars.ATLAS_SYNC_APP_ID || secrets.ATLAS_SYNC_APP_ID }}
+          APP_KEY: ${{ secrets.ATLAS_SYNC_APP_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::ATLAS_SYNC_APP_ID or ATLAS_SYNC_APP_KEY not set, checking the wording only"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - id: app-token
+        if: steps.setup.outputs.ready == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.ATLAS_SYNC_APP_ID || secrets.ATLAS_SYNC_APP_ID }}
+          private-key: ${{ secrets.ATLAS_SYNC_APP_KEY }}
+          owner: KI4JLU
+
+      - uses: actions/github-script@v7
+        env:
+          VERIFY: ${{ steps.setup.outputs.ready == 'true' }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          script: |
+            const check = require('./.github/scripts/atlas-issue-link-check.cjs');
+            await check({ github, context, core });

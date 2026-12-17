@@ -4,6 +4,8 @@
 // A PR names its planning issue in its body:
 //   Closes KI4JLU/Atlas#123   last PR of the issue; closes it once it lands
 //   Refs KI4JLU/Atlas#123     partial work; status only
+//   No planning issue: <why>  no issue for this change; the PR itself gets a
+//                             card on the board (see syncPrCard)
 //
 // Status, computed from every open PR that names the issue (found through the
 // issue's cross-reference timeline, which is live, unlike search):
@@ -58,6 +60,16 @@ function parseRefs(body) {
     refs.set(n, refs.get(n) === true || closing);
   }
   return refs;
+}
+
+// "No planning issue: <reason>" on a line of its own: the PR has no Atlas issue
+// and says why. Returns the reason, or null.
+const NO_ISSUE_RE = /^[ \t]*no planning issue:[ \t]*(\S.*?)[ \t]*$/im;
+
+function parseNoIssue(body) {
+  const text = (body || '').replace(/<!--[\s\S]*?-->/g, '');
+  const m = text.match(NO_ISSUE_RE);
+  return m && m[1].length >= 3 && !/^<.*>$/.test(m[1]) ? m[1] : null;
 }
 
 // A PR from a branch of this repo (pushing one needs write access) or by an
@@ -324,6 +336,72 @@ class Atlas {
     this.core.info(change);
   }
 
+  // A PR without an Atlas issue has no card to move, so the PR itself is the
+  // card: In progress while a draft, stacked or with changes requested, In
+  // review when ready for the default branch, Done once merged. Closed unmerged
+  // or no longer opted out: the card goes away. `optedOut` false means the PR
+  // dropped its "No planning issue" line (its issue card represents it now).
+  async syncPrCard(nodeId, optedOut) {
+    const board = await this.project();
+    const { node: pr } = await this.github.graphql(
+      `query($id: ID!) {
+        node(id: $id) {
+          ... on PullRequest {
+            id number state merged isDraft baseRefName reviewDecision
+            repository { defaultBranchRef { name } }
+            projectItems(first: 20) { nodes { id project { id } } }
+          }
+        }
+      }`,
+      { id: nodeId },
+    );
+    if (!pr) return;
+    const item = pr.projectItems.nodes.find((i) => i.project.id === board.id);
+    const gone = !optedOut || (pr.state === 'CLOSED' && !pr.merged);
+    if (gone) {
+      if (!item) return this.core.info(`#${pr.number}: no card to remove`);
+      if (DRY_RUN) return this.core.info(`[dry run] remove the card of #${pr.number}`);
+      await this.github.graphql(
+        `mutation($project: ID!, $item: ID!) {
+          deleteProjectV2Item(input: { projectId: $project, itemId: $item }) { deletedItemId }
+        }`,
+        { project: board.id, item: item.id },
+      );
+      return this.core.info(`removed the card of #${pr.number}`);
+    }
+
+    let name = STATUS_DONE;
+    if (!pr.merged) {
+      const ready =
+        !pr.isDraft &&
+        pr.baseRefName === pr.repository.defaultBranchRef?.name &&
+        pr.reviewDecision !== 'CHANGES_REQUESTED';
+      name = ready ? STATUS_IN_REVIEW : STATUS_IN_PROGRESS;
+    }
+    const option = board.options.find((o) => o.name.toLowerCase() === name.toLowerCase());
+    if (!option) throw new Error(`Status option "${name}" not found on project ${PROJECT_NUMBER}`);
+    if (DRY_RUN) return this.core.info(`[dry run] card of #${pr.number} -> ${option.name}`);
+    let itemId = item?.id;
+    if (!itemId) {
+      const added = await this.github.graphql(
+        `mutation($project: ID!, $content: ID!) {
+          addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id } }
+        }`,
+        { project: board.id, content: pr.id },
+      );
+      itemId = added.addProjectV2ItemById.item.id;
+    }
+    await this.github.graphql(
+      `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+        updateProjectV2ItemFieldValue(input: {
+          projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option }
+        }) { projectV2Item { id } }
+      }`,
+      { project: board.id, item: itemId, field: board.fieldId, option: option.id },
+    );
+    this.core.info(`card of #${pr.number} -> ${option.name}`);
+  }
+
   async close(number, comment) {
     const issue = await this.issue(number);
     if (!issue) return this.core.warning(`Atlas#${number} not found`);
@@ -402,10 +480,19 @@ module.exports = async ({ github, context, core }) => {
     core.info(`#${payloadPr.number} merged into ${payloadPr.base.ref}; its issues close once it reaches ${defaultBranch}`);
   }
 
-  if (touched.size === 0) return core.info(`#${payloadPr.number} names no Atlas issue`);
-  const current = await atlas.pull(payloadPr.node_id);
-  for (const number of touched) await atlas.refreshStatus(number, current, closedUnmerged || dropped.has(number));
+  if (touched.size > 0) {
+    const current = await atlas.pull(payloadPr.node_id);
+    for (const number of touched) await atlas.refreshStatus(number, current, closedUnmerged || dropped.has(number));
+  } else {
+    core.info(`#${payloadPr.number} names no Atlas issue`);
+  }
+
+  // No issue to move: the PR is its own card.
+  const optedOut = parseNoIssue(payloadPr.body) !== null;
+  const droppedOptOut = before != null && parseNoIssue(before) !== null && !optedOut;
+  if (optedOut || droppedOptOut) await atlas.syncPrCard(payloadPr.node_id, optedOut);
 };
 
 module.exports.parseRefs = parseRefs;
+module.exports.parseNoIssue = parseNoIssue;
 module.exports.trusted = trusted;

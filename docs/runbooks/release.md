@@ -40,7 +40,7 @@ OpenAI-compat layer, MCP `ask_kb`, and the ILIAS shim are path-versioned as
 ## Branches and image tags
 
 ```
- development ──●──●──●──●──●──●──●──●──●──►   direct pushes allowed
+ development ──●──●──●──●──●──●──●──●──●──►   pull requests only
                       \          \       \
  main ─────────────────●──────────●───────●──►  pull requests only
                                   │
@@ -51,7 +51,7 @@ OpenAI-compat layer, MCP `ask_kb`, and the ILIAS shim are path-versioned as
 
 | Branch | Rules | Purpose |
 |---|---|---|
-| `development` | direct pushes allowed; no force push, no deletion | integration branch, day-to-day work |
+| `development` | **pull requests only**, merge commits only, check `Atlas issue link`; no force push, no deletion | integration branch, day-to-day work |
 | `main` | **pull requests only**, CI green, **merge commits only**; no force push, no deletion | what the next release is cut from; collects several PRs between releases |
 
 | Image tag | Comes from | Moves |
@@ -115,8 +115,11 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
   approvals** (two people: a mandatory approval blocks every release while one
   of them is away — review is a habit, not a gate) and allowed merge methods
   = **merge** only; require status checks `go` and `web` (the `ci.yml` jobs).
-- **`development`** (branch ruleset): restrict deletions, block force pushes.
-  Nothing else — direct pushes are the point.
+- **`development`** (branch ruleset): restrict deletions, block force pushes,
+  require a pull request before merging (0 approvals, merge method **merge**
+  only) and the status check `Atlas issue link`. Direct pushes are not
+  possible, so the release-prep commit (step 5) and the back-merge (step 9) go
+  through PRs.
 - **Release tags** (tag ruleset, target `v*`): restrict creations, updates
   and deletions, with **GitHub Actions** (and repository admins, for
   emergencies) as bypass actors. Cut Release Candidate and Promote push tags
@@ -208,12 +211,13 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
    checks it, and a desktop package built from the tag carries it): `npm version YY.M.N --no-git-tag-version --workspaces-update=false`
    (without the `v`).
 
-5. **Commit on `development`, push, open the release PR.**
+5. **Commit on a branch, merge it into `development`, open the release PR.**
 
    ```bash
+   git checkout -b chore/release-vYY.M.N
    git add CHANGELOG.md package.json package-lock.json web/src/changelog/notes
    git commit -m "chore(release): vYY.M.N"
-   git push
+   git push -u origin HEAD   # PR into development, merge it, then open development → main
    ```
 
    Open a PR `development → main`, wait for CI, merge it **with a merge
@@ -247,8 +251,8 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
    `main`):
 
    ```bash
-   git checkout development && git pull --rebase
-   git fetch --tags && git merge origin/main && git push
+   git fetch --tags && git checkout -b chore/back-merge-vYY.M.N origin/development
+   git merge origin/main && git push -u origin HEAD   # PR into development, merge commit
    ```
 
    A release's own changes all came from `development`, so this merge is

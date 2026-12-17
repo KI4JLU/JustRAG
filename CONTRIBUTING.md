@@ -251,7 +251,8 @@ Be careful not to document those as production-ready unless you are also impleme
 
 Two branches, two rules:
 
-- **`development`** — where the work happens. Pushing directly is fine.
+- **`development`** — where the work happens. Pull requests only, merged with a
+  merge commit; no direct pushes.
 - **`main`** — protected. It only changes through a pull request from
   `development` (or, for a hotfix, from a short branch off `main`), with CI
   green, merged **with a merge commit** (never squash or rebase: `development`
@@ -266,12 +267,12 @@ Actions workflow.
 
 ### Day to day
 
-1. `git pull --rebase` on `development`, work, commit small, push often.
-   `--rebase` keeps the history free of "Merge branch 'development' of …"
-   commits when we both pushed.
-2. For something bigger or risky — especially an API change the frontend
-   depends on — use a short feature branch and a PR into `development`, so
-   the other one sees it before it lands.
+1. Branch off `development`, work, commit small, push the branch.
+   `git pull --rebase` keeps your branch free of "Merge branch 'development'
+   of …" commits.
+2. Open a PR into `development` for every change, however small. For something
+   bigger or risky — especially an API change the frontend depends on — say
+   so in the PR, so the other one sees it before it lands.
 3. **Want to try it on staging?** Actions → **Deploy to Staging**, image
    `development` (or a commit SHA). A few minutes later staging runs it;
    `GET /version` on staging shows which build. Say so in the chat — there is
@@ -279,6 +280,25 @@ Actions workflow.
 4. **Ready for `main`?** Open a PR `development → main`. A review is welcome,
    not required (with two people a required approval blocks releases during a
    vacation).
+
+### Every PR names its planning issue
+
+Work is planned as issues in the private repo `KI4JLU/Atlas` and tracked on the
+org project board. So that the board shows every change, each PR into
+`development` or `main` carries one of these lines in its description (the PR
+template has the section):
+
+- `Closes KI4JLU/Atlas#123` — the last PR of an issue; the issue closes when
+  the PR lands in `development`.
+- `Refs KI4JLU/Atlas#123` — partial work; only the board status moves.
+- `No planning issue: <reason>` — CI, typo, dependency bump. The PR gets its
+  own card on the board.
+
+The check **Atlas issue link** blocks the merge without one (drafts pass until
+they are ready; the release PR and bots are exempt). No issue yet? Create it in
+Atlas first. The rules, IDs and `gh` recipes for the board are in
+`.claude/skills/github-board/SKILL.md`; the sync itself is
+`.github/workflows/atlas-board-sync.yml`.
 
 ### Releases
 
@@ -308,6 +328,5 @@ settings: [`docs/runbooks/release.md`](docs/runbooks/release.md).
 1. Make a focused change.
 2. Run the relevant tests.
 3. Update docs when behavior or setup changed.
-4. Push to `development`, or open a PR into `development` for bigger changes
-   (see "Branches, staging and releases" above), with scope, risk, and any
-   operational notes.
+4. Open a PR into `development` (see "Branches, staging and releases" above),
+   with scope, risk, and any operational notes.
