@@ -419,6 +419,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		Model:                answerModel,
 		ResumeAnswer:         props.resumeAnswer,
 		FileInstruction:      props.fileInstruction,
+		HasFiles:             props.hasFiles,
 		Retriever:            retriever,
 		Tools:                tools,
 		Instruction:          instruction,
@@ -574,6 +575,7 @@ type agentChatProps struct {
 	codeEnabled, resumeAnswer bool
 	steps                     *agentSteps
 	fileInstruction           string
+	hasFiles                  bool // attached files the agent can open
 	attachmentIDs             []string
 	agent                     *AgentDefinition // server-selected on the independent route
 	reasoning                 string           // low | medium | high; "" = none
