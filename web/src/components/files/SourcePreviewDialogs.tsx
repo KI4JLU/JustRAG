@@ -7,23 +7,50 @@ const SourceDetailsModal = lazy(() => import('../sources/SourceDetailsModal').th
 
 /** What useSourcePreview has open: a synced source with its entries, or older crawled pages from the library. */
 export type SourcePreviewTarget =
-    | { kind: 'synced'; name: string; source: LibrarySource; target: SourceDetailsTarget; files: FileEntry[]; kbId: string }
+    | { kind: 'synced'; name: string; source: LibrarySource; target: SourceDetailsTarget; files: FileEntry[]; kbId: string;
+        /** The caller may sync the source in its topic (capabilities.manageSources there). */
+        canSync: boolean }
     | { kind: 'crawl'; name: string; source: LibrarySource; pages: LibraryFile[] };
 
 /** The dialogs of a synced source's preview (useSourcePreview opens them). */
-export function SourcePreviewDialogs({ open, onClose, onOpenEntry, onOpenPage }: {
+export function SourcePreviewDialogs({ open, onClose, onOpenEntry, onOpenPage, onSync }: {
     open: SourcePreviewTarget | null;
     onClose: () => void;
+    /** Starts the open synced source's sync (shown only with `canSync`). */
+    onSync: () => Promise<void>;
     onOpenEntry: (file: FileEntry) => void;
     onOpenPage: (file: LibraryFile) => void;
 }) {
     return (
         <Suspense fallback={null}>
             {open?.kind === 'synced' && (
-                <SourceDetailsModal target={open.target} files={open.files} onOpenFile={onOpenEntry} onClose={onClose} />
+                <SyncedDetails open={open} onClose={onClose} onOpenEntry={onOpenEntry} onSync={onSync} />
             )}
             {open?.kind === 'crawl' && <CrawlDetails open={open} onClose={onClose} onOpenPage={onOpenPage} />}
         </Suspense>
+    );
+}
+
+/**
+ * A synced source opened from the library: the topic's details dialog with
+ * its Sync button (for whoever may manage the topic's sources), as the
+ * topic's sources panel shows it. The library view follows a started sync
+ * (useLibrarySourceSyncs) and hands in what it reads.
+ */
+function SyncedDetails({ open, onClose, onOpenEntry, onSync }: {
+    open: Extract<SourcePreviewTarget, { kind: 'synced' }>;
+    onClose: () => void;
+    onOpenEntry: (file: FileEntry) => void;
+    onSync: () => Promise<void>;
+}) {
+    return (
+        <SourceDetailsModal
+            target={open.target}
+            files={open.files}
+            onOpenFile={onOpenEntry}
+            onSync={open.canSync ? onSync : undefined}
+            onClose={onClose}
+        />
     );
 }
 

@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axios from 'axios';
-import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle, Bot, Wrench } from 'lucide-react';
+import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle, Bot, Wrench, Inbox } from 'lucide-react';
 import { Button, SettingsDialog, type SettingsSection } from '@ki4jlu/design-system';
 import { userErrorMessage } from '../../utils/userErrors';
 import { API_BASE_URL } from '../../api';
@@ -9,6 +9,9 @@ import { bulkSiteConfigPayload } from '../../utils/siteConfigPayload';
 
 /** The public name keys an admin save hands to the app shell. */
 const APP_NAME_KEYS = ['institution_name', 'system_name', 'assistant_name'] as const;
+
+/** Sections that are one list (a table of records or a row list): full width when the console is maximized. */
+const LIST_SECTIONS: ReadonlySet<AdminTab> = new Set<AdminTab>(['kb-overview', 'global-kbs', 'approvals', 'tech-reports']);
 import { useToast } from '../../contexts/ToastContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
@@ -36,6 +39,10 @@ import AdminAgentTab from './AdminAgentTab';
 import AdminEvalTab from './AdminEvalTab';
 import AdminGlobalKbsTab from './AdminGlobalKbsTab';
 import AdminTemplatesTab from './AdminTemplatesTab';
+import { fetchTechReportCount } from '../../publication/techReports';
+import { TechReportsSection } from './techReports/TechReportsSection';
+import { ApprovalsSection } from './approvals/ApprovalsSection';
+import { fetchOpenCount } from '../../publication/api';
 import ReembedSection from './ReembedSection';
 
 interface AIModel {
@@ -163,7 +170,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
-        ...(isAdmin ? ['templates', 'users', 'roles', 'health'] as const : []),
+        ...(isAdmin ? ['approvals', 'templates', 'users', 'roles', 'health', 'tech-reports'] as const : []),
         ...(isSuperadmin ? ['eval'] as const : []),
     ];
     const activeTab: AdminTab = visibleTabs.includes(section) ? section : 'configs';
@@ -189,6 +196,22 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const [showForm, setShowForm] = useState(false);
     // The dialog's footer, where an open add/edit form puts its actions (see KbSettingsDialog).
     const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
+    // The section title row's end: the topic overview portals its refresh controls there.
+    const [titleSlot, setTitleSlot] = useState<HTMLDivElement | null>(null);
+    // Open publication proposals: the count at the end of „Freigaben" in the nav.
+    const [openProposals, setOpenProposals] = useState(0);
+    // Freigaben has footer actions only while a proposal is open.
+    const [openTechReports, setOpenTechReports] = useState(0);
+    const refreshTechCount = useCallback(() => {
+        if (isAdmin) fetchTechReportCount().then(setOpenTechReports, () => setOpenTechReports(0));
+    }, [isAdmin]);
+    useEffect(() => { if (open) refreshTechCount(); }, [open, refreshTechCount]);
+    const [proposalOpen, setProposalOpen] = useState(false);
+    const refreshProposalCount = useCallback(() => {
+        if (!isAdmin) return;
+        fetchOpenCount().then(setOpenProposals, () => setOpenProposals(0));
+    }, [isAdmin]);
+    useEffect(() => { if (open) refreshProposalCount(); }, [open, refreshProposalCount]);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [connectionTest, setConnectionTest] = useState<{
         configId: string;
@@ -664,10 +687,14 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 // The RAG configuration is its own full-page view. Unlike a
                 // public KB's editor below it keeps the console in the URL:
                 // leaving it returns to this list.
-                return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings && (kb => void leave(() => onOpenRagSettings(kb)))} />;
+                return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings && (kb => void leave(() => onOpenRagSettings(kb)))} titleSlot={titleSlot} />;
             case 'global-kbs':
                 // Editing a public KB opens its settings over the console.
                 return <AdminGlobalKbsTab />;
+            case 'tech-reports':
+                return <TechReportsSection count={openTechReports} refreshCount={refreshTechCount} />;
+            case 'approvals':
+                return <ApprovalsSection footerSlot={footerSlot} onCountChange={refreshProposalCount} onDetailChange={setProposalOpen} />;
             case 'templates':
                 return <AdminTemplatesTab footerSlot={footerSlot} />;
             case 'eval':
@@ -688,10 +715,12 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         notice: { icon: Megaphone, label: t('systemNotice'), group: t('adminNavGroupConfig') },
         'kb-overview': { icon: Database, label: t('adminTabKbOverview'), group: t('adminNavGroupKbs') },
         'global-kbs': { icon: Globe, label: t('adminTabGlobalKbs'), group: t('adminNavGroupKbs') },
+        approvals: { icon: Inbox, label: t('apprTitle'), group: t('adminNavGroupKbs') },
         templates: { icon: Blocks, label: t('adminTabTemplates'), group: t('adminNavGroupKbs') },
         users: { icon: UserPlus, label: t('adminTabUsers'), group: t('adminNavGroupUsers') },
         roles: { icon: ShieldUser, label: t('adminTabRoles'), group: t('adminNavGroupUsers') },
         health: { icon: Activity, label: t('adminTabHealth'), group: t('adminNavGroupMonitoring') },
+        'tech-reports': { icon: Inbox, label: t('techReportsTitle'), group: t('adminNavGroupMonitoring') },
         eval: { icon: Activity, label: t('evalRunner'), group: t('adminNavGroupMonitoring') },
     };
 
@@ -704,6 +733,19 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
             group,
             keywords: adminSectionKeywords(tab, t),
             icon: <Icon aria-hidden="true" />,
+            ...(tab === 'approvals' && openProposals > 0
+                ? { count: openProposals, countLabel: t('apprCountLabel').replace('{n}', String(openProposals)) }
+                : {}),
+            ...(tab === 'tech-reports' && openTechReports > 0
+                ? { count: openTechReports, countLabel: t('techOpenCount').replace('{n}', String(openTechReports)) }
+                : {}),
+            // A section that is one list takes the full width when maximized (form sections keep
+            // the readable inset); Freigaben only while its list shows, not a proposal's form.
+            ...(LIST_SECTIONS.has(tab) && !(tab === 'approvals' && proposalOpen) ? { wide: true } : {}),
+            // The topic overview's refresh controls sit on the title row.
+            ...(tab === 'kb-overview'
+                ? { actions: <div ref={setTitleSlot} className="flex items-center gap-3" /> }
+                : {}),
             content: <div className="admin-section pt-6">{content(tab)}</div>,
         };
     });
@@ -713,7 +755,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // Speichern; the users section its „Konto anlegen"); AdminUI adds „hinzufügen" to the
     // two sections that list configurations.
     const addLabel = activeTab === 'configs' ? t('addConfig') : activeTab === 'auth' ? t('addProvider') : null;
-    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'mcp' || activeTab === 'agents';
+    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'mcp' || activeTab === 'agents' || (activeTab === 'approvals' && proposalOpen);
     const footerSlotElement = (
         <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
     );

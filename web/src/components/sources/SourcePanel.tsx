@@ -38,6 +38,12 @@ interface SourcePanelProps {
     canPreview: boolean;
     /** Whether the original may be downloaded (downloadSources). */
     canDownload: boolean;
+    /**
+     * Asks the chat about a keyword of a Git article's metadata header. The
+     * panel closes, so the new answer is in view. Without it the keywords are
+     * plain chips (a read-only chat copy).
+     */
+    onAskAbout?: (keyword: string) => void;
 }
 
 async function downloadFile(fileId: string, fileName: string) {
@@ -80,8 +86,15 @@ function useOriginUrl(target: SourcePanelTarget, fileOrigin: string | undefined,
  * light, with "1 von N" to step through them. ⤢ opens the full document
  * preview.
  */
-export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin, fileType, onPdfOpen, onPreviewSource, onPreviewUserFile, canPreview, canDownload }: SourcePanelProps) {
+export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin, fileType, onPdfOpen, onPreviewSource, onPreviewUserFile, canPreview, canDownload, onAskAbout }: SourcePanelProps) {
     const { t } = useTheme();
+    // Git articles open with a metadata list; an unknown origin (no
+    // seeSources) is let through, the list's shape is specific enough.
+    const showMetadata = fileOrigin === undefined || fileOrigin === 'git';
+    const askAbout = useMemo(
+        () => (onAskAbout ? (keyword: string) => { onAskAbout(keyword); onClose(); } : undefined),
+        [onAskAbout, onClose],
+    );
     const { source, passage, spans, citing, focus } = target;
     const originUrl = useOriginUrl(target, fileOrigin, canPreview);
 
@@ -245,7 +258,13 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
                                     {p.pages && p.pages.length > 0 && (
                                         <div className="mb-2 text-xs text-on-surface-variant">{t('pageAbbrev')} {formatPageRanges(p.pages)}</div>
                                     )}
-                                    <SourceExcerpt content={p.content ?? ''} span={spans?.get(raw)} focus={(active && focus) || citing?.get(raw)} />
+                                    <SourceExcerpt
+                                        content={p.content ?? ''}
+                                        span={spans?.get(raw)}
+                                        focus={(active && focus) || citing?.get(raw)}
+                                        metadata={showMetadata}
+                                        onKeyword={askAbout}
+                                    />
                                 </section>
                             </li>
                         );

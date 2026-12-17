@@ -36,6 +36,15 @@ describe('routeFromMatch', () => {
     expect(routeFromMatch({ routeId: '/c/$chatId', params: { chatId: 'x' } })).toEqual({ view: 'not-found' });
   });
 
+  it('opens a chat copy by its path, never as a visit to the topic', () => {
+    const router = createAppRouter({ rootComponent: () => null, history: createMemoryHistory() });
+    expect(routeFromPath(router, `/kb/${toShortId(KB)}/feedback/a:${CHAT}`))
+      .toEqual({ view: 'feedback-copy', topicId: KB, itemId: `a:${CHAT}` });
+    expect(routeFromPath(router, `/tech-reports/${toShortId(KB)}/${toShortId(CHAT)}`))
+      .toEqual({ view: 'tech-report-copy', groupId: KB, reportId: CHAT });
+    expect(routeFromPath(router, `/tech-reports/${toShortId(KB)}/x`)).toEqual({ view: 'not-found' });
+  });
+
   it('treats the bare root and no match as not found', () => {
     expect(routeFromMatch({ routeId: '__root__', params: {} })).toEqual({ view: 'not-found' });
     expect(routeFromMatch(null)).toEqual({ view: 'not-found' });

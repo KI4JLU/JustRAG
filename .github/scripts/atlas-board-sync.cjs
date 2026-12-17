@@ -25,6 +25,11 @@
 // parent epic once every sub-issue is closed. The board's own "Item closed"
 // workflow then moves the cards to Done.
 //
+// Issue status: GitHub keeps a status on the issue itself (the org's planning
+// statuses, shown on the cards) apart from the board's Status field. The web UI
+// sets both when a card moves; the API does not, so setStatus writes both,
+// and a close by this script sets the issue status to Done.
+//
 // Logs carry issue and PR numbers only, never Atlas titles: this repo's
 // Action logs are public and Atlas is private.
 
@@ -36,6 +41,7 @@ const PROJECT_NUMBER = Number(process.env.ATLAS_PROJECT_NUMBER || 1);
 const STATUS_IN_PROGRESS = process.env.STATUS_IN_PROGRESS || 'In progress';
 const STATUS_IN_REVIEW = process.env.STATUS_IN_REVIEW || 'In review';
 const STATUS_TODO = process.env.STATUS_TODO || 'Todo';
+const STATUS_DONE = process.env.STATUS_DONE || 'Done';
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const DRY_RUN = process.env.DRY_RUN === 'true';
 
@@ -132,6 +138,7 @@ class Atlas {
     this.core = core;
     this.repoFullName = repoFullName;
     this.board = null;
+    this.planningStatuses = undefined;
     this.closed = new Set();
   }
 
@@ -152,6 +159,51 @@ class Atlas {
     if (!project?.field) throw new Error(`project ${PROJECT_NUMBER} or its Status field not found`);
     this.board = { id: project.id, fieldId: project.field.id, options: project.field.options };
     return this.board;
+  }
+
+  // The org's issue statuses, or null when this token can't read them: the
+  // board then still moves, the cards just keep their old status pill.
+  async issueStatuses() {
+    if (this.planningStatuses !== undefined) return this.planningStatuses;
+    try {
+      const { organization } = await this.github.graphql(
+        `query($org: String!) { organization(login: $org) { planningStatuses(first: 50) { nodes { id name } } } }`,
+        { org: ORG },
+      );
+      this.planningStatuses = organization?.planningStatuses?.nodes ?? null;
+    } catch (e) {
+      this.core.warning(`issue statuses not readable, only the board is updated: ${e.message}`);
+      this.planningStatuses = null;
+    }
+    return this.planningStatuses;
+  }
+
+  async setIssueStatus(issue, name) {
+    const statuses = await this.issueStatuses();
+    if (!statuses) return;
+    const status = statuses.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (!status) return this.core.warning(`issue status "${name}" not found in ${ORG}`);
+    try {
+      // Read here, not in issue(): a token that can't read the issue status
+      // must not break the board sync.
+      const { node } = await this.github.graphql(
+        `query($issue: ID!) { node(id: $issue) { ... on Issue { status { id name } } } }`,
+        { issue: issue.id },
+      );
+      const current = node?.status;
+      if (current?.id === status.id) return;
+      const change = `Atlas#${issue.number} issue status: ${current?.name ?? 'none'} -> ${status.name}`;
+      if (DRY_RUN) return this.core.info(`[dry run] ${change}`);
+      await this.github.graphql(
+        `mutation($issue: ID!, $status: ID!) {
+          setIssueStatus(input: { issueId: $issue, statusId: $status }) { clientMutationId }
+        }`,
+        { issue: issue.id, status: status.id },
+      );
+      this.core.info(change);
+    } catch (e) {
+      this.core.warning(`Atlas#${issue.number}: issue status not set: ${e.message}`);
+    }
   }
 
   async issue(number) {
@@ -244,6 +296,7 @@ class Atlas {
     const option = board.options.find((o) => o.name.toLowerCase() === name.toLowerCase());
     if (!option) throw new Error(`Status option "${name}" not found on project ${PROJECT_NUMBER}`);
 
+    await this.setIssueStatus(issue, option.name);
     const item = issue.projectItems.nodes.find((i) => i.project.id === board.id);
     const current = item?.status?.name;
     if (current === option.name) return this.core.info(`Atlas#${issue.number}: already ${option.name}`);
@@ -287,6 +340,9 @@ class Atlas {
       await this.github.rest.issues.update({ ...ATLAS, issue_number: number, state: 'closed', state_reason: 'completed' });
       this.core.info(`closed Atlas#${number}`);
     }
+    // The board's "Item closed" workflow moves the card; the issue status
+    // does not follow it on its own.
+    await this.setIssueStatus(issue, STATUS_DONE);
     await this.closeParentIfDone(issue.parent, number, DRY_RUN);
   }
 

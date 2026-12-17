@@ -68,6 +68,11 @@ type KBRow struct {
 	ProcessingFileCount int        `json:"processingFileCount"`
 	TurnCount           int        `json:"turnCount"`
 	LastActivityAt      *time.Time `json:"lastActivityAt,omitempty"`
+	// MyLastActivityAt is the caller's own last turn in the KB (any surface),
+	// what the card's „Genutzt" line shows: LastActivityAt is everyone's, which
+	// tells a reader of a shared topic nothing about their own use. Only on
+	// session reads (the per-user columns); nil when the caller never used it.
+	MyLastActivityAt *time.Time `json:"myLastActivityAt,omitempty"`
 	// OldestFileAt is MIN(COALESCE(published_at, created_at)) over the KB's
 	// files — how far back the corpus reaches, so a card can say "covers
 	// documents since 2019" next to the file count. Nil for an empty KB and
@@ -117,6 +122,19 @@ type KBRow struct {
 	EffectiveRole string          `json:"effectiveRole,omitempty"`
 	RoleOrigin    string          `json:"roleOrigin,omitempty"`
 	RoleGrantedBy json.RawMessage `json:"roleGrantedBy,omitempty"`
+	// ChatReadOnly: the caller reads this KB and their chats on it but may
+	// not use it for now (kbaccess.StagedReadOnly) — their role is a
+	// self-join and the public KB is staged. The web chat and the
+	// OpenAI-compatible chat refuse with kb_not_published_readonly until it
+	// is published again. Set with Capabilities, never in a preview.
+	ChatReadOnly bool `json:"chatReadOnly,omitempty"`
+	// joinedPublic is kb_members.joined_public of MyRole's row, read by
+	// resolveRole for ChatReadOnly.
+	joinedPublic bool
+	// shared is kbaccess.SharedSQL over the row (kbMembershipCols), read by
+	// accessKB: it gives a system admin their rung on a shared KB. False on
+	// a row read without kbMembershipCols, which fails closed.
+	shared bool
 	// PreviewRole is the role GET /api/kb/{id} was previewed as
 	// (kbaccess.PreviewRoleHeader); EffectiveRole and Capabilities are then
 	// that role's. Absent outside a preview.
@@ -141,7 +159,7 @@ type KBRow struct {
 	// ListGlobalKnowledgeBasesWithUserFilters and GetKnowledgeBase — and on
 	// CreateKnowledgeBase's result (a KB that did not exist a moment ago has
 	// no filters yet). Nil on everything an API key reaches: the plain
-	// ListKnowledgeBases/ListGlobalKnowledgeBases behind GET /api/v1/kb,
+	// KB list queries behind GET /api/v1/kb,
 	// /openai/v1/models and the KB router never run the per-user subqueries,
 	// so personal display state does not leak into integrations.
 	*UserFilters
@@ -149,13 +167,14 @@ type KBRow struct {
 
 // accessKB is the kbaccess view of the row: the fields EffectiveRole and
 // CapabilitiesFor read, taken from the same columns kbaccess.PGStore.GetKBByID
-// selects (IsGlobal is visibility = 'public' in both).
+// selects (IsGlobal is visibility = 'public' in both, Shared is SharedSQL).
 func (r *KBRow) accessKB() *kbaccess.KnowledgeBase {
 	return &kbaccess.KnowledgeBase{
 		ID:          r.ID,
 		UserID:      r.UserID,
 		IsGlobal:    r.IsGlobal,
 		IsPublished: r.IsPublished,
+		Shared:      r.shared,
 		Sources: kbaccess.SourcePermissions{
 			ViewerSeeSources:      r.ViewerSeeSources,
 			ViewerPreviewSources:  r.ViewerPreviewSources,
@@ -199,6 +218,7 @@ func (r *KBRow) resolveRole(sysRole, preview string) {
 	caps := kbaccess.CapabilitiesFor(kb, role)
 	r.Capabilities = &caps
 	r.EffectiveRole, r.RoleOrigin = role, origin
+	r.ChatReadOnly = r.PreviewRole == "" && kbaccess.StagedReadOnly(kb, sysRole, memberRole, r.joinedPublic)
 }
 
 // ResolveAllCapabilities runs ResolveCapabilities over a list response.
@@ -214,7 +234,7 @@ func ResolveAllCapabilities(rows []KBRow, sysRole string) {
 // caller's own and say nothing about anyone else's.
 type UserFilters struct {
 	// IsFavorite is true when the caller starred this KB (a kb_favorites
-	// row exists). Distinct from a subscription: it pins any topic to the
+	// row exists). The star pins a visible topic to the
 	// "Favoriten" chip, while subscribing decides whether a global topic is
 	// in the overview at all.
 	IsFavorite bool `json:"isFavorite"`
@@ -332,19 +352,7 @@ func (h *Handler) ListKnowledgeBases(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, kbs)
 }
 
-// ListGlobalKnowledgeBases handles GET /api/kb/global — the "Favoriten"
-// section of the overview.
-//
-// The subscription filter applies to system admins too, which is why `false`
-// is passed unconditionally instead of deriving it from user.Role. Favoriten
-// means "the public KBs I chose to keep", and the store's admin arm (every
-// public KB, published or not, regardless of subscription) contradicts that:
-// it left an admin unable to remove a tile at all, since the KB reappeared on
-// the next fetch no matter what they clicked. The full inventory stays
-// reachable — the discovery panel lists every published public KB, and the
-// admin tabs list the staged ones as well. The store's isAdmin arm is still
-// live for openaicompat, whose API surface deliberately keeps addressing
-// every public KB.
+// ListGlobalKnowledgeBases lists the caller's public memberships, including staged topics.
 func (h *Handler) ListGlobalKnowledgeBases(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -373,7 +381,7 @@ func (h *Handler) ListGlobalKnowledgeBases(w http.ResponseWriter, r *http.Reques
 // not that it is hidden — hiding is the chain's 403.
 //
 // This exists for the discovery panel: a public KB the caller has not
-// subscribed to is absent from GET /api/kb/global by design, yet opening it
+// joined is absent from GET /api/kb/global by design, yet opening it
 // needs the full row, and the catalog list is a thin projection.
 func (h *Handler) GetKnowledgeBase(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())

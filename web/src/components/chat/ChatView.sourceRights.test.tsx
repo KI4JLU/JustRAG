@@ -463,7 +463,7 @@ describe('ChatView — the start page shows one title block', () => {
   });
 
   it('shows the description and not the legacy header text of a public topic', () => {
-    kbOverrides = { isGlobal: true, description: 'Angebote der Personalentwicklung', headerText: 'Alter Hinweistext' };
+    kbOverrides = { isGlobal: true, myRole: 'view', description: 'Angebote der Personalentwicklung', headerText: 'Alter Hinweistext' };
     startPageState = loaded();
     render(<ChatView />);
     expect(screen.getByText('Angebote der Personalentwicklung')).toBeInTheDocument();
