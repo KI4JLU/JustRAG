@@ -75,9 +75,12 @@ func TestAgentProtocol(t *testing.T) {
 	require.NoError(t, err)
 	insert("y", string(body))
 	insert("z", `{"content":{"parts":[{"functionResponse":{"id":"a","name":"code_exec","response":{"result":"`+strings.Repeat("ü", 600)+`"}}}]}}`)
+	insert("za-summary", `{"actions":{"compaction":{"compactedContent":{"parts":[{"text":"private summary"}]}}},"customMetadata":{"eventType":"session.context_compaction","justrag.contextCounts":{"messages":7}},"modelVersion":"fast","usageMetadata":{"promptTokenCount":18,"cachedContentTokenCount":4,"candidatesTokenCount":6}}`)
+	// Action-only historical rows still project, even without content or usage.
+	insert("zb-summary", `{"actions":{"compaction":{}},"customMetadata":{"harness_agent_id":"helper"}}`)
 	var got []protocolEvent
 	next := path + "?limit=1"
-	for len(got) < 10 {
+	for len(got) <= 10 {
 		var page protocolPage
 		require.NoError(t, json.Unmarshal([]byte(call(next, f.userID, 200)), &page))
 		require.Len(t, page.Events, 1)
@@ -88,7 +91,7 @@ func TestAgentProtocol(t *testing.T) {
 		}
 		next = path + "?limit=1&cursor=" + url.QueryEscape(*page.NextCursor)
 	}
-	require.Len(t, got, 8)
+	require.Len(t, got, 10)
 	require.Equal(t, "helper", got[3].Actor)
 	require.Equal(t, map[string]any{"model": "previous-model", "prompt_tokens": 12.0, "cached_tokens": 3.0, "completion_tokens": 5.0}, got[3].Details)
 	require.Equal(t, "agent.tool_use", got[4].Type)
@@ -102,6 +105,12 @@ func TestAgentProtocol(t *testing.T) {
 	require.Equal(t, 1200.0, got[7].Details["size_bytes"])
 	require.Equal(t, strings.Repeat("ü", 512), got[7].Details["preview"])
 	require.Equal(t, true, got[7].Details["truncated"])
+	require.Equal(t, "session.context_compaction", got[8].Type)
+	require.Equal(t, "atlas", got[8].Actor)
+	require.Equal(t, map[string]any{"model": "fast", "prompt_tokens": 18.0, "cached_tokens": 4.0, "completion_tokens": 6.0, "summarized_messages": 7.0}, got[8].Details)
+	require.Equal(t, "session.context_compaction", got[9].Type)
+	require.Equal(t, "helper", got[9].Actor)
+	require.Empty(t, got[9].Details)
 	// Automatic grants are checkpointed even though they never interrupt ADK.
 	var runID string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT agent_state->>'runId' FROM chat_turns WHERE id=$1`, request.Header.Get("X-Chat-Turn-Id")).Scan(&runID))
@@ -110,7 +119,7 @@ func TestAgentProtocol(t *testing.T) {
 	require.NoError(t, err)
 	var automatic protocolPage
 	require.NoError(t, json.Unmarshal([]byte(call(path, f.userID, 200)), &automatic))
-	require.Len(t, automatic.Events, 10)
+	require.Len(t, automatic.Events, 12)
 	found := false
 	for _, e := range automatic.Events {
 		if e.Type == "user.tool_confirmation" && e.Details["automatic"] == true {

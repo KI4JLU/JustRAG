@@ -79,6 +79,7 @@ type AgentChatDeps struct {
 
 	// Test seams: live KB access, the answer model and retrieval (PrepareChatContext).
 	lookupAgent func(string) (AgentDefinition, bool)
+	summaryFor  summaryCompletion
 	kbAccess    kbaccess.KBStore
 	modelFor    func(ctx context.Context, kbID string) (*adkbridge.Model, error)
 	prepare     func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
@@ -249,6 +250,7 @@ func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader
 		Config:          reader,
 		Lang:            lang,
 		KbSystemPrompt:  instruction,
+		capFloor:        props.agent != nil,
 		CurrentDateLine: SystemPromptDateLine(ctx, reader, lang),
 		FileDates:       h.d.FileDates,
 		prepare:         h.d.prepare,
@@ -434,7 +436,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	if err != nil {
 		return nil, err
 	}
-	return runner.New(runner.Config{AppName: agentChatApp, Agent: flow, SessionService: h.d.Sessions, AutoCreateSession: true})
+	return h.agentRunner(ctx, runner.Config{AppName: agentChatApp, Agent: flow, SessionService: h.d.Sessions, AutoCreateSession: true}, props, baseModel.Name())
 }
 
 // actionAvailable reports whether a dead-end tool can run for the user
@@ -572,6 +574,7 @@ func approvalFreeTools(tools []tool.Tool) []tool.Tool {
 
 // agentChatProps holds validated request options and server-selected turn configuration.
 type agentChatProps struct {
+	contextEmit               agui.Emit
 	codeEnabled, resumeAnswer bool
 	steps                     *agentSteps
 	fileInstruction           string

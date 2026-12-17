@@ -44,10 +44,11 @@ type AgentRetriever struct {
 	// prepare is PrepareChatContext; a seam for tests.
 	prepare func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
 
-	mu      sync.Mutex
-	sources []ChatSource // numbered across the whole turn
-	prompt  string       // SystemPrompt of the FIRST (floor) retrieval
-	called  bool
+	mu       sync.Mutex
+	sources  []ChatSource // numbered across the whole turn
+	prompt   string       // SystemPrompt of the FIRST (floor) retrieval
+	capFloor bool
+	called   bool
 }
 
 // Dispatch implements adkbridge.DispatchFunc for kb_search. Sources of a
@@ -95,6 +96,9 @@ func (r *AgentRetriever) Dispatch(ctx context.Context, kbID, name string, args j
 	if !r.called {
 		r.called = true
 		r.prompt = cc.SystemPrompt
+		if r.capFloor && cc.Context != "" {
+			r.prompt = strings.Replace(r.prompt, "\n\nCONTEXT:\n"+cc.Context, "\n\nCONTEXT:\n"+boundedToolText("kb_search", cc.Context), 1)
+		}
 	}
 	if cc.Abstain || len(cc.FinalChunks) == 0 {
 		// No evidence: no chunks (the flow routes no_evidence), nothing to
