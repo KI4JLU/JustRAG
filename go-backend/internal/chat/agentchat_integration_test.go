@@ -84,7 +84,7 @@ CREATE TABLE chats (
     user_id uuid NOT NULL,
     title text NOT NULL,
     type text NOT NULL DEFAULT 'chat',
-    team_id uuid, agent_id uuid,
+    team_id uuid, agent_id uuid, harness_steps bigint NOT NULL DEFAULT 0, harness_paused_limit integer,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     branched_from_chat_id uuid, role_id text, preview_role text);
