@@ -21,13 +21,30 @@ import (
 
 // Store is the acceptance data layer. PGStore is its only implementation.
 type Store interface {
-	// AcceptedAt returns when userID accepted version, or nil if never.
-	AcceptedAt(ctx context.Context, userID, version string) (*time.Time, error)
+	// Snapshot reads the stored VersionKey and ChangeNoteKey values and all
+	// of userID's acceptances in one statement, so the three agree with each
+	// other even while an admin saves a new version or the user accepts in
+	// another tab.
+	Snapshot(ctx context.Context, userID string) (Snapshot, error)
 	// Accept records userID's acceptance of version and returns its time,
 	// but only while version is the current VersionKey value; otherwise it
 	// returns ErrVersionChanged and stores nothing. Idempotent: a repeat keeps
 	// and returns the first acceptance time.
 	Accept(ctx context.Context, userID, version string) (time.Time, error)
+}
+
+// Acceptance is one stored acceptance: the version and when it was accepted.
+type Acceptance struct {
+	Version    string
+	AcceptedAt time.Time
+}
+
+// Snapshot is the raw state Store.Snapshot reads. Version and Note are the
+// stored site_config values (nil when unset); Acceptances are newest first.
+type Snapshot struct {
+	Version     *string
+	Note        *string
+	Acceptances []Acceptance
 }
 
 // ErrVersionChanged is returned by Store.Accept when the version is not the
@@ -46,19 +63,31 @@ func NewStore(pool *pgxpool.Pool) *PGStore {
 
 var _ Store = (*PGStore)(nil)
 
-// AcceptedAt implements Store.
-func (s *PGStore) AcceptedAt(ctx context.Context, userID, version string) (*time.Time, error) {
-	var at time.Time
+// Snapshot implements Store. A user has one row per version they ever
+// accepted, a handful at most, all found through the primary key's user_id
+// prefix.
+func (s *PGStore) Snapshot(ctx context.Context, userID string) (Snapshot, error) {
+	var (
+		snap     Snapshot
+		versions []string
+		times    []time.Time
+	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT accepted_at FROM user_policy_acceptances
-		WHERE user_id = $1::uuid AND policy_version = $2`, userID, version).Scan(&at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+		SELECT
+			(SELECT value FROM site_configs WHERE key = $2),
+			(SELECT value FROM site_configs WHERE key = $3),
+			COALESCE(array_agg(policy_version ORDER BY accepted_at DESC, policy_version DESC), '{}'),
+			COALESCE(array_agg(accepted_at ORDER BY accepted_at DESC, policy_version DESC), '{}')
+		FROM user_policy_acceptances
+		WHERE user_id = $1::uuid`, userID, VersionKey, ChangeNoteKey).
+		Scan(&snap.Version, &snap.Note, &versions, &times)
 	if err != nil {
-		return nil, fmt.Errorf("AcceptedAt: %w", err)
+		return Snapshot{}, fmt.Errorf("Snapshot: %w", err)
 	}
-	return &at, nil
+	for i, v := range versions {
+		snap.Acceptances = append(snap.Acceptances, Acceptance{Version: v, AcceptedAt: times[i]})
+	}
+	return snap, nil
 }
 
 // Accept implements Store. The current version is read in the same

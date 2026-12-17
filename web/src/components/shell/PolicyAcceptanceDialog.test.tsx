@@ -16,8 +16,15 @@ import { PolicyAcceptanceGate } from './PolicyAcceptanceDialog';
 vi.mock('axios', () => ({
     default: { get: vi.fn(), post: vi.fn(), isAxiosError: (e: unknown) => !!(e as { isAxiosError?: boolean })?.isAxiosError },
 }));
+// Texts with placeholders keep them, so substitution is seen; the rest are bare keys.
+const TEXTS: Record<string, string> = {
+    policyNoticeChangedText: 'changed since {date}',
+    policyNoticeChangedDocs: 'privacy {privacy} before terms {terms}.',
+    policyNoticeResponsibility: 'responsibility: {terms} and {privacy}.',
+};
 vi.mock('../../contexts/ThemeContext', () => ({
-    useTheme: () => ({ t: (k: string) => k, language: 'de' as const }),
+    // The one text with a placeholder keeps it, so the date substitution is seen.
+    useTheme: () => ({ t: (k: string) => TEXTS[k] ?? k, language: 'de' as const }),
 }));
 const logout = vi.fn();
 vi.mock('../../contexts/AuthContext', () => ({
@@ -26,10 +33,6 @@ vi.mock('../../contexts/AuthContext', () => ({
 const toast = { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() };
 vi.mock('../../contexts/ToastContext', () => ({
     useToast: () => toast,
-}));
-let pathname = '/';
-vi.mock('@tanstack/react-router', () => ({
-    useLocation: () => ({ pathname }),
 }));
 
 const required = (version: string) => ({ data: { version, required: true } });
@@ -41,7 +44,6 @@ describe('PolicyAcceptanceGate', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
         vi.resetAllMocks();
-        pathname = '/';
     });
 
     it('shows nothing when no acceptance is required', async () => {
@@ -51,12 +53,39 @@ describe('PolicyAcceptanceGate', () => {
         expect(screen.queryByText('policyNoticeTitle')).not.toBeInTheDocument();
     });
 
-    it('stays off on the legal pages it links to', async () => {
-        pathname = '/terms';
-        (axios.get as Mock).mockResolvedValue(required('v1'));
+    it('tells a returning user what changed and folds the notice they already read', async () => {
+        (axios.get as Mock).mockResolvedValue({ data: {
+            version: '2026-11-27', required: true,
+            previousVersion: '2026-07-13', // local noon: the 14th in every time zone
+            previousAcceptedAt: new Date(2026, 6, 14, 12).toISOString(),
+            changeNote: 'Neuer Hinweis zur Websuche.',
+        } });
         renderGate();
-        await waitFor(() => expect(axios.get).toHaveBeenCalled());
-        expect(screen.queryByText('policyNoticeTitle')).not.toBeInTheDocument();
+
+        expect(await screen.findByText('changed since 14.07.2026')).toBeInTheDocument();
+        expect(screen.getByText('Neuer Hinweis zur Websuche.')).toBeInTheDocument();
+        expect(screen.getByText('policyNoticeConfirmChanged')).toBeInTheDocument();
+        // Links land where the placeholders are, in the translation's order.
+        const docs = screen.getByText(/before terms/);
+        expect(docs).not.toHaveTextContent('{');
+        expect([...docs.querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual(['/privacy', '/terms']);
+        expect(screen.queryByText('policyNoticeAiSystem')).not.toBeInTheDocument();
+        // The toggle is a control after the text, not part of what the dialog announces.
+        expect(screen.getByRole('alertdialog')).not.toHaveAccessibleDescription(/policyNoticeReadAgain/);
+
+        await userEvent.click(screen.getByRole('button', { name: 'policyNoticeReadAgain' }));
+        expect(screen.getByText('policyNoticeAiSystem')).toBeInTheDocument();
+    });
+
+    it('shows a first-time user no change notice, even with a note set', async () => {
+        (axios.get as Mock).mockResolvedValue({ data: { version: '2026-11-27', required: true, changeNote: 'Neu.' } });
+        renderGate();
+
+        await screen.findByText('policyNoticeTitle');
+        expect(screen.getByText('policyNoticeAiSystem')).toBeInTheDocument();
+        expect(screen.getByText('policyNoticeConfirm')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'policyNoticeReadAgain' })).not.toBeInTheDocument();
+        expect(screen.queryByText('Neu.')).not.toBeInTheDocument();
     });
 
     it('accepts only after the checkbox, sending the version it showed', async () => {
@@ -97,7 +126,7 @@ describe('PolicyAcceptanceGate', () => {
         expect(axios.post).toHaveBeenLastCalledWith(expect.any(String), { version: 'v2' });
     });
 
-    it('links the legal pages in a new tab, where the gate stays off', async () => {
+    it('links the legal pages in a new tab (public, outside the gate: routing/legal.ts)', async () => {
         (axios.get as Mock).mockResolvedValue(required('v1'));
         renderGate();
         const terms = await screen.findByRole('link', { name: /^termsOfUseTitle ?\(opensInNewTab\)$/ });

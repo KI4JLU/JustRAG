@@ -2,8 +2,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -32,6 +34,15 @@ func main() {
 		}
 		cfg.Reuse = b
 	}
+	exitAfterRun := false
+	if v := os.Getenv("SANDBOX_EXIT_AFTER_RUN"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil || b && cfg.Reuse {
+			slog.Error("SANDBOX_EXIT_AFTER_RUN must be true or false, and not true together with SANDBOX_REUSE")
+			os.Exit(1)
+		}
+		exitAfterRun = b
+	}
 	if err := readTokens(&cfg); err != nil {
 		slog.Error("invalid SANDBOX_TOKEN or SANDBOX_TOKEN_SHA256", "error", err)
 		os.Exit(1)
@@ -40,12 +51,40 @@ func main() {
 		slog.Warn("no token is set: anybody who reaches this runner can use it")
 	}
 
+	done := make(chan struct{})
+	if exitAfterRun {
+		// The code has the runner's uid. It must not stop the runner from
+		// ending, nor read the token that opens the other runners.
+		if err := protectProcess(); err != nil {
+			slog.Error("cannot protect the runner process", "error", err)
+			os.Exit(1)
+		}
+		cfg.Done = func() { close(done) }
+	}
+
 	srv := runner.NewServer(cfg)
-	slog.Info("sandbox runner listening", "addr", srv.Addr, "max_run", cfg.MaxRun.String(), "reuse", cfg.Reuse)
-	if err := srv.ListenAndServe(); err != nil {
+	slog.Info("sandbox runner listening", "addr", srv.Addr, "max_run", cfg.MaxRun.String(), "reuse", cfg.Reuse,
+		"exit_after_run", exitAfterRun)
+	if err := serve(srv, done); err != nil {
 		slog.Error("sandbox runner stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+// serve runs srv until it fails or done is closed. The answer in progress is
+// still sent then, but no slow client can keep the runner alive for long.
+func serve(srv *http.Server, done <-chan struct{}) error {
+	failed := make(chan error, 1)
+	go func() { failed <- srv.ListenAndServe() }()
+	select {
+	case err := <-failed:
+		return err
+	case <-done:
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx) // past the deadline the process ends all the same
+	return nil
 }
 
 // readTokens reads the token settings without surrounding whitespace: secrets

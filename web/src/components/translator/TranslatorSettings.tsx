@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, BookMarked, Bookmark, ChevronRight, Eye, FileText, RefreshCw, Settings } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, BookMarked, Bookmark, ChevronRight, Eye, FileText, RefreshCw, Settings } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -39,6 +39,7 @@ export interface TranslatorSettingsProps {
   onLive: (live: boolean) => void;
   onShowChanges: (show: boolean) => void;
   onFormatted: (formatted: boolean) => void;
+  onScrollLock: (scrollLock: boolean) => void;
   onGlossaries: (ids: string[]) => void;
   onManageGlossaries: () => void;
   onStyle: (style: RephraseStyle) => void;
@@ -105,6 +106,13 @@ export function TranslatorSettings(props: TranslatorSettingsProps) {
             label={t('translatorFormatted')}
             checked={state.formatted}
             onCheckedChange={props.onFormatted}
+          />
+          <SwitchRow
+            switchId={`${id}-scroll-lock`}
+            icon={<ArrowUpDown {...ICON} />}
+            label={t('translatorScrollLock')}
+            checked={state.scrollLock}
+            onCheckedChange={props.onScrollLock}
           />
         </PanelSection>
 

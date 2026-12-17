@@ -47,23 +47,22 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Off, German as the default language, and the Fast Tier model named as plain text. */
+/** Off, and the Fast Tier model named as plain text. */
 export const Default: Story = {
   play: async ({ canvas }) => {
     await expect(await canvas.findByRole('checkbox', { name: 'Übersetzung aktivieren' })).not.toBeChecked();
-    await expect(canvas.getByRole('combobox', { name: 'Standard-Zielsprache' })).toHaveTextContent('Deutsch');
     await waitFor(() => expect(canvas.getByTestId('translator-model')).toHaveTextContent('Fast-Tier-Modell: gemma-3-27b'));
     // The model is not chosen here.
     await expect(canvas.queryByRole('combobox', { name: 'Sprachmodell' })).toBeNull();
   },
 };
 
-/** Switching on and saving hands over both global-only site_config keys. */
+/** Switching on and saving hands over the global-only site_config key. */
 export const SwitchOn: Story = {
   play: async ({ canvas, args }) => {
     await userEvent.click(await canvas.findByRole('checkbox', { name: 'Übersetzung aktivieren' }));
     await userEvent.click(canvas.getByRole('button', { name: /Einstellungen speichern|Speichern/ }));
-    await expect(args.onSubmit).toHaveBeenCalledWith({ translator_enabled: 'true', translator_default_target_lang: 'de' });
+    await expect(args.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ translator_enabled: 'true' }));
   },
 };
 

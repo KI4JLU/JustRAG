@@ -216,13 +216,14 @@ done
 
 # --- gVisor ---
 run_code <<'PY'
-import subprocess
-print(subprocess.run(["dmesg"], capture_output=True, text=True).stdout)
+import platform
+print(platform.release())
 PY
-if [[ $outcome == ok && $stdout == *gVisor* ]]; then
-  report PASS 'dmesg shows gVisor'
+# Not dmesg: the runner has no capabilities, so it may not read the kernel log.
+if [[ $outcome == ok && $stdout == *-gvisor ]]; then
+  report PASS 'the kernel is gVisor' "$stdout"
 else
-  report FAIL 'dmesg shows gVisor' "outcome $outcome"
+  report FAIL 'the kernel is gVisor' "outcome $outcome, kernel $stdout"
 fi
 
 # --- Nothing stays behind ---

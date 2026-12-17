@@ -179,15 +179,17 @@ var roleTranslateSpec = &StructuredSpec{
 		"properties": {
 			"name": {"type": "string"}, "description": {"type": "string"}, "prompt": {"type": "string"},
 			"startText": {"type": "string"}, "startInstruction": {"type": "string"},
-			"questions": {"type": "array", "items": {"type": "string"}}
+			"questions": {"type": "array", "items": {"type": "string"}},
+			"rules": {"type": "array", "items": {"type": "string"}}
 		},
-		"required": ["name", "description", "prompt", "startText", "startInstruction", "questions"],
+		"required": ["name", "description", "prompt", "startText", "startInstruction", "questions", "rules"],
 		"additionalProperties": false
 	}`),
 }
 
-// RoleTexts are a role's texts in one language: its card and prompt, and how
-// its chat starts (the start's text and instruction, its starter questions).
+// RoleTexts are a role's texts in one language: its card and prompt, how its
+// chat starts (the start's text and instruction, its starter questions) and
+// its own rules.
 type RoleTexts struct {
 	Name             string   `json:"name"`
 	Description      string   `json:"description"`
@@ -195,19 +197,23 @@ type RoleTexts struct {
 	StartText        string   `json:"startText"`
 	StartInstruction string   `json:"startInstruction"`
 	Questions        []string `json:"questions"`
+	Rules            []string `json:"rules"`
 }
 
 // TranslateRole translates a role template's texts into lang ("de" or "en").
 // It needs no KB: model "" = the active provider's chat model. A text left
 // empty stays empty, whatever the model answers for it.
 func TranslateRole(ctx context.Context, resolver *ConfigResolver, model string, texts RoleTexts, lang string) (RoleTexts, error) {
-	var questions strings.Builder
+	var questions, rules strings.Builder
 	for _, q := range texts.Questions {
 		questions.WriteString("<question>" + q + "</question>\n")
 	}
+	for _, r := range texts.Rules {
+		rules.WriteString("<rule>" + r + "</rule>\n")
+	}
 	user := "<name>\n" + texts.Name + "\n</name>\n\n<description>\n" + texts.Description + "\n</description>\n\n<prompt>\n" + texts.Prompt +
 		"\n</prompt>\n\n<startText>\n" + texts.StartText + "\n</startText>\n\n<startInstruction>\n" + texts.StartInstruction +
-		"\n</startInstruction>\n\n<questions>\n" + questions.String() + "</questions>"
+		"\n</startInstruction>\n\n<questions>\n" + questions.String() + "</questions>\n\n<rules>\n" + rules.String() + "</rules>"
 	var out RoleTexts
 	if err := CompleteStructuredJSON(ctx, resolver, user, prompts.RoleTranslatePrompt(lang), "", model, roleTranslateSpec, &out); err != nil {
 		return RoleTexts{}, err
@@ -218,17 +224,29 @@ func TranslateRole(ctx context.Context, resolver *ConfigResolver, model string, 
 		}
 		return strings.TrimSpace(dst)
 	}
-	// One question per question: a missing answer keeps its source text.
-	qs := make([]string, len(texts.Questions))
-	for i, q := range texts.Questions {
-		qs[i] = q
-		if i < len(out.Questions) && strings.TrimSpace(out.Questions[i]) != "" {
-			qs[i] = strings.TrimSpace(out.Questions[i])
+	// One question per question, one rule per rule: a missing answer keeps
+	// its source text.
+	oneEach := func(src, dst []string) []string {
+		res := make([]string, len(src))
+		for i, s := range src {
+			res[i] = s
+			if i < len(dst) && strings.TrimSpace(dst[i]) != "" {
+				res[i] = strings.TrimSpace(dst[i])
+			}
 		}
+		return res
+	}
+	qs := oneEach(texts.Questions, out.Questions)
+	// A rule matched to the wrong one would send another rule's
+	// instruction: unless every rule came back, all keep their source text.
+	rs := append([]string{}, texts.Rules...)
+	if len(out.Rules) == len(texts.Rules) {
+		rs = oneEach(texts.Rules, out.Rules)
 	}
 	out = RoleTexts{
 		Name: keep(texts.Name, out.Name), Description: keep(texts.Description, out.Description), Prompt: keep(texts.Prompt, out.Prompt),
 		StartText: keep(texts.StartText, out.StartText), StartInstruction: keep(texts.StartInstruction, out.StartInstruction), Questions: qs,
+		Rules: rs,
 	}
 	if texts.Prompt != "" && out.Prompt == "" {
 		return RoleTexts{}, ErrEmptyRoleDraft

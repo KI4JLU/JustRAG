@@ -23,7 +23,7 @@ import { ChromeSheet } from '../components/shell/ChromeSheet';
 import { ChromeSheetContext } from '../components/shell/chromeSheetContext';
 import { detectLanguage, fetchSuggestions, rephraseText, translateText } from '../components/translator/api';
 import { GlossaryDialog } from '../components/translator/GlossaryDialog';
-import { defaultTarget } from '../components/translator/languages';
+import { usePreferredTarget } from '../components/translator/usePreferredTarget';
 import { TextBoard } from '../components/translator/TextBoard';
 import { useTranslatorConfig } from '../components/translator/translatorConfig';
 import { TranslatorSettings } from '../components/translator/TranslatorSettings';
@@ -95,11 +95,12 @@ export function TranslatorView({ api = API }: TranslatorViewProps) {
   );
 }
 
-/** The page's work area. Mounted once the config is known: the store starts from its default target. */
+/** The page's work area. Mounted once the config is known: the store starts from the preferred target. */
 function TranslatorWorkspace({ config, api }: { config: TranslatorConfig; api: TranslatorApi }) {
-  const { t } = useTheme();
+  const { t, language } = useTheme();
   const { user } = useAuth();
   const id = useId();
+  const { preferred } = usePreferredTarget(language);
   const glossaries = useGlossaries();
   const [manageGlossaries, setManageGlossaries] = useState(false);
   // The settings: on a phone the frame's sheet from the bottom edge (its button at the top right);
@@ -127,8 +128,11 @@ function TranslatorWorkspace({ config, api }: { config: TranslatorConfig; api: T
   const [store] = useState(() => {
     const storage = sessionStore();
     const stored = readStoredSession(storage, user.id);
-    return new TranslatorStore(api, parseSession(stored, defaultTarget(config)), storage, user.id);
+    const created = new TranslatorStore(api, parseSession(stored, preferred), storage, user.id);
+    created.setPreferences({ preferred, ui: language });
+    return created;
   });
+  useEffect(() => store.setPreferences({ preferred, ui: language }), [store, preferred, language]);
   // A store that was let go writes nothing more, so a late answer cannot put the text back after
   // sign-out; development runs the cleanup and the setup twice, hence `activate`.
   useEffect(() => {
@@ -152,6 +156,7 @@ function TranslatorWorkspace({ config, api }: { config: TranslatorConfig; api: T
       onLive={(live) => store.setLive(live)}
       onShowChanges={(show) => store.setShowChanges(show)}
       onFormatted={(formatted) => store.setFormatted(formatted)}
+      onScrollLock={(scrollLock) => store.setScrollLock(scrollLock)}
       onGlossaries={(ids) => store.setGlossaries(ids)}
       onManageGlossaries={() => {
         closeSheet?.();

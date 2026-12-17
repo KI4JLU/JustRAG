@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type Ref } from 'react';
+import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode, type Ref } from 'react';
 import type { ChatEntry, ChatListEntry, KnowledgeBase } from '../../types';
 import { ChatHistoryProvider, type ChatHistoryContextValue } from '../../contexts/ChatHistoryContext';
 import { useHistoryFilters } from '../../hooks/useHistoryFilters';
@@ -26,7 +26,7 @@ interface ChatHistoryStoreProps {
   liveChats: ChatEntry[];
   topicRevision: number;
   currentKb: KnowledgeBase | null;
-  subscribedKey: string;
+  joinedKey: string;
   children: ReactNode;
 }
 
@@ -42,7 +42,7 @@ interface ChatHistoryStoreProps {
  * shell's latest functions when called), so a row that takes them stays
  * memoised across every render of the shell.
  */
-export function ChatHistoryStore({ ref, host, liveChats, topicRevision, currentKb, subscribedKey, children }: ChatHistoryStoreProps) {
+export function ChatHistoryStore({ ref, host, liveChats, topicRevision, currentKb, joinedKey, children }: ChatHistoryStoreProps) {
   const { t } = useTheme();
   const toast = useToast();
   const { showConfirm } = useModalContext();
@@ -57,14 +57,15 @@ export function ChatHistoryStore({ ref, host, liveChats, topicRevision, currentK
   const { filters, set: setFilter, reset: resetFilters } = useHistoryFilters();
   const store = useAllChats({
     filters, openTopicId: host.openTopicId, sectionOf: host.sectionOf,
-    liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, subscribedKey,
+    liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, joinedKey,
   });
 
   useImperativeHandle(ref, () => ({ insertChat: store.insertChat, removeTopicChats: store.removeTopicChats }), [store.insertChat, store.removeTopicChats]);
 
-  // The latest of everything the actions call, read when an action runs.
+  // The latest of everything the actions call, read when an action runs. A layout effect, so it is
+  // current before the new screen can be clicked: retry chooses by the status on screen.
   const latest = useRef({ host, store, t, showConfirm });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { host, store, t, showConfirm };
   });
 
