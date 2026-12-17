@@ -34,7 +34,7 @@ import (
 // standard path's. An agent that cannot be built leaves nothing written and
 // the turn is answered on the standard path; once it started (start step
 // emitted) a failure ends the turn with an error frame; only a question turn
-// for which the model wrote nothing still gets the normal answer.
+// for which the model gave no answer still gets the normal one.
 // ---------------------------------------------------------------------------
 
 type topicAgentTurnKey struct{}
@@ -55,8 +55,8 @@ type topicAgentTurn struct {
 	// no_amounts.
 	check string
 	files int
-	// answeredNormally: the agent got no text from the model, and the turn got
-	// the normal answer.
+	// answeredNormally: the agent got no answer from the model, and the turn got
+	// the normal one.
 	answeredNormally bool
 }
 
@@ -324,11 +324,6 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 		wire := p
 		wire.chatCtx = &withRetrieved
 		emit(map[string]any{"sources": wire.wireSources()})
-	}
-	if stream.async == nil {
-		var cancel context.CancelFunc
-		genCtx, cancel = context.WithTimeout(genCtx, h.topicAgentTimeLimit(ctx))
-		defer cancel()
 	}
 	content := func(s string) { streamEmit(ai.StreamEvent{Content: s}) }
 	res, err := h.runTopicAgent(genCtx, ap, content, answerToolSteps(emit))

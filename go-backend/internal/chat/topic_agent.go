@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"google.golang.org/adk/v2/agent"
@@ -43,6 +44,12 @@ type TopicAgentDeps struct {
 	noTextLimit time.Duration
 	// modelFor replaces Models in tests.
 	modelFor func(ctx context.Context, kbID, reasoning string) (*adkbridge.Model, error)
+}
+
+// silenceLimits are the limits on the wait for a model's first byte and on its
+// silence after that.
+func (d TopicAgentDeps) silenceLimits() (first, idle time.Duration) {
+	return cmp.Or(d.firstByteLimit, topicAgentFirstByteLimit), cmp.Or(d.idleLimit, topicAgentIdleLimit)
 }
 
 // WithTopicAgent wires the topic agent's dependencies.
@@ -145,8 +152,8 @@ const (
 	// topicAgentIdleLimit ends a model call in which the provider sends
 	// nothing for that long after that. Thinking streams, so it is no limit on that.
 	topicAgentIdleLimit = 120 * time.Second
-	// topicAgentNoTextLimit ends a model call of a question turn that has shown
-	// no answer text for that long, whatever else it sends: one reply sent
+	// topicAgentNoTextLimit ends a model call of a question turn that shows no
+	// answer text for that long, whatever else it sends: one reply sent
 	// something invisible until the turn's time was up.
 	topicAgentNoTextLimit = 180 * time.Second
 	// topicAgentMaxToolArgBytes ends a model call of a question turn whose tool
@@ -184,10 +191,10 @@ var errTopicAgentNoAnswer = errors.New("chat: topic agent produced no answer")
 // errTopicAgentNoAnswer.
 var errTopicAgentNotStarted = errors.New("chat: topic agent not started")
 
-// errTopicAgentEmpty: the agent ran on a question turn, but the model wrote
-// nothing, also when it was asked once more. The turn may still be answered as
-// a normal one. It always comes with errTopicAgentNoAnswer.
-var errTopicAgentEmpty = errors.New("chat: topic agent got no text from the model")
+// errTopicAgentEmpty: the agent ran on a question turn, but the model gave no
+// answer, also when it was asked once more; at most a preamble was written. The
+// turn may still be answered as a normal one.
+var errTopicAgentEmpty = errors.New("chat: topic agent got no answer from the model")
 
 var errTopicAgentStepLimit = errors.New("chat: topic agent step limit reached")
 
@@ -195,15 +202,15 @@ var errTopicAgentStepLimit = errors.New("chat: topic agent step limit reached")
 // streams through content; each tool call becomes two trajectory events, the
 // call and its result. It returns errTopicAgentNoAnswer when it fails
 // without having written any text, and also errTopicAgentNotStarted
-// when it fails before the run starts (OnStart not called) or
-// errTopicAgentEmpty.
+// when it fails before the run starts (OnStart not called).
+// errTopicAgentEmpty says that a normal answer may follow.
 func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content func(string), step trajectoryEmit) (topicAgentResult, error) {
 	var res topicAgentResult
 	m, err := h.topicAgentModel(ctx, p.KbID, p.Reasoning)
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
-	m = m.StreamIdleLimit(cmp.Or(h.topicAgent.firstByteLimit, topicAgentFirstByteLimit), cmp.Or(h.topicAgent.idleLimit, topicAgentIdleLimit))
+	m = m.StreamIdleLimit(h.topicAgent.silenceLimits())
 	tools, err := h.topicAgentToolset(ctx, p.KbID, p.CodeTurn != nil, p.Files)
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
@@ -267,6 +274,13 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	respReal := false // the current model response wrote more than whitespace
 	separate := false // a blank line is owed before the next text
 	write := func(text string) {
+		if p.Questions && !respReal {
+			// Nothing shows before the first word of a reply, so one that is
+			// only whitespace stays empty for the caller, too.
+			if text = strings.TrimLeftFunc(text, unicode.IsSpace); text == "" {
+				return
+			}
+		}
 		if separate {
 			content("\n\n")
 			separate = false
@@ -314,7 +328,9 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		show(ev.Content, ev.Partial)
 	}
-	cut := errors.Is(runErr, adkbridge.ErrStreamCut) // only on a question turn
+	// Only on a question turn. A reply cut in its answer is not asked for again:
+	// a second answer would follow half of the first.
+	cut := errors.Is(runErr, adkbridge.ErrStreamCut) && !errors.Is(runErr, adkbridge.ErrAnswerCut)
 	if cut {
 		// The cut reply had no final response to close what it wrote.
 		separate = separate || respReal
@@ -343,9 +359,9 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 					show(resp.Content, resp.Partial)
 				}
 			}
-			if errors.Is(retryErr, adkbridge.ErrStreamCut) {
-				// Without text it counts as empty. With text only its tool
-				// arguments can have cut it, and they do not count here.
+			if errors.Is(retryErr, adkbridge.ErrStreamCut) && !errors.Is(retryErr, adkbridge.ErrAnswerCut) {
+				// Without text it counts as empty. With text it was cut in a
+				// tool call, which does not count here.
 				answered, retryErr = respReal, nil
 			}
 			silent = retryErr == nil && !answered
@@ -359,10 +375,10 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		runErr = errors.New("empty answer")
 	}
 	if runErr != nil {
+		if p.Questions && silent && ctx.Err() == nil {
+			runErr = fmt.Errorf("%w: %w", errTopicAgentEmpty, runErr)
+		}
 		if !wrote {
-			if p.Questions && silent && ctx.Err() == nil {
-				return res, fmt.Errorf("%w: %w: %w", errTopicAgentNoAnswer, errTopicAgentEmpty, runErr)
-			}
 			return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, runErr)
 		}
 		return res, fmt.Errorf("chat: topic agent: %w", runErr)

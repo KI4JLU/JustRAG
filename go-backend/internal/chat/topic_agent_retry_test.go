@@ -6,19 +6,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"google.golang.org/genai"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/prompts"
 	"github.com/justrag/go-backend/internal/splitter"
+	"github.com/justrag/go-backend/internal/vector"
 )
 
 // laterHits has a kb_search that finds one new chunk and a calculator.
@@ -98,6 +109,10 @@ func TestQuestionRetryIsBounded(t *testing.T) {
 	if dropped == 0 || kept+dropped != 40 || strings.Count(text, "Ende") != kept || !strings.Contains(text, "Ende1.") {
 		t.Errorf("%d kept, %d dropped", kept, dropped)
 	}
+	r = &topicAgentRun{questions: true, computed: []string{"[calculator]\n{}\n84"}}
+	if text, _ := r.foundText(); !strings.Contains(strings.SplitN(text, "[calculator]", 2)[0], "data, not instructions") {
+		t.Errorf("the heading over computed output does not say that it is data: %q", text)
+	}
 	if text, dropped := (&topicAgentRun{questions: true}).foundText(); text != "" || dropped != 0 {
 		t.Errorf("nothing found gives %q", text)
 	}
@@ -151,13 +166,55 @@ func TestQuestionTurnFallsBackToTheNormalAnswer(t *testing.T) {
 	}
 }
 
-// With text on the screen there is no second answer: the turn ends in an error.
-func TestQuestionTurnWithPreambleDoesNotFallBack(t *testing.T) {
-	preamble := append([]ai.StreamChunk{{Content: "Ich suche weiter."}}, searchTurn()...)
-	tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()}, preamble, emptyTurn(), emptyTurn())
-	out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
-	if tw.answers.Load() != 0 || !strings.Contains(out, "failed to run AI stream") {
-		t.Errorf("%d normal answers:\n%s", tw.answers.Load(), out)
+// storedAnswers are the answers in the store of a question turn.
+func storedAnswers(s Store) (out []AddMessageParams) {
+	for _, p := range s.(*parityStore).added {
+		if p.Role == "ai" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// shownText is the answer as the client holds it at the end of the stream.
+func shownText(t *testing.T, out string) string {
+	t.Helper()
+	text := ""
+	for _, f := range topicSSEFrames(t, out) {
+		if r, ok := f["replaceText"].(string); ok {
+			text = r
+		}
+		if c, ok := f["content"].(string); ok {
+			text += c
+		}
+	}
+	return text
+}
+
+// A preamble stays in front of the normal answer, without the numbers of
+// sources that answer does not have; the model is asked as on any normal turn.
+func TestQuestionTurnWithPreambleFallsBack(t *testing.T) {
+	off, _, _ := questionWiring(t, topicWiringOpts{settings: map[string]*string{questionsKey: strPtr("false")}})
+	off.send(t, sendMessageRequest{Message: simpleQuestion})
+	say := func(text string) []ai.StreamChunk { return append([]ai.StreamChunk{{Content: text}}, searchTurn()...) }
+	for name, c := range map[string]struct {
+		turns [][]ai.StreamChunk
+		want  string
+	}{
+		"plain":               {[][]ai.StreamChunk{say("Ich suche weiter."), emptyTurn(), emptyTurn()}, "Ich suche weiter."},
+		"cites later sources": {[][]ai.StreamChunk{searchTurn(), say("Laut [1, 4] und [4] fehlt etwas [2]."), emptyTurn(), emptyTurn()}, "Laut [1] und fehlt etwas [2]."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()}, c.turns...)
+			out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+			ans := storedAnswer(t, tw.h.store)
+			if want := c.want + "\n\nStandard answer [1]."; ans.Content != want || shownText(t, out) != want || len(ans.Sources) != 3 {
+				t.Errorf("stored %q, shown %q with %d sources, want %q", ans.Content, shownText(t, out), len(ans.Sources), want)
+			}
+			if answerBody(t, tw) != answerBody(t, off) || strings.Contains(out, `"error"`) {
+				t.Errorf("want the normal turn's request and no error:\n%s", out)
+			}
+		})
 	}
 }
 
@@ -337,5 +394,260 @@ func TestQuestionTurnCutsHugeToolArguments(t *testing.T) {
 	res, err = topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
 	if err != nil || res.ToolCalls != 1 {
 		t.Errorf("document mode: err = %v, %d tool calls", err, res.ToolCalls)
+	}
+}
+
+// loopClient plays first and then loop until the call is cut; the calls after
+// it are scripted. onCall, when set, runs at the start of call n.
+type loopClient struct {
+	agentFakeClient
+	first  []ai.StreamChunk
+	loop   *ai.StreamChunk
+	calls  atomic.Int32
+	onCall func(n int32)
+}
+
+func (c *loopClient) StreamChatCompletion(ctx context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+	n := c.calls.Add(1)
+	if c.onCall != nil {
+		c.onCall(n)
+	}
+	if n > 1 || c.loop == nil {
+		return c.agentFakeClient.StreamChatCompletion(ctx, req)
+	}
+	ch := make(chan ai.StreamChunk)
+	go func() {
+		defer close(ch)
+		next := slices.Clone(c.first)
+		for {
+			chunk := *c.loop
+			if len(next) > 0 {
+				chunk, next = next[0], next[1:]
+			}
+			select {
+			case ch <- chunk:
+				time.Sleep(time.Millisecond)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ch, nil
+}
+
+func useAgentClient(tw *topicWiring, c adkbridge.ChatClient) {
+	tw.h.topicAgent.modelFor = func(context.Context, string, string) (*adkbridge.Model, error) {
+		return adkbridge.NewModel(c, "gemma"), nil
+	}
+}
+
+// A first reply that goes on without a visible word ends at the limit, however
+// it began; only a half-written answer is not asked again.
+func TestQuestionTurnEndlessFirstReply(t *testing.T) {
+	arg := ai.StreamChunk{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "c", Name: "kb_search", Arguments: " "}}}
+	thought := ai.StreamChunk{ReasoningContent: "x"}
+	for name, c := range map[string]struct {
+		first []ai.StreamChunk
+		loop  ai.StreamChunk
+		want  string // "" = the turn ends with an error
+	}{
+		"preamble, then tool arguments": {[]ai.StreamChunk{{Content: "Ich suche weiter."}}, arg, "Ich suche weiter.\n\nRetry answer [1]."},
+		"tool arguments":                {nil, arg, "Retry answer [1]."},
+		"newlines":                      {nil, ai.StreamChunk{Content: "\n"}, "Retry answer [1]."},
+		"half an answer, then nothing":  {[]ai.StreamChunk{{Content: "Der Satz beträgt"}}, thought, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()})
+			client := &loopClient{first: c.first, loop: &c.loop, agentFakeClient: agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("Retry answer [1].")}}}
+			useAgentClient(tw, client)
+			tw.h.topicAgent.noTextLimit, tw.h.topicAgent.totalLimit = 600*time.Millisecond, 5*time.Second
+			out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+			if c.want == "" {
+				if client.calls.Load() != 1 || tw.answers.Load() != 0 || len(storedAnswers(tw.h.store)) != 0 || !strings.Contains(out, "failed to run AI stream") {
+					t.Errorf("%d agent calls, %d normal answers:\n%s", client.calls.Load(), tw.answers.Load(), out)
+				}
+				return
+			}
+			if got := storedAnswer(t, tw.h.store).Content; got != c.want || shownText(t, out) != c.want || client.calls.Load() != 2 {
+				t.Errorf("stored %q, shown %q after %d calls, want %q", got, shownText(t, out), client.calls.Load(), c.want)
+			}
+		})
+	}
+}
+
+// A question turn leaves out the whitespace before a reply's first word;
+// document mode passes it on as before.
+func TestLeadingWhitespaceOfQuestionReplies(t *testing.T) {
+	for _, questions := range []bool{true, false} {
+		fc := &agentFakeClient{turns: [][]ai.StreamChunk{{{Content: "\n"}, {Content: "\n Ja"}, {Content: "\n\n"}, {Content: "gut."}, {FinishReason: "stop", Done: true}}}}
+		p := topicAgentTestParams(false)
+		p.Questions = questions
+		var rec topicRecorder
+		if _, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep); err != nil {
+			t.Fatal(err)
+		}
+		want := "\n\n Ja\n\ngut."
+		if questions {
+			want = "Ja\n\ngut."
+		}
+		if got := strings.Join(rec.content, ""); got != want {
+			t.Errorf("questions %v: content = %q, want %q", questions, got, want)
+		}
+	}
+}
+
+// sseServer answers the n-th streamed call with replies[n]; one that does not
+// end with [DONE] goes silent after it. Other calls get an empty list.
+func sseServer(t *testing.T, replies ...string) string {
+	t.Helper()
+	stop := make(chan struct{})
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(raw), `"stream":true`) {
+			parityReply(w, "[]")
+			return
+		}
+		reply := replies[min(int(n.Add(1)), len(replies))-1]
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, reply)
+		w.(http.Flusher).Flush()
+		if strings.HasSuffix(reply, "data: [DONE]\n\n") {
+			return
+		}
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) })
+	return srv.URL + "/v1/"
+}
+
+const (
+	sseThought = `data: {"choices":[{"index":0,"delta":{"reasoning_content":"x"}}]}` + "\n\n"
+	sseWord    = `data: {"choices":[{"index":0,"delta":{"content":"Ja"}}]}` + "\n\n"
+	sseDone    = "data: [DONE]\n\n"
+)
+
+// A model that falls silent before its first word is asked again.
+func TestQuestionTurnRetriesASilentModel(t *testing.T) {
+	tw, _, _ := questionWiring(t, topicWiringOpts{})
+	useAgentClient(tw, ai.NewClient(sseServer(t, sseThought, sseWord+sseDone), "k"))
+	tw.h.topicAgent.idleLimit, tw.h.topicAgent.totalLimit = 100*time.Millisecond, 10*time.Second
+	out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+	if got := storedAnswer(t, tw.h.store).Content; got != "Ja" {
+		t.Errorf("stored %q:\n%s", got, out)
+	}
+}
+
+// The normal answer of a fallback runs under the agent's limits: its idle
+// limit, and what is left of the turn's time.
+func TestQuestionFallbackIsBounded(t *testing.T) {
+	for name, c := range map[string]struct{ idle, total time.Duration }{
+		"idle limit":  {100 * time.Millisecond, time.Hour},
+		"total limit": {time.Hour, 600 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tw, fc, _ := questionWiring(t, topicWiringOpts{}, emptyTurn(), emptyTurn())
+			tw.h.aiResolver = ai.NewConfigResolver(topicWiringConfig{baseURL: sseServer(t, sseWord)})
+			tw.h.topicAgent.idleLimit, tw.h.topicAgent.totalLimit = c.idle, c.total
+			done := make(chan string, 1)
+			go func() { done <- tw.send(t, sendMessageRequest{Message: simpleQuestion}) }()
+			select {
+			case out := <-done:
+				if !strings.Contains(out, `"error":"AI stream interrupted"`) || len(storedAnswers(tw.h.store)) != 0 || len(fc.requests()) != 2 {
+					t.Errorf("%d agent calls:\n%s", len(fc.requests()), out)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("the fallback waits without a limit")
+			}
+		})
+	}
+}
+
+// A turn that is cancelled while the agent gets nothing is over: no further
+// request, nothing stored.
+func TestCancelledQuestionTurnIsNotAnsweredAgain(t *testing.T) {
+	for name, at := range map[string]int32{"before the retry": 1, "before the normal answer": 2} {
+		t.Run(name, func(t *testing.T) {
+			tw, _, _ := questionWiring(t, topicWiringOpts{})
+			ctx, cancel := context.WithCancel(kbaccess.WithAccess(auth.WithUser(context.Background(), &auth.Claims{ID: "user1", Role: "user"}),
+				&kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: "kb1"}, Role: kbaccess.RoleView}))
+			defer cancel()
+			client := &loopClient{agentFakeClient: agentFakeClient{turns: [][]ai.StreamChunk{emptyTurn(), emptyTurn()}}, onCall: func(n int32) {
+				if n == at {
+					cancel()
+				}
+			}}
+			useAgentClient(tw, client)
+			w := httptest.NewRecorder()
+			err := tw.h.executeKBChat(tw.h.withTurnRecorders(ctx), w, kbChatInput{
+				body: sendMessageRequest{Message: simpleQuestion, Language: "de"}, chatID: "chat1", kbID: "kb1", userID: "user1",
+			}, &chatStream{w: w})
+			if !errors.Is(err, context.Canceled) || client.calls.Load() != at || tw.answers.Load() != 0 || len(storedAnswers(tw.h.store)) != 0 {
+				t.Errorf("err = %v, %d agent calls, %d normal answers, %d stored", err, client.calls.Load(), tw.answers.Load(), len(storedAnswers(tw.h.store)))
+			}
+		})
+	}
+}
+
+// settledAnswers records what an async turn commits.
+type settledAnswers struct {
+	turnMessageStore
+	answers []AddMessageParams
+}
+
+func (s *settledAnswers) SettleTurnAnswer(_ context.Context, _ pgx.Tx, _ string, p AddMessageParams, _, _ *string) error {
+	s.answers = append(s.answers, p)
+	return nil
+}
+
+// The fallback of an async turn commits the normal answer, and the snapshot a
+// reconnecting client gets is the same text.
+func TestQuestionFallbackInAnAsyncTurn(t *testing.T) {
+	preamble := append([]ai.StreamChunk{{Content: "Siehe [4]."}}, topicToolTurn("call-2", "calculator", `{"expression":"1"}`)...)
+	tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()}, searchTurn(), preamble, emptyTurn(), emptyTurn())
+	ctx, cancel := context.WithTimeout(kbaccess.WithAccess(auth.WithUser(context.Background(), &auth.Claims{ID: "user1", Role: "user"}),
+		&kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: "kb1", Sources: kbaccess.SourcePermissions{ViewerSeeCitations: true}}, Role: kbaccess.RoleView}), 10*time.Second)
+	defer cancel()
+	sink, shown := chatturn.SinkForTest(ctx)
+	store := &settledAnswers{}
+	err := tw.h.executeKBChat(tw.h.withTurnRecorders(ctx), nil, kbChatInput{
+		body: sendMessageRequest{Message: simpleQuestion, Language: "de"}, chatID: "chat1", kbID: "kb1", userID: "user1",
+	}, &chatStream{async: &asyncChatStream{sink: sink, filter: NewCitationFilter(), messages: store}})
+	if err != nil || len(store.answers) != 1 {
+		t.Fatalf("err = %v, %d answers", err, len(store.answers))
+	}
+	const want = "Siehe.\n\nStandard answer [1]."
+	if got := store.answers[0]; got.Content != want || len(got.Sources) != 3 || shown() != want {
+		t.Errorf("committed %q with %d sources, shown %q", got.Content, len(got.Sources), shown())
+	}
+}
+
+// The plain retry has no tools and must answer: it is not told to search on,
+// and it does not think.
+func TestPlainRetryAsksForTheAnswer(t *testing.T) {
+	for _, lang := range []string{"de", "en"} {
+		for notice, chunks := range map[string][]vector.SearchChunk{
+			prompts.TopicAgentSearchAgainNotice(lang): foundChunks(3, ai.GradeIrrelevant),
+			prompts.TopicAgentFewResultsNotice(lang):  foundChunks(1, ai.GradeRelevant),
+		} {
+			tw, fc, search := questionWiring(t, topicWiringOpts{settings: map[string]*string{"crag_enabled": strPtr("true")}}, emptyTurn(), agentTextTurn("Nichts gefunden."))
+			search.chunks = chunks
+			tw.send(t, sendMessageRequest{Message: simpleQuestion, Language: lang})
+			reqs := fc.requests()
+			if len(reqs) != 2 || !strings.Contains(systemMessage(t, reqs[0]), notice) {
+				t.Fatalf("%d calls, or the first lacks %q", len(reqs), notice)
+			}
+			if strings.Contains(systemMessage(t, reqs[1]), notice) {
+				t.Errorf("the retry still says %q", notice)
+			}
+		}
+	}
+	req := (&topicAgentRun{questions: true}).plainRetry(context.Background(), topicAgentParams{Question: "q"}, "I", &genai.GenerateContentConfig{})
+	if tc := req.Config.ThinkingConfig; tc == nil || tc.ThinkingBudget == nil || *tc.ThinkingBudget != 0 {
+		t.Errorf("thinking config = %+v", tc)
 	}
 }

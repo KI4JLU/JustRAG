@@ -27,7 +27,7 @@ import (
 // The standard path prepares the turn as always, up to the search results and
 // the stored question; answerQuestionWithTopicAgent then takes the place of the
 // answer call. The agent may answer at once, search again or compute. One that
-// cannot be built, or from which no text ever came, leaves the turn to the
+// cannot be built, or from which no answer came, leaves the turn to the
 // normal answer, with nothing searched or stored twice. The checks after the answer run as for a normal one, on
 // answerEvidence in place of the search context.
 // ---------------------------------------------------------------------------
@@ -35,8 +35,8 @@ import (
 // answerQuestionWithTopicAgent answers the prepared turn p with the topic
 // agent; ap brings the user, the file selection and the earlier outputs.
 // handled is false only when the agent could not be built: nothing was written
-// and p is unchanged. An agent that ran without a word is answered for inside
-// executeStreamingAnswer, from p's own chatCtx.
+// and p is unchanged. An agent that ran without an answer is answered for
+// inside executeStreamingAnswer, from p's own chatCtx.
 func (h *Handler) answerQuestionWithTopicAgent(ctx context.Context, stream *chatStream, p chatResponseParams, ap topicAgentParams) (handled bool, err error) {
 	started := time.Now()
 	if err := promoteTopicAgentTurn(ctx, stream); err != nil {
@@ -152,13 +152,19 @@ const questionRetryMaxTokens = 32_000
 // a plain conversation without any tool call or result, because a model that
 // still wants to search has answered such a history with nothing. instruction,
 // the turn's own, has the first search's sources; what was found and computed
-// later follows it, then the final block.
+// later follows it, then the final block. The model is asked not to think.
 func (r *topicAgentRun) plainRetry(ctx context.Context, p topicAgentParams, instruction string, cfg *genai.GenerateContentConfig) *model.LLMRequest {
 	found, dropped := r.foundText()
 	if dropped > 0 {
 		logctx.From(ctx).Info("chat.topic_agent.retry_trimmed", "chat_id", p.ChatID, "kb_id", p.KbID, "left_out", dropped)
 	}
+	// Nothing can be searched any more.
+	for _, lang := range []string{"de", "en"} {
+		instruction = strings.Replace(instruction, prompts.TopicAgentSearchAgainNotice(lang), "", 1)
+		instruction = strings.Replace(instruction, prompts.TopicAgentFewResultsNotice(lang), "", 1)
+	}
 	withSystem := *cfg
+	withSystem.ThinkingConfig = &genai.ThinkingConfig{ThinkingBudget: genai.Ptr(int32(0))}
 	withSystem.SystemInstruction = genai.NewContentFromText(instruction+found, genai.RoleUser)
 	req := &model.LLMRequest{Config: withoutTools(&withSystem, r.finalBlock())}
 	for _, e := range p.History {
