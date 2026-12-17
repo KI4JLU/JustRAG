@@ -214,3 +214,45 @@ func TestEmptyResponsesAreLogged(t *testing.T) {
 		t.Errorf("second line = %v", l)
 	}
 }
+
+// Question turns have their own limits: 6 calls with tools and 8 tool calls.
+// Document mode keeps 12 and 24.
+func TestTopicAgentLimitsPerMode(t *testing.T) {
+	for _, c := range []struct {
+		questions    bool
+		steps, calls int
+	}{{true, 6, 8}, {false, 12, 24}} {
+		p := topicAgentTestParams(false)
+		p.Questions = c.questions
+
+		// One tool call a step, until the tools are gone.
+		greedy := &greedyToolClient{}
+		var rec topicRecorder
+		res, err := topicAgentHandler(greedy, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+		if err != nil || res.Steps != c.steps+1 || res.ToolCalls != c.steps {
+			t.Errorf("questions %v: %d steps, %d calls, err %v; want %d steps with tools and one without", c.questions, res.Steps, res.ToolCalls, err, c.steps)
+		}
+		for i, r := range greedy.requests() {
+			if (len(r.Tools) > 0) != (i < c.steps) {
+				t.Errorf("questions %v: call %d offers %d tools", c.questions, i+1, len(r.Tools))
+			}
+		}
+
+		// More calls in one response than a turn has: the rest is refused, and
+		// the next model call has no tools.
+		var many []ai.StreamChunk
+		for i := range c.calls + 3 {
+			many = append(many, ai.StreamChunk{ToolCallDeltas: []ai.ToolCallDelta{{Index: i, ID: fmt.Sprint("m", i), Name: "kb_search", Arguments: `{"query":"x"}`}}})
+		}
+		many = append(many, ai.StreamChunk{FinishReason: "tool_calls", Done: true})
+		fc := &agentFakeClient{turns: [][]ai.StreamChunk{many, agentTextTurn("Ok.")}}
+		var rec2 topicRecorder
+		res, err = topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec2.onContent, rec2.onStep)
+		if err != nil || res.ToolCalls != c.calls || rec2.calls() != c.calls {
+			t.Errorf("questions %v: %d tool calls (%d shown), err %v, want %d", c.questions, res.ToolCalls, rec2.calls(), err, c.calls)
+		}
+		if reqs := fc.requests(); len(reqs) != 2 || len(reqs[1].Tools) != 0 {
+			t.Errorf("questions %v: the call after the limit still has tools", c.questions)
+		}
+	}
+}

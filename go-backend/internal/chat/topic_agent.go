@@ -132,6 +132,11 @@ const (
 	// topicAgentMaxToolCalls caps the tool calls of a turn: one response can
 	// ask for any number.
 	topicAgentMaxToolCalls = 24
+	// topicAgentQuestionMaxSteps and topicAgentQuestionMaxToolCalls take their
+	// place on a question turn: it starts from a full search, and turns that
+	// kept searching took minutes.
+	topicAgentQuestionMaxSteps     = 6
+	topicAgentQuestionMaxToolCalls = 8
 	// topicAgentFirstByteLimit ends a model call that gets no first byte: the
 	// request may be queued, and a long prompt takes its time.
 	topicAgentFirstByteLimit = 300 * time.Second
@@ -581,13 +586,22 @@ func (r *topicAgentRun) knownSource(c mcp.ResultChunk) (int, bool) {
 	return 0, false
 }
 
+// limits are the model calls that may use tools and the tool calls of the turn.
+func (r *topicAgentRun) limits() (steps, calls int) {
+	if r.questions {
+		return topicAgentQuestionMaxSteps, topicAgentQuestionMaxToolCalls
+	}
+	return topicAgentMaxSteps, topicAgentMaxToolCalls
+}
+
 // reserveCall takes a tool call out of the budget; false when the steps or
 // the calls are spent. One lock for both: ADK may run the tools of one
 // response concurrently.
 func (r *topicAgentRun) reserveCall() bool {
+	maxSteps, maxCalls := r.limits()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.modelCalls > topicAgentMaxSteps || r.toolCalls >= topicAgentMaxToolCalls {
+	if r.modelCalls > maxSteps || r.toolCalls >= maxCalls {
 		return false
 	}
 	r.toolCalls++
@@ -673,27 +687,28 @@ func (r *topicAgentRun) finalRetry(ctx context.Context) *model.LLMRequest {
 }
 
 // beforeModel counts the call and, with codeFirst, limits the first ones to
-// code_exec. Past topicAgentMaxSteps, or with topicAgentMaxToolCalls spent,
-// the call goes without tools and with finalBlock; a call
-// after step topicAgentMaxSteps+1 ends the run.
+// code_exec. Once the steps or the tool calls of limits are spent, the call
+// goes without tools and with finalBlock; only one call past the steps is made,
+// the next ends the run.
 func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+	maxSteps, maxCalls := r.limits()
 	r.mu.Lock()
 	r.modelCalls++
 	n := r.modelCalls
-	callsSpent := r.toolCalls >= topicAgentMaxToolCalls
+	callsSpent := r.toolCalls >= maxCalls
 	codeFirst := r.codeFirst && r.codeRuns == 0 && n <= topicAgentCodeFirstCalls
-	if n <= topicAgentMaxSteps+1 {
+	if n <= maxSteps+1 {
 		last := *req // before the config is replaced below
 		r.lastReq = &last
 	}
 	r.mu.Unlock()
 	switch {
-	case n > topicAgentMaxSteps+1:
+	case n > maxSteps+1:
 		r.mu.Lock()
 		r.modelCalls-- // not made
 		r.mu.Unlock()
 		return nil, errTopicAgentStepLimit
-	case n > topicAgentMaxSteps || callsSpent:
+	case n > maxSteps || callsSpent:
 		req.Config = withoutTools(req.Config, r.finalBlock())
 	case codeFirst:
 		req.Config = onlyCodeExec(req.Config)

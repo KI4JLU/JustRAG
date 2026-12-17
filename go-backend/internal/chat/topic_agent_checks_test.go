@@ -716,8 +716,9 @@ func TestQuestionTurnFinalBlock(t *testing.T) {
 - Say plainly what you could not find or check.`
 	for _, questions := range []bool{true, false} {
 		// The step limit, then an empty answer and its retry.
-		turns := make([][]ai.StreamChunk, 0, topicAgentMaxSteps+2)
-		for range topicAgentMaxSteps {
+		steps, _ := (&topicAgentRun{questions: questions}).limits()
+		turns := make([][]ai.StreamChunk, 0, steps+2)
+		for range steps {
 			turns = append(turns, topicToolTurn("c", "kb_search", `{"query":"x"}`))
 		}
 		fc := &agentFakeClient{turns: append(turns, emptyTurn(), agentTextTurn("Ok."))}
@@ -732,12 +733,12 @@ func TestQuestionTurnFinalBlock(t *testing.T) {
 			want, other = other, want
 		}
 		reqs := fc.requests()
-		if len(reqs) != topicAgentMaxSteps+2 {
+		if len(reqs) != steps+2 {
 			t.Fatalf("%d model calls", len(reqs))
 		}
 		for i, r := range reqs {
 			last := 0
-			if i >= topicAgentMaxSteps {
+			if i >= steps {
 				last = 1
 			}
 			if sys := r.Messages[0].Content; strings.Count(sys, want) != last || strings.Contains(sys, other) {
