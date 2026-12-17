@@ -11,6 +11,9 @@ name: Atlas board sync
 # It runs on every push (`synchronize`), so each head commit has a result.
 # A PR without an issue becomes a card of its own on the board.
 #
+# Job `assignee` is the required check "PR assignee": every PR has an assignee
+# (.github/scripts/pr-assignee-check.cjs).
+#
 # Needs the "Atlas board sync" GitHub App (Atlas issues write, org projects
 # write, pull requests and contents read) and, on the org or this repo:
 #   ATLAS_SYNC_APP_ID           the App's ID, as a variable or a secret
@@ -33,7 +36,7 @@ name: Atlas board sync
 
 on:
   pull_request_target:
-    types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft, closed]
+    types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft, closed, assigned, unassigned]
   pull_request_review:
     types: [submitted, dismissed]
 
@@ -131,4 +134,26 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           script: |
             const check = require('./.github/scripts/atlas-issue-link-check.cjs');
+            await check({ github, context, core });
+
+  # Required status check of the development and main rulesets (see `link`).
+  assignee:
+    name: PR assignee
+    if: github.event_name == 'pull_request_target'
+    concurrency:
+      group: pr-assignee-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const check = require('./.github/scripts/pr-assignee-check.cjs');
             await check({ github, context, core });

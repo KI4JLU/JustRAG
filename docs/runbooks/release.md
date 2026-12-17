@@ -115,10 +115,11 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
   approvals** (two people: a mandatory approval blocks every release while one
   of them is away — review is a habit, not a gate) and allowed merge methods
   = **merge** only; require status checks `go`, `web` (the `ci.yml` jobs) and
-  `Atlas issue link` (the release PR `development → main` is exempt).
+  `Atlas issue link` (the release PR `development → main` is exempt) and
+  `PR assignee`.
 - **`development`** (branch ruleset): restrict deletions, block force pushes,
   require a pull request before merging (0 approvals, merge method **merge**
-  only) and the status check `Atlas issue link`. Direct pushes are not
+  only) and the status checks `Atlas issue link` and `PR assignee`. Direct pushes are not
   possible, so the release-prep commit (step 5) and the back-merge (step 9) go
   through PRs.
 - **Release tags** (tag ruleset, target `v*`): restrict creations, updates

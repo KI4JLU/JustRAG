@@ -25,6 +25,7 @@ Refs KI4JLU/Atlas#123          partial work — moves the board status only
 No planning issue: <reason>    nothing to plan (CI, typo, dependency); the PR gets its own card
 ```
 
+- Every PR also needs an **assignee** (`gh pr create --assignee @me`); the required check **PR assignee** fails without one.
 - The required check **Atlas issue link** fails without one (drafts pass with a notice until they
   are ready for review; the release PR `development → main` and bots are exempt). A named issue
   must exist in Atlas.
