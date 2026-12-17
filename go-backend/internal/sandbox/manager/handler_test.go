@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -306,6 +307,44 @@ func TestRunnerHangs(t *testing.T) {
 		func(_ *fakeKube, h *handler) { h.maxRequest = 200 * time.Millisecond })
 	defer close(stop)
 	e.wantUnreachable(t)
+}
+
+// vanishedConn is a connection whose peer stopped answering after it took the
+// request: the keep-alive probes fail.
+type vanishedConn struct {
+	net.Conn
+	wrote chan struct{}
+	once  sync.Once
+}
+
+func (c *vanishedConn) Write(b []byte) (int, error) {
+	defer c.once.Do(func() { close(c.wrote) })
+	return len(b), nil
+}
+
+func (c *vanishedConn) Read([]byte) (int, error) {
+	<-c.wrote
+	return 0, &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+}
+
+// The kernel kills a gVisor sandbox as a whole when it runs out of memory. The
+// connection is then never closed.
+func TestRunnerVanishes(t *testing.T) {
+	logs := captureLogs(t)
+	e := newEnv(t, func(http.ResponseWriter, *http.Request) {}, func(_ *fakeKube, h *handler) {
+		dial := h.transport.DialContext
+		h.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			return &vanishedConn{Conn: conn, wrote: make(chan struct{})}, err
+		}
+	})
+	if status, body := do(t, e.request(t, t.Context(), strings.NewReader("x"))); status != 502 || !strings.Contains(body, `"crashed"`) {
+		t.Errorf("got %d %s, want 502 crashed", status, body)
+	}
+	e.wantDeleted(t, 1)
+	if !strings.Contains(logs.String(), "class=lost\n") {
+		t.Errorf("no class lost in the log:\n%s", logs)
+	}
 }
 
 func (e *env) wantUnreachable(t *testing.T) {
