@@ -231,9 +231,9 @@ func (h *AgentChatHandler) subagentTools(props *agentChatProps, actor string, of
 	if p != nil {
 		live = p.plugins
 	}
-	all := h.fileTools(p, actor, live, props.agent.ToolLevel)
+	all := h.fileTools(p, actor, live, props.agent.ToolLevel, props.results)
 	out = append(out, all...)
-	instruction = workspaceInstruction(all, true, false)
+	instruction = workspaceInstruction(all, true, false) + props.results.instruction(all)
 	if p == nil {
 		return out, instruction
 	}
@@ -316,7 +316,7 @@ func (h *AgentChatHandler) generalSubagent(ctx context.Context, props *agentChat
 		}
 		bound[i] = adkbridge.WithApproval(t, adkbridge.ApprovalNever)
 	}
-	budget := &toolCallBudget{max: maxSubagentToolCalls, todos: todos, child: true, progress: props.progress}
+	budget := &toolCallBudget{max: maxSubagentToolCalls, todos: todos, child: true, progress: props.progress, results: props.results}
 	child, err := llmagent.New(llmagent.Config{
 		Name:                 "general_purpose",
 		Description:          "Works on one delegated task.",
@@ -341,7 +341,7 @@ func (h *AgentChatHandler) generalSubagent(ctx context.Context, props *agentChat
 // The source numbering stays the answer's. A web tool that cannot be built
 // now is left out: the main agent's would carry its caps and URLs.
 func (h *AgentChatHandler) ownWebTools(ctx context.Context, props *agentChatProps, web *agentWebTurn, prompt string, tools []tool.Tool) []tool.Tool {
-	own := h.newWebTurn(props.agent, agentChatProps{language: props.language, book: web.book})
+	own := h.newWebTurn(props.agent, agentChatProps{language: props.language, book: web.book, results: props.results})
 	own.pdf, own.ownURLsOnly = web.pdf, true
 	work := subagentWorkFrom(ctx)
 	own.seed = func(ctx context.Context) ([]string, error) {

@@ -34,6 +34,8 @@ type WebSearchResultPage struct {
 	Index int
 	// Fetched, when set, is the fetch date line ("2026-12-14").
 	Fetched string
+	// Note, when set, is a line of ours after the page's block.
+	Note string
 }
 
 // WebSearchResults renders the web_search tool's result text: a header that
@@ -61,6 +63,9 @@ func WebSearchResults(pages []WebSearchResultPage) string {
 		}
 		fmt.Fprintf(&sb, "\n[%d]\n<<<\nURL: %s\nTitle: %s%s\n\n%s\n>>>\n", n,
 			defangWebFence(p.URL), defangWebFence(p.Title), fetched, defangWebFence(p.Content))
+		if p.Note != "" {
+			sb.WriteString(p.Note + "\n")
+		}
 	}
 	return sb.String()
 }

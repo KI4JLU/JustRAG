@@ -172,3 +172,4 @@ What each notable migration adds. Keep this table current when adding one.
 | 0141 | Adds `harness_plugins.platform_key`: the folder name of a skill that ships with Atlas (`internal/agentplugin/platform`), unique, NULL for every other plugin. The server writes these rows at startup. |
 | 0142 | Data: raises `chat_turn_max_runtime_agent_seconds` from its old default 1200 to 3600; another value stays. |
 | 0143 | Adds `chats.turn_revision_floor`: the highest completion revision of a turn a retry removed, so revisions never go back. Catalog-only, no backfill. |
+| 0144 | Creates `harness_saved_results`: one small row per agent tool result whose full text is kept in the object storage (`agent-results/`). `chat_id` is `ON DELETE SET NULL` on purpose: such a row marks a file that is still to be deleted (`internal/agentresults`). |

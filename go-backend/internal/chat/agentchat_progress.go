@@ -274,7 +274,7 @@ func (b *toolCallBudget) afterModel(_ agent.Context, resp *model.LLMResponse, _ 
 
 // afterTool caps the result and notes a repeated one.
 func (b *toolCallBudget) afterTool(ctx agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
-	out, outErr := capAgentToolResult(ctx, t, args, result, err)
+	out, outErr := capAgentToolResult(ctx, t, args, result, err, b.results)
 	if b.progress != nil && outErr == nil && out != nil {
 		if run := subagentRunFrom(ctx); b.child && run != nil {
 			run.callEnded(ctx, ctx.FunctionCallID(), t.Name(), out)
@@ -296,7 +296,7 @@ func (b *toolCallBudget) noteRepeat(ctx context.Context, t tool.Tool, args, resu
 	if msg := result["error"]; msg == repeatRefusedText || msg == wrapUpToolText || errors.Is(err, tool.ErrConfirmationRequired) {
 		return out, outErr
 	}
-	if n := b.repeats.ran(t.Name(), args, out, outErr); n >= repeatNotice && out != nil {
+	if n := b.repeats.ran(t.Name(), args, b.results.withoutPaths(out), outErr); n >= repeatNotice && out != nil {
 		out = maps.Clone(out)
 		out["notice"] = fmt.Sprintf(repeatNoticeText, n)
 	}

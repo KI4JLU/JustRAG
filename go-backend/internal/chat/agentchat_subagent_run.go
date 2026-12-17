@@ -74,6 +74,9 @@ type subagentTurn struct {
 	slots     chan struct{}
 	web       *agentWebTurn // the main agent's: the source book
 	progress  *turnProgress // nil saves nothing for a retry
+	// results and batchBytes bound the parallel results of one step (fitBatch).
+	results    *savedResults
+	batchBytes int
 }
 
 // newSubagentTurn keeps its counts in web's, which a pause checkpoints.
@@ -201,7 +204,7 @@ func subagentFailure(status, msg, partial string) map[string]any {
 // session is in memory and dropped: nothing of the child reaches the chat's
 // history but its result.
 func (r *subagentRun) run(ctx context.Context, userID string, child agent.Agent, prompt string) (text string, err error) {
-	sessions := session.InMemoryService()
+	sessions := batchSessions{Service: session.InMemoryService(), results: r.turn.results, budget: r.turn.batchBytes}
 	rn, err := runner.New(runner.Config{AppName: agentChatApp, Agent: child, SessionService: sessions})
 	if err != nil {
 		return "", fmt.Errorf("sub-agent runner: %w", err)
@@ -226,7 +229,8 @@ func (r *subagentRun) run(ctx context.Context, userID string, child agent.Agent,
 			if c.Role == genai.RoleUser && !hasResponse(c) {
 				ev.Author = "user"
 			}
-			if err := sessions.AppendEvent(ctx, created.Session, ev); err != nil {
+			// As saved: they were fitted when they were new.
+			if err := sessions.Service.AppendEvent(ctx, created.Session, ev); err != nil {
 				return "", fmt.Errorf("restore sub-agent: %w", err)
 			}
 		}

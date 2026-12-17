@@ -133,8 +133,11 @@ func workspaceWriteTools(w *agentWorkspace, level func(string) ToolLevel) []tool
 // plugins, and Write, Edit and Bash on the workspace. actor names the agent
 // in the skill_load events (Atlas, a plugin sub-agent, any later kind of
 // agent); p may be nil when no plugin is available.
-func (h *AgentChatHandler) fileTools(p *pluginTurn, actor string, plugins []livePlugin, level func(string) ToolLevel) []tool.Tool {
+func (h *AgentChatHandler) fileTools(p *pluginTurn, actor string, plugins []livePlugin, level func(string) ToolLevel, results *savedResults) []tool.Tool {
 	space := agentFileSpace{}
+	if results != nil {
+		space[resultsRoot] = results
+	}
 	if p != nil {
 		if tree := newSkillTree(p, actor, plugins); !tree.empty() {
 			space[skillsRoot] = tree

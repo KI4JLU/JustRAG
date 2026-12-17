@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/justrag/go-backend/internal/agentresults"
 	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
@@ -794,6 +795,9 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 				return err
 			}
 			workspaceOmitted = !copied
+			if err := agentresults.CopyTx(ctx, tx, userID, chatID, row.ID); err != nil {
+				return err
+			}
 		}
 		out = &BranchResult{ChatRow: toChatRow(*row), WorkspaceOmitted: workspaceOmitted}
 		if len(newIDs) > 0 {

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/admineval"
+	"github.com/justrag/go-backend/internal/agentresults"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/canonicalize"
 	"github.com/justrag/go-backend/internal/cascade"
@@ -667,6 +668,7 @@ func RunWorker(cfg *config.Config) error {
 			AgentRunExpirer:        adkbridge.NewRunStore(db.Main, 24*time.Hour),
 			BM25StatsRefresher:     bm25Refresher,
 			RagasStore:             ragasStore,
+			AgentResultSweeper:     agentresults.New(db.Main, stor),
 			NotificationPruner:     notifications.NewStore(db.Main),
 			FileFinished:           notifyProducers.FileFinished,
 			// Read per pass, not once here: retention is a knob an operator

@@ -113,6 +113,12 @@ type MaintenanceConfig struct {
 	// FileFinished is told about every file the stuck-file sweep marks as
 	// error (nil: nobody is notified).
 	FileFinished FileFinishedFunc
+	// AgentResultSweeper deletes saved agent tool results that expired or
+	// lost their chat (agentresults.Store.Sweep), hourly. Nil disables the loop.
+	AgentResultSweeper interface {
+		Sweep(context.Context) (int, error)
+	}
+
 	// NotificationPruner deletes notifications past their retention
 	// (notifications.PGStore.Prune). Nil disables the loop.
 	NotificationPruner interface {
@@ -368,6 +374,23 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 					return
 				case <-ticker.C:
 					expireAgentRuns(ctx, cfg.AgentRunExpirer)
+				}
+			}
+		})
+	}
+
+	// Saved agent results: first pass 3 min after start, then hourly.
+	if cfg.AgentResultSweeper != nil {
+		launch("agent_results_sweep", func() {
+			timer := time.NewTimer(3 * time.Minute)
+			defer timer.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+					sweepAgentResults(ctx, cfg.AgentResultSweeper)
+					timer.Reset(time.Hour)
 				}
 			}
 		})
@@ -893,6 +916,21 @@ func collectExistingFileIDs(ctx context.Context, mainDB *pgxpool.Pool, fileIDs [
 		existing[id] = true
 	}
 	return existing, rows.Err()
+}
+
+func sweepAgentResults(ctx context.Context, s interface {
+	Sweep(context.Context) (int, error)
+}) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	n, err := s.Sweep(ctx)
+	if err != nil {
+		slog.Warn("maintenance: agent result sweep failed", "error", err, "deleted", n)
+		return
+	}
+	if n > 0 {
+		slog.Info("maintenance: deleted saved agent results", "deleted", n)
+	}
 }
 
 // pruneNotifications runs one retention pass, bounded so a slow delete
