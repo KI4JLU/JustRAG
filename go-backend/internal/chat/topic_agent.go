@@ -387,8 +387,8 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// half answer is on the screen. A reply cut after it streamed fails.
 	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && held.Len() > 0
 	endHold(runErr == nil)
-	// Only on a question turn. A reply cut in its answer is not asked for again:
-	// a second answer would follow half of the first.
+	// Only on a question turn. A reply cut in its answer once that was shown is
+	// not asked for again: a second answer would follow half of the first.
 	cut := errors.Is(runErr, adkbridge.ErrStreamCut) && !errors.Is(runErr, adkbridge.ErrAnswerCut) || heldCut
 	if cut {
 		// The cut reply had no final response to close what it wrote.
