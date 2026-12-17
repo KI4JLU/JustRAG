@@ -4,8 +4,6 @@ import {
     InputGroupAddon, PromptInput, PromptInputActionAddAttachments, PromptInputActionMenu, PromptInputActionMenuContent,
     PromptInputActionMenuTrigger, PromptInputAdaptiveTextarea, PromptInputSubmit,
 } from '@ki4jlu/design-system';
-import { useOptionalSiteConfigs } from '../../../contexts/AuthContext';
-import { chatPlaceholderFor } from '../../../utils/systemNames';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { useComposerNotch } from '../../../hooks/useComposerNotch';
 
@@ -17,7 +15,7 @@ import { useComposerNotch } from '../../../hooks/useComposerNotch';
  */
 export function ComposerPreview({ fileCount, defaultValue = '' }: { fileCount?: number; /** A prefilled instruction. */ defaultValue?: string }) {
     const { t } = useTheme();
-    const chatPlaceholder = chatPlaceholderFor(t('chatPlaceholder'), useOptionalSiteConfigs());
+    const chatPlaceholder = t('chatPlaceholder');
     const { notch, observeNotch } = useComposerNotch();
     const [text, setText] = useState(defaultValue);
     return (

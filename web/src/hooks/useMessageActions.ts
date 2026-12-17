@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import type { Message } from '../types';
+import type { FeedbackDetails, Message } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
@@ -15,7 +15,7 @@ export interface MessageActionHandlers {
     onEdit?: () => void;
     onFork?: () => void;
     onRegenerate?: () => void;
-    onFeedback?: (feedback: 'positive' | 'negative' | null, comment?: string) => void;
+    onFeedback?: (feedback: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => void;
     onViewGraph?: () => void;
     contentRef?: RefObject<HTMLDivElement | null>;
 }

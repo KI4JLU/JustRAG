@@ -139,7 +139,8 @@ func diff(a, b Snapshot, lang string, categoryName func(*string) string) []Chang
 		switch {
 		case !ok:
 			out = append(out, Change{Area: AreaBehavior, Field: "customRole", Added: sp(r.Name)})
-		case old.Name != r.Name || old.Prompt != r.Prompt || old.Description != r.Description || old.Icon != r.Icon:
+		case old.Name != r.Name || old.Prompt != r.Prompt || old.Description != r.Description || old.Icon != r.Icon ||
+			old.RequiresReasoning != r.RequiresReasoning:
 			out = append(out, Change{Area: AreaBehavior, Field: "customRoleEdited", Ref: r.Name})
 		}
 	}
@@ -165,7 +166,7 @@ func diff(a, b Snapshot, lang string, categoryName func(*string) string) []Chang
 			role = kbbehavior.RoleName(va.behavior, roleID, lang)
 		}
 		inRole := func(s string) string { return s + " (" + role + ")" }
-		sa, sb := kbbehavior.RulesFor(va.behavior, roleID), kbbehavior.RulesFor(vb.behavior, roleID)
+		sa, sb := kbbehavior.RulesFor(va.behavior, roleID, lang), kbbehavior.RulesFor(vb.behavior, roleID, lang)
 		for _, id := range kbbehavior.RuleIDs() {
 			value(AreaBehavior, "rule", inRole(kbbehavior.RuleLabel(id, lang)), kbbehavior.RuleState(sa, id, lang), kbbehavior.RuleState(sb, id, lang))
 		}

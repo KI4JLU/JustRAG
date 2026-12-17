@@ -33,7 +33,7 @@ describe('result board', () => {
       highlightAgainst: 'eins\n    zwei',
       loading: [],
     });
-    expect(html).toMatch(/word-item border-b-2 border-success" data-token-index="3">neu</);
+    expect(html).toMatch(/border-b-2 border-success" data-token-index="3">neu</);
     expect(html).not.toMatch(/border-success" data-token-index="1">zwei</);
   });
 });

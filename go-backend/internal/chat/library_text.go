@@ -334,25 +334,13 @@ type parseFailure struct{ err error }
 func (e *parseFailure) Error() string { return e.err.Error() }
 
 func (s *LibraryTextSource) parseBlob(ctx context.Context, p parser.Parser, uf *userfiles.UserFile) (*parser.ParseResult, error) {
-	rc, err := s.stor.ReadFileStream(ctx, uf.StoragePath)
+	path, n, err := s.spool(ctx, uf)
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
-	tmp, err := os.CreateTemp("", "libtext-*"+filepath.Ext(uf.Name))
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmp.Name())
-	n, err := io.Copy(tmp, rc)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return nil, err
-	}
+	defer os.Remove(path)
 	res, err := p.Parse(ctx, parser.ParseContext{
-		FilePath: tmp.Name(),
+		FilePath: path,
 		FileName: uf.Name,
 		MimeType: uf.Mime,
 		FileSize: n,
@@ -361,6 +349,52 @@ func (s *LibraryTextSource) parseBlob(ctx context.Context, p parser.Parser, uf *
 		return nil, &parseFailure{err: err}
 	}
 	return res, nil
+}
+
+// spool copies uf's blob to a temporary file, which the caller removes.
+func (s *LibraryTextSource) spool(ctx context.Context, uf *userfiles.UserFile) (path string, size int64, err error) {
+	rc, err := s.stor.ReadFileStream(ctx, uf.StoragePath)
+	if err != nil {
+		return "", 0, err
+	}
+	defer rc.Close()
+	tmp, err := os.CreateTemp("", "libtext-*"+filepath.Ext(uf.Name))
+	if err != nil {
+		return "", 0, err
+	}
+	n, err := io.Copy(tmp, rc)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", 0, err
+	}
+	return tmp.Name(), n, nil
+}
+
+// LayoutText returns the text of the PDF uf with its printed lines
+// (parser.PDFLayoutText); "" for another file type and for a scan. It is not
+// cached and takes a parse slot like Text, but ends with ctx. uf must already
+// have been fetched owner-scoped by the caller.
+func (s *LibraryTextSource) LayoutText(ctx context.Context, uf *userfiles.UserFile) (string, error) {
+	if s == nil || s.stor == nil || uf == nil || !(&parser.PDFParser{}).CanParse(uf.Mime, strings.ToLower(uf.Name)) {
+		return "", nil
+	}
+	if s.sem != nil {
+		select {
+		case s.sem <- struct{}{}:
+			defer func() { <-s.sem }()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	path, _, err := s.spool(ctx, uf)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(path)
+	return parser.PDFLayoutText(ctx, path)
 }
 
 // OwnLibraryFile resolves a library file owner-scoped (*userfiles.PGStore).
