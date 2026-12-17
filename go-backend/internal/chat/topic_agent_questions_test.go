@@ -914,16 +914,56 @@ func TestTopicAgentQuestionsAsyncPromotes(t *testing.T) {
 	}
 }
 
+// failFirstSearch fails its first search, like a transient error of the
+// orchestrator's own search; the search that follows works.
+type failFirstSearch struct {
+	*questionSearch
+	once sync.Once
+}
+
+func (s *failFirstSearch) Search(ctx context.Context, kb, query string, n int, o vector.SearchOptions) (*vector.SearchResult, error) {
+	failed := false
+	s.once.Do(func() { failed = true })
+	if failed {
+		return nil, errors.New("transient search error")
+	}
+	return s.questionSearch.Search(ctx, kb, query, n, o)
+}
+
 // A prefer rule that could not apply (its orchestrator is off) leaves its
-// near-miss in the trajectory also when the agent then answers.
+// near-miss in the trajectory exactly once: live or buffered, when the agent
+// is chosen directly and when an orchestrator that sent it fails first.
 func TestTopicAgentQuestionsKeepsPolicyFallthroughEvent(t *testing.T) {
-	prefer := map[string]*string{"chat_orchestrator_policy": strPtr(`[{"when":{},"orchestrator":"supervisor","mode":"prefer"}]`)}
-	tw, fc, _ := questionWiring(t, topicWiringOpts{complex: true, settings: prefer})
-	out := tw.send(t, sendMessageRequest{Message: complexQuestion})
-	if len(fc.requests()) == 0 {
-		t.Fatalf("the agent did not answer:\n%s", out)
+	const event = "prefer rule matched but supervisor is disabled"
+	for _, live := range []bool{false, true} {
+		for _, failing := range []bool{false, true} {
+			settings := map[string]*string{
+				"chat_orchestrator_policy":    strPtr(`[{"when":{},"orchestrator":"supervisor","mode":"prefer"}]`),
+				"chat_sse_early_open_enabled": strPtr(boolStr(live)),
+			}
+			message := complexQuestion
+			if failing {
+				settings["chat_longcontext_enabled"] = strPtr("true")
+				message = "Fasse alle Dokumente zu den Regeln der Abteilungen zusammen"
+			}
+			tw, fc, search := questionWiring(t, topicWiringOpts{complex: true, settings: settings})
+			if failing {
+				tw.h.searchService = &failFirstSearch{questionSearch: search}
+			}
+			out := tw.send(t, sendMessageRequest{Message: message})
+			if len(fc.requests()) == 0 {
+				t.Fatalf("live %v, failing %v: the agent did not answer:\n%s", live, failing, out)
+			}
+			if got := strings.Count(out, event); got != 1 {
+				t.Errorf("live %v, failing %v: event shown %d times, want once:\n%s", live, failing, got, out)
+			}
+		}
 	}
-	if got := strings.Count(out, "prefer rule matched but supervisor is disabled"); got != 1 {
-		t.Errorf("fallthrough event shown %d times, want once:\n%s", got, out)
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
 	}
+	return "false"
 }

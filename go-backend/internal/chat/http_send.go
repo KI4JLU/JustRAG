@@ -687,10 +687,11 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 		}, nil)
 	}
 	// A prefer rule that could not apply is shown by tryDeepChat in its own
-	// buffer; when the agent takes the turn that buffer is not used, so the
-	// event goes into this path's buffer. Only with agentQuestions, so every
-	// other turn stays as it is.
-	if deepChatAttempted && agentQuestions && turnPol.gate.Matched && !turnPol.gate.Applied {
+	// buffer; when the agent takes the turn, or an orchestrator that sent it
+	// fails, that buffer is not used, so the event goes into this path's
+	// buffer, unless a live frame already carried it. Only with
+	// agentQuestions, so every other turn stays as it is.
+	if deepChatAttempted && agentQuestions && turnPol.gate.Matched && !turnPol.gate.Applied && !stream.policyNearMissSent {
 		idx := turnPol.gate.RuleIndex
 		emitTrajectory(collectEmit, TrajectoryEvent{
 			Stage:      "orchestrator_policy",
@@ -1120,6 +1121,9 @@ func (h *Handler) tryDeepChat(
 			Mode:       policyDec.Mode,
 			PolicyRule: &idx,
 		}, nil)
+		if !policyDec.Applied && stream.live {
+			stream.policyNearMissSent = true
+		}
 	}
 
 	// The `considered` denominator for rag_longcontext_route_total: the
