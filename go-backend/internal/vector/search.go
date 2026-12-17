@@ -870,7 +870,7 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 		altQueries, mqErr := ai.GenerateMultiQueriesWithModel(mqCtx, s.aiResolver, finalQuery, kbID, lang, opts.ModelOverride)
 		cancelMQ()
 		if mqErr != nil {
-			logctx.From(ctx).Warn("rag.multi_query.failed", "error", mqErr)
+			logHelperFailure(ctx, "rag.multi_query.failed", mqErr)
 		}
 		if len(altQueries) > 0 {
 			extraLists = s.runMultiQuerySearches(
@@ -900,10 +900,7 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 		observability.StepBackSeconds.Observe(time.Since(sbStart).Seconds())
 		switch {
 		case sbErr != nil:
-			logctx.From(ctx).Warn("step-back: LLM failed",
-				"error", sbErr,
-				"duration_ms", time.Since(sbStart).Milliseconds(),
-			)
+			logHelperFailure(ctx, "rag.stepback.failed", sbErr)
 			observability.RecordStepBackDecision("llm_error")
 		case stepBackQuery == "":
 			observability.RecordStepBackDecision("empty_output")
@@ -1538,6 +1535,13 @@ func (s *SearchService) runPrimarySearches(
 // common 3-4 alt-query case fully.
 const multiQueryConcurrency = 5
 
+// logHelperFailure logs a failed query helper without the error itself: a
+// provider may echo the question in its answer (ai.FailureClass).
+func logHelperFailure(ctx context.Context, msg string, err error) {
+	class, status := ai.FailureClass(err)
+	logctx.From(ctx).Warn(msg, "failure", class, "upstream_status", status)
+}
+
 // hypotheticalOr is the text the vector search embeds: with HyDE on, a
 // hypothetical answer to query, otherwise (and when the model gives none) query
 // itself.
@@ -1549,7 +1553,7 @@ func (s *SearchService) hypotheticalOr(ctx context.Context, query, kbID, lang st
 	defer cancel()
 	hypo, err := ai.GenerateHypotheticalAnswerWithModel(hydeCtx, s.aiResolver, query, kbID, lang, opts.ModelOverride)
 	if err != nil {
-		logctx.From(ctx).Warn("rag.hyde.failed", "error", err)
+		logHelperFailure(ctx, "rag.hyde.failed", err)
 	}
 	if err != nil || hypo == "" {
 		return query
