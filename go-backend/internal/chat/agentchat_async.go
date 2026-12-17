@@ -494,7 +494,8 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 			}
 		}()
 	}
-	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, hooks, true)
+	// The scope: a retry's restored results are fitted and saved here.
+	runner, err := h.runner(adkbridge.WithScope(ctx, sc), sc.KBID, reader, retriever, props, hooks, true)
 	if err != nil {
 		return fmt.Errorf("build detached agent: %w", err)
 	}

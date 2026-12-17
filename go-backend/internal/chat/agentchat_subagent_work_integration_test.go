@@ -48,7 +48,8 @@ func resumeCall(id, resume, prompt string) ai.ToolCallDelta {
 
 // startAndCrash runs the question until search hangs and a2 has finished its
 // other searches, and kills the turn as the sweep does for a server that is gone.
-func startAndCrash(t *testing.T, f *asyncAgentFixture, search *hangingSearch, finished int) {
+// The results of a1 and of the calls in saved are kept by then.
+func startAndCrash(t *testing.T, f *asyncAgentFixture, search *hangingSearch, finished int, saved ...string) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
@@ -60,9 +61,10 @@ func startAndCrash(t *testing.T, f *asyncAgentFixture, search *hangingSearch, fi
 	case <-time.After(10 * time.Second):
 		t.Fatal("the third search never started")
 	}
+	saved = append(saved, "a1")
 	require.Eventually(t, func() bool {
-		return f.pool.QueryRow(t.Context(), `SELECT c.id::text FROM chats c WHERE c.user_id=$1 AND EXISTS(
-			SELECT 1 FROM harness_plugin_events e WHERE e.chat_id=c.id AND e.kind=$2 AND e.details->>'call_id'='a1')`, f.userID, toolResultKind).Scan(&f.chatID) == nil
+		return f.pool.QueryRow(t.Context(), `SELECT c.id::text FROM chats c WHERE c.user_id=$1 AND $4=(
+			SELECT count(DISTINCT e.details->>'call_id') FROM harness_plugin_events e WHERE e.chat_id=c.id AND e.kind=$2 AND e.details->>'call_id'=ANY($3))`, f.userID, toolResultKind, saved, len(saved)).Scan(&f.chatID) == nil
 	}, 10*time.Second, 20*time.Millisecond)
 	// B's other searches are saved and shown as well.
 	require.Eventually(t, func() bool {
@@ -425,5 +427,65 @@ func TestResumeOfACompleteReport(t *testing.T) {
 			require.Equal(t, subagentMoreText+"\n\n"+tc.prompt, texts[len(texts)-1])
 			require.Contains(t, fmt.Sprint(asked.Load().Messages), "report beta")
 		})
+	}
+}
+
+// longHangingSearch is a hangingSearch with pages that fill a tool result.
+type longHangingSearch struct{ *hangingSearch }
+
+func (s longHangingSearch) SearchWith(ctx context.Context, query string, o research.SearchOptions) ([]research.WebPage, error) {
+	pages, err := s.hangingSearch.SearchWith(ctx, query, o)
+	for i := range 4 {
+		if err == nil {
+			pages = append(pages, research.WebPage{URL: fmt.Sprintf("https://example.org/%s/%d", query, i), Title: query,
+				Content: truncateBytes(strings.Repeat("Filler text of the page.\n", 2000), o.MaxBytes), FetchedAt: time.Now()})
+		}
+	}
+	return pages, err
+}
+
+// Oracle: parallel results share one budget (fitBatch), also when a crash left
+// each of them saved on its own: the retry's first request and the resumed
+// sub-agent's keep to it, and name the files with the full texts.
+func TestRetryFitsRestoredResults(t *testing.T) {
+	search := &hangingSearch{query: "b3", started: make(chan struct{})}
+	model := &subagentModel{}
+	model.turns = [][]ai.StreamChunk{
+		toolCalls(agentCall("a1", "Thema A", "alpha"), agentCall("a2", "Thema B", "beta"), childSearch("w1", "m1"), childSearch("w2", "m2")),
+		toolCalls(resumeCall("a3", "a2", "")),
+		agentTextTurn("Both."),
+	}
+	var resumed atomic.Pointer[ai.ChatRequest]
+	model.child = func(_ context.Context, prompt string, step int, req ai.ChatRequest) []ai.StreamChunk {
+		switch {
+		case prompt == "alpha":
+			return agentTextTurn("report alpha " + strings.Repeat("a long finding ", 1200))
+		case step == 0:
+			return toolCalls(childSearch("s1", "b1"), childSearch("s2", "b2"), childSearch("s3", "b3"))
+		}
+		resumed.CompareAndSwap(nil, &req)
+		return agentTextTurn("report beta")
+	}
+	set := withResults(t, longHangingSearch{search}, nil)
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: model.stream}, func(d *AgentChatDeps) { set(d) })
+	startAndCrash(t, f, search, 2, "w1", "w2")
+
+	resp, wire := retryAnswer(t, f, chatMessages(t, f)[1].ID)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	require.NotNil(t, resumed.Load(), "the sub-agent started over")
+	for name, tc := range map[string]struct {
+		req ai.ChatRequest
+		cut int
+	}{"main agent": {model.requests()[1], 3}, "sub-agent": {*resumed.Load(), 2}} {
+		total, files := 0, 0
+		for _, m := range tc.req.Messages {
+			if m.Role == "tool" {
+				total += len(m.Content)
+				files += strings.Count(m.Content, "parallel results were too long together. Full text: "+resultsDir)
+			}
+		}
+		require.LessOrEqual(t, total, minBatchBytes, name)
+		require.Greater(t, total, minBatchBytes*3/4, name)
+		require.Equal(t, tc.cut, files, name)
 	}
 }

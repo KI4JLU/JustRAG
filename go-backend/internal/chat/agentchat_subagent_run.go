@@ -231,8 +231,8 @@ func (r *subagentRun) run(ctx context.Context, userID string, child agent.Agent,
 			if c.Role == genai.RoleUser && !hasResponse(c) {
 				ev.Author = "user"
 			}
-			// As saved: they were fitted when they were new.
-			if err := sessions.Service.AppendEvent(ctx, created.Session, ev); err != nil {
+			// Each result was saved as its call ended, before the batch was fitted.
+			if err := sessions.AppendEvent(ctx, created.Session, ev); err != nil {
 				return "", fmt.Errorf("restore sub-agent: %w", err)
 			}
 		}

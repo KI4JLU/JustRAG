@@ -53,6 +53,8 @@ type agentRetry struct {
 	// continues: the run had done something worth keeping. Without it the
 	// question is simply asked again.
 	continues bool
+	// newRunID is the run that took the failed one's events over.
+	newRunID string
 }
 
 // claimFailedRun checks, under the admission lock, that answerID is the failed
@@ -133,6 +135,7 @@ func (r *agentRetry) takeOver(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope
 		if err := appendClosing(ctx, tx, sc.UserID, chatID, r.runID, events, closing); err != nil {
 			return err
 		}
+		r.newRunID = runID
 		if _, err := tx.Exec(ctx, `UPDATE adk_events SET body=jsonb_set(body, ARRAY['customMetadata','`+adkbridge.SessionRunMetadata+`'], to_jsonb($5::text))
 			WHERE app_name=$1 AND user_id=$2 AND session_id=$3 AND `+eventRunSQL+`=$4`, agentChatApp, sc.UserID, chatID, r.runID, runID); err != nil {
 			return fmt.Errorf("take over failed run: %w", err)
