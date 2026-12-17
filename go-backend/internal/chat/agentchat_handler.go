@@ -492,6 +492,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		Model:                answerModel,
 		ResumeAnswer:         props.resumeAnswer,
 		FileInstruction:      props.fileInstruction,
+		HasFiles:             props.hasFiles,
 		Retriever:            retriever,
 		Tools:                tools,
 		Instruction:          instruction,
@@ -679,6 +680,7 @@ type agentChatProps struct {
 	// subagents is what the turn's sub-agents share.
 	subagents *subagentTurn
 	language  string // a supported language, default otherwise
+	hasFiles  bool   // attached files the agent can open
 }
 
 // agentChatPropsOf reads forwardedProps. Anything malformed or unknown
