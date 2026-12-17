@@ -130,6 +130,13 @@ var sourcesSQL = `WITH ` + visibleKBsCTE + `
 // not offered: the chat route no longer opens them.
 const legacyResearchTypes = `('research', 'academic-research')`
 
+// readableAgentChats leaves out the threads of an independent agent while the
+// global agent_chat_enabled is off: the app opens none then. With it on, the
+// owner finds them also when the agent is not available to them, as the
+// history lists them. In SQL, so that hidden ones take no place in the limit.
+const readableAgentChats = `(c.harness_agent_id IS NULL OR
+	(SELECT lower(btrim(value)) IN ('true', '1') FROM site_configs WHERE key = 'agent_chat_enabled'))`
+
 var chatsSQL = `WITH ` + visibleKBsCTE + `
 	SELECT c.id::text AS id, c.title, c.type, v.id::text AS kb_id, v.name AS kb_name, c.updated_at,
 	       CASE r.rank WHEN 0 THEN '` + MatchPrefix + `' WHEN 1 THEN '` + MatchSubstring + `'
@@ -146,6 +153,7 @@ var chatsSQL = `WITH ` + visibleKBsCTE + `
 	WHERE v.role IS NOT NULL
 	  AND c.user_id = $1::uuid
 	  AND c.type NOT IN ` + legacyResearchTypes + `
+	  AND ` + readableAgentChats + `
 	  AND ` + searchMatch.matches("c.title") + `
 	ORDER BY r.rank,
 	         CASE WHEN r.rank = 2 THEN ` + searchMatch.similarity("c.title") + ` END DESC NULLS LAST,
@@ -185,6 +193,7 @@ var messagesSQL = `WITH ` + visibleKBsCTE + `,
 		WHERE v.role IS NOT NULL
 		  AND c.user_id = $1::uuid
 		  AND c.type NOT IN ` + legacyResearchTypes + `
+		  AND ` + readableAgentChats + `
 		  AND ` + messageTSVector("m.content") + ` @@ (SELECT q FROM query_ts)
 		ORDER BY m.chat_id, rank DESC, m.created_at DESC, m.id
 	)
