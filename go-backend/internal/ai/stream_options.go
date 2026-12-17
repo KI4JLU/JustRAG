@@ -18,26 +18,37 @@ func rejectsStreamUsage(err error) bool {
 	}
 	// Inspect diagnostic fields only. Validation errors may echo the entire
 	// request body, including stream_options, for an unrelated error.
+	// Gateways send the error and the detail as an object, a list or a plain
+	// string, which can also be the whole body; message is the top-level form.
 	var diagnostic struct {
-		Error  struct{ Param, Message string }
-		Detail []struct {
-			Loc []any
-		}
+		Error, Detail json.RawMessage
+		Message       string
 	}
 	message := apiErr.Body
 	if json.Valid([]byte(message)) {
 		_ = json.Unmarshal([]byte(message), &diagnostic)
-		if isField(diagnostic.Error.Param) {
+		var object struct{ Param, Message string }
+		_ = json.Unmarshal(diagnostic.Error, &object)
+		if isField(object.Param) {
 			return true
 		}
-		for _, issue := range diagnostic.Detail {
+		var issues []struct{ Loc []any }
+		_ = json.Unmarshal(diagnostic.Detail, &issues)
+		for _, issue := range issues {
 			for _, location := range issue.Loc {
 				if field, ok := location.(string); ok && isField(field) {
 					return true
 				}
 			}
 		}
-		message = diagnostic.Error.Message
+		texts := []string{object.Message, diagnostic.Message}
+		for _, raw := range []json.RawMessage{diagnostic.Error, diagnostic.Detail, json.RawMessage(message)} {
+			var text string
+			if json.Unmarshal(raw, &text) == nil {
+				texts = append(texts, text)
+			}
+		}
+		message = strings.Join(texts, "\n")
 	}
 	message = strings.ToLower(message)
 	return (strings.Contains(message, "stream_options") || strings.Contains(message, "include_usage")) &&
