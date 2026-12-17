@@ -325,6 +325,23 @@ func (f *Fetcher) fetchTier2(ctx context.Context, rawURL string, opts Options) (
 	safego.Go(router.Run)
 	defer router.Stop() //nolint:errcheck
 
+	// The page's own response: the last one wins, since a challenge page
+	// answers 403 and then loads the real one. EachEvent subscribes here,
+	// before the navigation; the goroutine ends with ctx.
+	var (
+		docMu     sync.Mutex
+		docStatus int // 0: no response seen
+		docType   string
+	)
+	safego.Go(page.Context(ctx).EachEvent(func(e *proto.NetworkResponseReceived) {
+		if e.Type != proto.NetworkResourceTypeDocument || e.FrameID != page.FrameID {
+			return
+		}
+		docMu.Lock()
+		defer docMu.Unlock()
+		docStatus, docType = e.Response.Status, e.Response.MIMEType
+	}))
+
 	if err := page.Context(ctx).Navigate(rawURL); err != nil {
 		return nil, fmt.Errorf("tier2: navigate: %w", err)
 	}
@@ -344,13 +361,20 @@ func (f *Fetcher) fetchTier2(ctx context.Context, rawURL string, opts Options) (
 		finalURL = info.URL
 	}
 
+	docMu.Lock()
+	status, mediaType := docStatus, docType
+	docMu.Unlock()
+
 	res := &Result{
 		URL:        finalURL,
-		StatusCode: 200, // navigation succeeded; HTTP status not directly exposed by rod
+		StatusCode: status,
 		HTML:       html,
 		Tier:       2,
 		FetchedAt:  time.Now().UTC(),
 		Links:      extractLinks(html, finalURL),
+	}
+	if mediaType != "" {
+		res.Headers = map[string]string{"content-type": mediaType}
 	}
 	if !opts.SkipExtraction {
 		title, md, extractErr := Extract(html, finalURL)
