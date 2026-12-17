@@ -463,11 +463,12 @@ func TestQuestionTurnEndlessFirstReply(t *testing.T) {
 		loop  ai.StreamChunk
 		want  string // "" = the turn ends with an error
 	}{
-		"preamble, then tool arguments":      {[]ai.StreamChunk{{Content: "Ich suche weiter."}}, arg, "Retry answer [1]."},
-		"long preamble, then tool arguments": {[]ai.StreamChunk{{Content: notePad}}, arg, notePad + "\n\nRetry answer [1]."},
-		"tool arguments":                     {nil, arg, "Retry answer [1]."},
-		"newlines":                           {nil, ai.StreamChunk{Content: "\n"}, "Retry answer [1]."},
-		"half an answer, then nothing":       {[]ai.StreamChunk{{Content: "Der Satz beträgt"}}, thought, ""},
+		"preamble, then tool arguments":          {[]ai.StreamChunk{{Content: "Ich suche weiter."}}, arg, "Retry answer [1]."},
+		"long preamble, then tool arguments":     {[]ai.StreamChunk{{Content: notePad}}, arg, notePad + "\n\nRetry answer [1]."},
+		"tool arguments":                         {nil, arg, "Retry answer [1]."},
+		"newlines":                               {nil, ai.StreamChunk{Content: "\n"}, "Retry answer [1]."},
+		"held start of an answer, then nothing":  {[]ai.StreamChunk{{Content: "Der Satz beträgt"}}, thought, "Retry answer [1]."},
+		"half an answer on screen, then nothing": {[]ai.StreamChunk{{Content: notePad + "Der Satz beträgt"}}, thought, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()})

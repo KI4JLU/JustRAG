@@ -113,17 +113,31 @@ func TestQuestionHeldTextOnErrors(t *testing.T) {
 			t.Fatalf("err = %v, content = %q", err, rec.content)
 		}
 	})
-	t.Run("cut in its answer: written, the turn fails", func(t *testing.T) {
+	t.Run("cut in its answer while held: dropped, plain retry answers", func(t *testing.T) {
 		thought := ai.StreamChunk{ReasoningContent: "x"}
-		client := &loopClient{first: []ai.StreamChunk{{Content: "Der Satz beträgt"}}, loop: &thought}
+		client := &loopClient{first: []ai.StreamChunk{{Content: "Der Satz beträgt"}}, loop: &thought,
+			agentFakeClient: agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("Antwort.")}}}
 		p := topicAgentTestParams(false)
 		p.Questions = true
 		h := topicAgentHandler(client, topicAgentRegistry(t))
 		h.topicAgent.noTextLimit, h.topicAgent.totalLimit = 300*time.Millisecond, 5*time.Second
 		var rec topicRecorder
 		_, err := h.runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
-		if err == nil || errors.Is(err, errTopicAgentNoAnswer) || strings.Join(rec.content, "") != "Der Satz beträgt" || client.calls.Load() != 1 {
+		if err != nil || strings.Join(rec.content, "") != "Antwort." || client.calls.Load() != 2 {
 			t.Fatalf("err = %v, content = %q, %d calls", err, rec.content, client.calls.Load())
+		}
+	})
+	t.Run("cut in its answer after it streamed: the turn fails", func(t *testing.T) {
+		thought := ai.StreamChunk{ReasoningContent: "x"}
+		client := &loopClient{first: []ai.StreamChunk{{Content: notePad}}, loop: &thought}
+		p := topicAgentTestParams(false)
+		p.Questions = true
+		h := topicAgentHandler(client, topicAgentRegistry(t))
+		h.topicAgent.noTextLimit, h.topicAgent.totalLimit = 300*time.Millisecond, 5*time.Second
+		var rec topicRecorder
+		_, err := h.runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+		if err == nil || errors.Is(err, errTopicAgentNoAnswer) || strings.Join(rec.content, "") != notePad || client.calls.Load() != 1 {
+			t.Fatalf("err = %v, content = %d bytes, %d calls", err, len(strings.Join(rec.content, "")), client.calls.Load())
 		}
 	})
 	t.Run("cut in a call after a preamble: dropped, plain retry answers", func(t *testing.T) {
@@ -147,5 +161,77 @@ func TestDocumentTurnPreambleIsNotHeld(t *testing.T) {
 	rec, _, err := runHeld(t, false, preambleToolTurn("call-1", "Ich suche."), agentTextTurn("Antwort."))
 	if want := []string{"Ich suche.", "\n\n", "Antwort."}; err != nil || !slices.Equal(rec.content, want) {
 		t.Fatalf("err = %v, content = %q", err, rec.content)
+	}
+}
+
+// The limit counts from the first word: blank lines before a short note do
+// not push it past the limit.
+func TestQuestionHoldCountsFromTheFirstWord(t *testing.T) {
+	rec, _, err := runHeld(t, true, preambleToolTurn("call-1", strings.Repeat(" \n", 300)+"Ich prüfe."), agentTextTurn("Antwort."))
+	if got := strings.Join(rec.content, ""); err != nil || got != "Antwort." {
+		t.Fatalf("err = %v, content = %q", err, rec.content)
+	}
+}
+
+// afterEmptyClient serves one empty reply, then plays first and loop until the
+// call is cut: the final retry is the one that goes wrong.
+type afterEmptyClient struct {
+	agentFakeClient
+	first []ai.StreamChunk
+	loop  ai.StreamChunk
+	calls int
+}
+
+func (c *afterEmptyClient) StreamChatCompletion(ctx context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+	c.calls++
+	if c.calls == 1 {
+		return c.agentFakeClient.StreamChatCompletion(ctx, req)
+	}
+	ch := make(chan ai.StreamChunk)
+	go func() {
+		defer close(ch)
+		next := slices.Clone(c.first)
+		for {
+			chunk := c.loop
+			if len(next) > 0 {
+				chunk, next = next[0], next[1:]
+			}
+			select {
+			case ch <- chunk:
+				time.Sleep(time.Millisecond)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ch, nil
+}
+
+// The final retry streams at once: its text is the answer, whatever ends it.
+func TestQuestionRetryStreamsAtOnce(t *testing.T) {
+	huge := ai.StreamChunk{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "c", Name: "kb_search", Arguments: strings.Repeat("x", topicAgentMaxToolArgBytes+1)}}}
+	thought := ai.StreamChunk{ReasoningContent: "x"}
+	for name, c := range map[string]struct {
+		first   []ai.StreamChunk
+		loop    ai.StreamChunk
+		content string
+		fails   bool
+	}{
+		"cut in a call": {[]ai.StreamChunk{{Content: "Antwort."}, huge}, huge, "Antwort.", false},
+		"silence":       {[]ai.StreamChunk{{Content: "Antwort"}}, thought, "Antwort", true},
+		"transport":     {[]ai.StreamChunk{{Content: "Antwort"}, {Done: true, Err: errors.New("connection reset")}}, thought, "Antwort", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &afterEmptyClient{agentFakeClient: agentFakeClient{turns: [][]ai.StreamChunk{emptyTurn()}}, first: c.first, loop: c.loop}
+			p := topicAgentTestParams(false)
+			p.Questions = true
+			h := topicAgentHandler(client, topicAgentRegistry(t))
+			h.topicAgent.noTextLimit, h.topicAgent.totalLimit = 300*time.Millisecond, 5*time.Second
+			var rec topicRecorder
+			_, err := h.runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+			if got := strings.Join(rec.content, ""); got != c.content || (err != nil) != c.fails || errors.Is(err, errTopicAgentEmpty) || errors.Is(err, errTopicAgentNoAnswer) {
+				t.Fatalf("err = %v, content = %q", err, got)
+			}
+		})
 	}
 }

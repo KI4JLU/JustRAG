@@ -173,11 +173,14 @@ const (
 	topicAgentResultFrame = 512
 	topicAgentChunkFrame  = 64
 	// topicAgentPreambleLimit is how many runes of a question turn's response
-	// are held back before they stream. A model writes notes ("I check the
-	// sources first") before a tool call in the same response; held text that a
-	// call follows is dropped, so the notes never reach the answer. A real
-	// answer is past the limit within a sentence or two, or ends without a
-	// call, and streams from there on.
+	// (counted from its first non-space rune) are held back before they
+	// stream. A model writes notes ("I check the sources first") before a tool
+	// call in the same response; held text that a call follows is dropped, so
+	// the notes never reach the answer. 400 runes are several sentences: a
+	// real answer passes them in a moment and streams from there on, or ends
+	// without a call. A higher value catches longer notes but delays the first
+	// visible word of every answer by that much; a lower one lets notes of a
+	// few sentences through.
 	topicAgentPreambleLimit = 400
 	topicAgentApp           = "topic_agent"
 	topicAgentName          = "topic_agent"
@@ -307,15 +310,26 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	endHold := func(keep bool) {
 		text := held.String()
 		held.Reset()
+		n := heldRunes
 		heldRunes, released = 0, false
 		if keep && text != "" {
 			write(text)
+		} else if text != "" {
+			logctx.From(ctx).Info("chat.topic_agent.note_dropped", "chat_id", p.ChatID, "kb_id", p.KbID, "runes", n)
 		}
 	}
 	emit := func(text string) {
-		if !p.Questions || released {
+		// The final retry writes at once: its calls are ignored, so its text
+		// is the answer.
+		if !p.Questions || released || retrying {
 			write(text)
 			return
+		}
+		if heldRunes == 0 {
+			// The limit counts from the first word, not from blank lines.
+			if text = strings.TrimLeftFunc(text, unicode.IsSpace); text == "" {
+				return
+			}
 		}
 		held.WriteString(text)
 		if heldRunes += utf8.RuneCountInString(text); heldRunes > topicAgentPreambleLimit {
@@ -339,11 +353,10 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if !streamed && text != "" {
 			emit(text)
 		}
-		if p.Questions {
+		if p.Questions && !retrying {
 			// Held text that a call follows is a preamble: dropped, it counts
-			// as never written. In the final retry the calls are ignored, so
-			// the text is the answer.
-			endHold(retrying || !hasFunctionCall(c))
+			// as never written.
+			endHold(!hasFunctionCall(c))
 		}
 		// Text written next to tool calls (a preamble) is set off from the
 		// next response's text by a blank line, emitted only before more
@@ -368,14 +381,15 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		show(ev.Content, ev.Partial)
 	}
-	// Held text of a response that did not end: kept only when the reply was
-	// cut in its answer (it is the answer's start, as it was when it streamed);
-	// otherwise it is dropped, a preamble before a call that never came whole,
-	// or the start of a turn that fails and shows no half answer.
-	endHold(runErr == nil || errors.Is(runErr, adkbridge.ErrAnswerCut))
+	// Held text of a response that did not end was never shown and is dropped:
+	// a preamble before a call that never came whole, or the start of a reply
+	// cut in its answer. The latter is asked again like a cut in a call, as no
+	// half answer is on the screen. A reply cut after it streamed fails.
+	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && held.Len() > 0
+	endHold(runErr == nil)
 	// Only on a question turn. A reply cut in its answer is not asked for again:
 	// a second answer would follow half of the first.
-	cut := errors.Is(runErr, adkbridge.ErrStreamCut) && !errors.Is(runErr, adkbridge.ErrAnswerCut)
+	cut := errors.Is(runErr, adkbridge.ErrStreamCut) && !errors.Is(runErr, adkbridge.ErrAnswerCut) || heldCut
 	if cut {
 		// The cut reply had no final response to close what it wrote.
 		separate = separate || respReal
@@ -404,8 +418,6 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 					show(resp.Content, resp.Partial)
 				}
 			}
-			// In the retry, text next to a cut call is the answer.
-			endHold(retryErr == nil || errors.Is(retryErr, adkbridge.ErrStreamCut))
 			if errors.Is(retryErr, adkbridge.ErrStreamCut) && !errors.Is(retryErr, adkbridge.ErrAnswerCut) {
 				// Without text it counts as empty. With text it was cut in a
 				// tool call, which does not count here.
