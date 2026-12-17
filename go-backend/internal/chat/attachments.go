@@ -100,6 +100,13 @@ func turnDocumentsFrom(ctx context.Context) *turnDocuments {
 	return td
 }
 
+// hasTurnDocument reports whether the conversation has an attached document
+// with readable text, whether or not the context budget has room for it.
+func hasTurnDocument(ctx context.Context) bool {
+	td := turnDocumentsFrom(ctx)
+	return td != nil && len(td.all) > 0
+}
+
 // attachmentTurn reports whether the answer of this turn reads attached
 // documents. Post-response checks that read only the KB context (factcheck,
 // verifier, refine, RAGAS) are skipped on such a turn: they would judge an
@@ -153,15 +160,7 @@ func (td *turnDocuments) ensureSources(ctx context.Context, chatCtx *ChatContext
 		return
 	}
 
-	kb := splitKBContext(chatCtx)
-	// The KB context is counted once (in splitKBContext); the system prompt
-	// is counted without it. cl100k runs at ~9 MB/s, so a KB context counted
-	// three times was a measurable share of an attachment turn.
-	rest := splitter.CountTokens(kb.systemWithout(chatCtx)) + splitter.CountTokens(question)
-	for _, h := range history {
-		rest += splitter.CountTokens(h.Content)
-	}
-	space := td.window - rest - attachmentOutputReserveTokens
+	kb, space := td.contextSpace(chatCtx, history, question)
 	docSpace := space
 	if kb.inSystem && !kb.trimmable {
 		// KB context in the prompt that cannot be trimmed: documents get
@@ -169,14 +168,7 @@ func (td *turnDocuments) ensureSources(ctx context.Context, chatCtx *ChatContext
 		docSpace -= kb.tokens
 	}
 
-	keep := make([]bool, len(td.all))
-	used := 0
-	for i := len(td.all) - 1; i >= 0; i-- {
-		if used+td.all[i].Tokens <= min(td.budget, docSpace) {
-			keep[i] = true
-			used += td.all[i].Tokens
-		}
-	}
+	keep, used := td.pick(docSpace)
 	selected := make([]turnDocument, 0, len(td.all))
 	var dropped []string
 	for i, d := range td.all {
@@ -238,6 +230,47 @@ func (td *turnDocuments) ensureSources(ctx context.Context, chatCtx *ChatContext
 	}
 	td.selected = selected
 	td.appliedTo = chatCtx
+}
+
+// contextSpace splits chatCtx's KB context and returns the tokens the
+// documents and that context may fill together: the window minus the rest of
+// the request and the answer reserve.
+func (td *turnDocuments) contextSpace(chatCtx *ChatContext, history []ai.ChatHistoryEntry, question string) (kbContext, int) {
+	kb := splitKBContext(chatCtx)
+	// The KB context is counted once (in splitKBContext); the system prompt
+	// is counted without it. cl100k runs at ~9 MB/s, so a KB context counted
+	// three times was a measurable share of an attachment turn.
+	rest := splitter.CountTokens(kb.systemWithout(chatCtx)) + splitter.CountTokens(question)
+	for _, h := range history {
+		rest += splitter.CountTokens(h.Content)
+	}
+	return kb, td.window - rest - attachmentOutputReserveTokens
+}
+
+// pick chooses the documents that fit space and the attachment budget, newest
+// first, and returns the tokens they use.
+func (td *turnDocuments) pick(space int) (keep []bool, used int) {
+	keep = make([]bool, len(td.all))
+	for i := len(td.all) - 1; i >= 0; i-- {
+		if used+td.all[i].Tokens <= min(td.budget, space) {
+			keep[i] = true
+			used += td.all[i].Tokens
+		}
+	}
+	return keep, used
+}
+
+// leavesRoomForContext reports whether chatCtx's whole KB context fits next
+// to the documents ensureSources selects, so that it trims none of it and the
+// context costs no document its place. For a context that is only right as a
+// whole (the topic agent's rules).
+func (td *turnDocuments) leavesRoomForContext(chatCtx *ChatContext, history []ai.ChatHistoryEntry, question string) bool {
+	if td == nil || len(td.all) == 0 {
+		return true
+	}
+	kb, space := td.contextSpace(chatCtx, history, question)
+	_, used := td.pick(space)
+	return kb.tokens <= space-used
 }
 
 // retrimConflictAddendum replaces the conflict report after KB sources were

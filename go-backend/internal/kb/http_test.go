@@ -200,15 +200,8 @@ func TestListGlobalKnowledgeBases_OK(t *testing.T) {
 	}
 }
 
-// TestListGlobalKnowledgeBases_AdminIsSubscriptionFiltered pins that the
-// overview asks the store for the subscription-filtered arm even for a system
-// admin. The endpoint backs the "Favoriten" section, which means "the public
-// KBs I chose to keep": the store's admin arm returns every public KB
-// regardless of subscription, which left an admin unable to remove a tile at
-// all — it came back on the next fetch whatever they clicked. The unfiltered
-// inventory is still reachable from the discovery panel and the admin tabs,
-// and openaicompat still passes isAdmin=true for its own listing.
-func TestListGlobalKnowledgeBases_AdminIsSubscriptionFiltered(t *testing.T) {
+// The session overview is membership-scoped even for system admins.
+func TestListGlobalKnowledgeBases_AdminUsesMembership(t *testing.T) {
 	row := makeKB("kb-g2", "Unpublished Global KB")
 	store := &mockStore{kbs: []kb.KBRow{row}}
 	h := kb.NewHandler(store)
@@ -221,7 +214,7 @@ func TestListGlobalKnowledgeBases_AdminIsSubscriptionFiltered(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rr.Code)
 	}
 	if store.gotIsAdmin {
-		t.Fatal("overview passed isAdmin=true for an admin caller — Favoriten must stay subscription-filtered for everyone")
+		t.Fatal("overview passed isAdmin=true for an admin caller — the overview only lists public memberships")
 	}
 
 	var got []kb.KBRow

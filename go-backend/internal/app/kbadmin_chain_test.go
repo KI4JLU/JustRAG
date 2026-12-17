@@ -25,6 +25,10 @@ func (s kbStoreStub) GetKBRole(_ context.Context, _, _ string) (string, error) {
 	return s.role, nil
 }
 
+func (s kbStoreStub) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 // buildAdminChain calls the production composition (kbAdminInner in routes.go)
 // without the outer Authenticate wrapper. The test injects the user into the
 // request context directly via auth.WithUser, so Authenticate (which only sets

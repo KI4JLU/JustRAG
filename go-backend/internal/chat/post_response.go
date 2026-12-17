@@ -151,8 +151,10 @@ func (h *Handler) runPostResponseTasks(
 	// RAGAS): the answer may rest on the user's documents, which that context
 	// does not contain, so those checks would flag correct answers. The
 	// citation validator still runs — it reads every source, documents
-	// included.
-	attTurn := attachmentTurn(ctx)
+	// included. A topic-agent turn skips them for the same reason: its
+	// answer rests on code output and on chunks the agent searched, which
+	// the KB context does not hold (R14).
+	attTurn := attachmentTurn(ctx) || isTopicAgentTurn(ctx)
 
 	if FactcheckEnabled(ctx, h.siteConfigReader) && !attTurn {
 		wg.Add(1)

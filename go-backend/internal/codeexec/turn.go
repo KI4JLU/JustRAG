@@ -33,15 +33,43 @@ type Turn struct {
 	userID string
 	files  []userfiles.UserFile // newest first
 	slot   chan struct{}        // taken while a run is in progress
+	// textLimit caps the report of a run, see LimitText.
+	textLimit int
 
 	mu      sync.Mutex
 	outputs []OutputFile // oldest first
+	derived []DerivedFile
 }
 
 // NewTurn starts a turn of the user with the conversation's files, newest
 // first.
 func NewTurn(userID string, files []userfiles.UserFile) *Turn {
 	return &Turn{userID: userID, files: slices.Clone(files), slot: make(chan struct{}, 1)}
+}
+
+// LimitText caps the text a run hands the model at max bytes, counted as
+// JSON; 0, the default, leaves the program's whole output in it. Call it
+// before the first run.
+func (t *Turn) LimitText(max int) { t.textLimit = max }
+
+// DerivedFile is a file made from the turn's files, such as the text or the
+// tables of an attachment. It lives in memory only.
+type DerivedFile struct {
+	Name string
+	Data []byte
+}
+
+// AddDerived offers files to every run of the turn. They are never stored: no
+// user file row and no blob is made for them.
+func (t *Turn) AddDerived(files ...DerivedFile) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, f := range files {
+		if f.Data == nil {
+			f.Data = []byte{} // non-nil marks a derived input
+		}
+		t.derived = append(t.derived, f)
+	}
 }
 
 // Restore adds the outputs of the same turn from an earlier request, in the
@@ -84,26 +112,68 @@ func (t *Turn) lock(ctx context.Context) error {
 func (t *Turn) unlock() { <-t.slot }
 
 // input is a file offered to a run under a name that is unique in the turn.
-type input struct{ id, name string }
+// A derived input has data (non-nil) and no id.
+type input struct {
+	id, name string
+	data     []byte
+	size     int64 // as stored with the row; the real one counts in a run
+	derived  int   // position in AddDerived order; -1 for a stored file
+}
 
-// inputs returns the turn's files, newest first: outputs, then attachments.
+// Mount is the name a file of the turn has in the sandbox's input directory.
+type Mount struct {
+	UserFileID   string // "" for a derived file
+	DerivedIndex int    // position in AddDerived call order; -1 for a stored file
+	Name         string
+	// Fits reports whether a run gets the file within its limits (100 files,
+	// 50 MiB), by the sizes known now. Files the code writes come first in the
+	// next run and can push out the last ones.
+	Fits bool
+}
+
+// Mounts returns the names the turn's files are mounted under, in the order
+// of inputs; it shares inputs' code, so the names always agree.
+func (t *Turn) Mounts() []Mount {
+	ins := t.inputs()
+	out := make([]Mount, len(ins))
+	files, budget := 0, int64(maxInputBytes)
+	for i, in := range ins {
+		out[i] = Mount{UserFileID: in.id, DerivedIndex: in.derived, Name: in.name}
+		// As fetchInputs: a file over the budget is left out, later ones may fit.
+		if files < maxInputFiles && in.size <= budget {
+			files++
+			budget -= in.size
+			out[i].Fits = true
+		}
+	}
+	return out
+}
+
+// inputs returns the turn's files, newest first: outputs, then attachments,
+// then derived files.
 // The newest file of a name keeps it, older ones get a number.
 func (t *Turn) inputs() []input {
 	var ins []input
-	seen := map[input]bool{}
-	add := func(id, name string) {
-		in := input{id, inputName(name)}
-		if !seen[in] {
-			seen[in] = true
+	type key struct{ id, name string }
+	seen := map[key]bool{}
+	add := func(id, name string, size int64) {
+		in := input{id: id, name: SafeName(name), size: size, derived: -1}
+		if k := (key{in.id, in.name}); !seen[k] {
+			seen[k] = true
 			ins = append(ins, in)
 		}
 	}
 	for _, o := range slices.Backward(t.Outputs()) {
-		add(o.ID, o.Name)
+		add(o.ID, o.Name, o.Size)
 	}
 	for _, f := range t.files {
-		add(f.ID, f.Name)
+		add(f.ID, f.Name, f.Size)
 	}
+	t.mu.Lock()
+	for i, d := range t.derived {
+		ins = append(ins, input{name: SafeName(d.Name), data: d.Data, size: int64(len(d.Data)), derived: i})
+	}
+	t.mu.Unlock()
 
 	// Plain names first, so a numbered name never takes a real one.
 	taken := map[string]bool{}
@@ -160,8 +230,9 @@ func outputName(name string) (string, bool) {
 	return name, name != "" && len(name) <= maxNameBytes && !strings.ContainsFunc(name, unsafeRune)
 }
 
-// inputName makes the name of a user's file safe; every file gets one.
-func inputName(name string) string {
+// SafeName makes the name of a user's file safe; every file gets one. It is
+// the name a file has in the sandbox before collisions are numbered.
+func SafeName(name string) string {
 	name = strings.Map(func(r rune) rune {
 		if unsafeRune(r) {
 			return '_'

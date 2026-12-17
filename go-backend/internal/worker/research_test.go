@@ -16,6 +16,7 @@ import (
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/research"
+	"github.com/justrag/go-backend/internal/safego"
 )
 
 const (
@@ -35,6 +36,34 @@ type fakeRuns struct {
 	// completeErr is what Complete answers; completeCalls counts the tries.
 	completeErr   error
 	completeCalls int
+	// trace orders the run's writes and the report write ("start",
+	// "storing", "write").
+	trace []string
+	// cancelled: the run was cancelled while it waited in the queue.
+	cancelled bool
+	// cancelAtStoring: the cancel button wins the row against MarkStoring.
+	cancelAtStoring bool
+	// cancelledAtEnd: the cancel button ended the row before the worker's End.
+	cancelledAtEnd bool
+}
+
+func (f *fakeRuns) note(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.trace = append(f.trace, s)
+}
+
+func (f *fakeRuns) Start(context.Context, string) (bool, error) {
+	f.note("start")
+	return !f.cancelled, nil
+}
+
+func (f *fakeRuns) MarkStoring(context.Context, string) (bool, error) {
+	if f.cancelled || f.cancelAtStoring {
+		return false, nil
+	}
+	f.note("storing")
+	return true, nil
 }
 
 func (f *fakeRuns) Get(context.Context, string) (*research.Run, error) {
@@ -61,9 +90,12 @@ func (f *fakeRuns) Complete(_ context.Context, _ string, userFileID string, urls
 	return nil
 }
 
-func (f *fakeRuns) End(_ context.Context, _ string, status, msg string) error {
+func (f *fakeRuns) End(_ context.Context, _ string, status, msg string) (bool, error) {
+	if f.cancelledAtEnd {
+		return false, nil
+	}
 	f.ended, f.endMsg = status, msg
-	return nil
+	return true, nil
 }
 
 type fakeWriter struct {
@@ -71,9 +103,13 @@ type fakeWriter struct {
 	err error
 	// saved is what WriteReport returns; zero = a new copy being indexed.
 	saved *files.SavedReport
+	runs  *fakeRuns // notes "write" in its trace
 }
 
 func (w *fakeWriter) WriteReport(_ context.Context, r files.ResearchReport) (files.SavedReport, error) {
+	if w.runs != nil {
+		w.runs.note("write")
+	}
 	w.got = &r
 	if w.err != nil {
 		return files.SavedReport{}, w.err
@@ -110,7 +146,7 @@ type scriptedAgent struct {
 
 func (a scriptedAgent) Run(ctx context.Context) <-chan research.ProgressEvent {
 	ch := make(chan research.ProgressEvent, len(a.events)+1)
-	go func() {
+	safego.Go(func() {
 		defer close(ch)
 		for _, e := range a.events {
 			ch <- e
@@ -123,7 +159,7 @@ func (a scriptedAgent) Run(ctx context.Context) <-chan research.ProgressEvent {
 			}
 			ch <- research.ProgressEvent{Type: "cancelled"}
 		}
-	}()
+	})
 	return ch
 }
 
@@ -149,7 +185,7 @@ func newResearchFixture(t *testing.T, agent scriptedAgent, access bool) (*resear
 	var mu sync.Mutex
 	var msgs []string
 	done := make(chan struct{})
-	go func() {
+	safego.Go(func() {
 		defer close(done)
 		for m := range sub.Channel() {
 			mu.Lock()
@@ -159,7 +195,7 @@ func newResearchFixture(t *testing.T, agent scriptedAgent, access bool) (*resear
 				return
 			}
 		}
-	}()
+	})
 	f := &researchFixture{
 		runs: &fakeRuns{run: &research.Run{ID: rsRunID, UserID: rsUserID, KBID: rsKBID, Goal: "Klimawandel",
 			Mode: "web", Language: "de", MaxSteps: 5, Status: research.RunRunning, ReplacesUserFileID: "old-uf"}},
@@ -174,6 +210,7 @@ func newResearchFixture(t *testing.T, agent scriptedAgent, access bool) (*resear
 			return append([]string(nil), msgs...)
 		},
 	}
+	f.writer.runs = f.runs
 	h := NewResearchExecutionHandler(ResearchDeps{
 		Redis: rdb, Runs: f.runs, Writer: f.writer, Access: fakeAccess{ok: access}, Notifier: f.notifier,
 		NewAgent: func(*research.Run, *research.WebClient) ResearchAgent { return agent },
@@ -281,6 +318,20 @@ func TestResearchJob_FailureNotifies(t *testing.T) {
 	}
 }
 
+// Oracle: CodeRabbit on #314 — the cancel button ended the row before the
+// worker's failure (the abort key not yet set): the run stays cancelled and
+// nobody is told it failed.
+func TestResearchJob_FailureAfterCancelNotifiesNobody(t *testing.T) {
+	f, h := newResearchFixture(t, scriptedAgent{events: []research.ProgressEvent{{Type: "error", Message: "LLM down"}}}, true)
+	f.runs.cancelledAtEnd = true
+	if err := h(context.Background(), researchTask(t)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notifier.failed) != 0 {
+		t.Fatalf("failed notifications = %v, want none for a cancelled run", f.notifier.failed)
+	}
+}
+
 func TestResearchJob_StoreFailureEndsFailed(t *testing.T) {
 	f, h := newResearchFixture(t, scriptedAgent{events: []research.ProgressEvent{{Type: "complete", Report: "R"}}}, true)
 	f.writer.err = errors.New("quota")
@@ -299,7 +350,7 @@ func TestResearchJob_AbortKeyCancels(t *testing.T) {
 		t.Fatal(err)
 	}
 	errc := make(chan error, 1)
-	go func() { errc <- h(context.Background(), researchTask(t)) }()
+	safego.Go(func() { errc <- h(context.Background(), researchTask(t)) })
 	select {
 	case err := <-errc:
 		if err != nil {
@@ -345,7 +396,7 @@ func TestResearchJob_ShutdownRetries(t *testing.T) {
 	f, h := newResearchFixture(t, scriptedAgent{waitCancel: true}, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
-	go func() { errc <- h(ctx, researchTask(t)) }()
+	safego.Go(func() { errc <- h(ctx, researchTask(t)) })
 	time.Sleep(50 * time.Millisecond)
 	cancel()
 	select {
@@ -374,13 +425,40 @@ func TestResearchJob_RetryAfterStoringDoesNotRunAgain(t *testing.T) {
 	}
 }
 
+// Oracle: a retry must find the storing mark whenever a report may have
+// been written, so the mark comes before the write, after the start.
 func TestResearchJob_MarksStoringBeforeWriting(t *testing.T) {
 	f, h := newResearchFixture(t, scriptedAgent{events: []research.ProgressEvent{{Type: "complete", Report: "R"}}}, true)
 	if err := h(context.Background(), researchTask(t)); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(f.runs.progress); n == 0 || string(f.runs.progress[n-1]) != `{"type":"storing"}` {
-		t.Fatalf("progress = %q, want the storing mark last", f.runs.progress)
+	if got := strings.Join(f.runs.trace, ","); got != "start,storing,write" {
+		t.Fatalf("trace = %s, want start,storing,write", got)
+	}
+}
+
+// Oracle: a cancel the endpoint accepted wins over the report (Cancel and
+// MarkStoring compete for the row): nothing is stored, nobody is told.
+func TestResearchJob_CancelledBeforeStoringStoresNothing(t *testing.T) {
+	f, h := newResearchFixture(t, scriptedAgent{events: []research.ProgressEvent{{Type: "complete", Report: "R"}}}, true)
+	f.runs.cancelAtStoring = true
+	if err := h(context.Background(), researchTask(t)); err != nil {
+		t.Fatal(err)
+	}
+	if f.writer.got != nil || f.runs.completed != "" || len(f.notifier.failed)+len(f.notifier.completed) != 0 {
+		t.Fatalf("written %v completed %q notified %v %v", f.writer.got, f.runs.completed, f.notifier.failed, f.notifier.completed)
+	}
+}
+
+// A run cancelled while it waited in the queue never runs its agent.
+func TestResearchJob_CancelledInQueueDoesNotRun(t *testing.T) {
+	f, h := newResearchFixture(t, scriptedAgent{events: []research.ProgressEvent{{Type: "complete", Report: "R"}}}, true)
+	f.runs.cancelled = true
+	if err := h(context.Background(), researchTask(t)); err != nil {
+		t.Fatal(err)
+	}
+	if f.writer.got != nil || strings.Join(f.runs.trace, ",") != "start" {
+		t.Fatalf("written %v trace %v", f.writer.got, f.runs.trace)
 	}
 }
 
@@ -399,7 +477,7 @@ func TestResearchJob_ExpiredRunIsRecorded(t *testing.T) {
 
 func TestResearchJob_LegacyPayloadSkipsRetry(t *testing.T) {
 	_, h := newResearchFixture(t, scriptedAgent{}, true)
-	err := h(context.Background(), asynq.NewTask(jobs.TypeResearchExecution, []byte(`{"researchId":"r","sessionId":"s"}`)))
+	err := h(context.Background(), asynq.NewTask(jobs.TypeResearchExecutionLegacy, []byte(`{"researchId":"r","sessionId":"s"}`)))
 	if !errors.Is(err, asynq.SkipRetry) {
 		t.Fatalf("err = %v, want SkipRetry", err)
 	}

@@ -20,8 +20,8 @@ import KBOverviewDashboard from './KBOverviewDashboard';
  *   2. the column picker — an absolutely positioned `role="menu"` div plus a
  *      `document.mousedown` listener became a Radix Popover, so open/close and
  *      the checkbox wiring are new code paths;
- *   3. the page heading — h2 became the template's h1, and is an h2 again
- *      since design-system v0.24.0 made the level a prop (card KI-743);
+ *   3. the page heading — none since #333: the admin console titles the
+ *      section;
  *   4. the `<table>`, which this card must leave for Stage 5 (KI-694).
  *
  * Every test names its oracle. None of them is this component.
@@ -73,11 +73,11 @@ describe('KBOverviewDashboard — label and control pairing', () => {
         // WRAPPED its input in the label instead, so nothing had to resolve.
         const LABELABLE = ['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'];
         render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
+        await screen.findByRole('searchbox');
 
         // Open the column picker so its three labels are in the document too.
-        await userEvent.click(screen.getByRole('button', { name: 'columnsToggle' }));
-        await screen.findByRole('checkbox', { name: 'colProcessing' });
+        await userEvent.click(screen.getByRole('button', { name: 'kbMetricsToggle' }));
+        await screen.findByRole('checkbox', { name: 'colChats' });
 
         const labels = Array.from(document.querySelectorAll<HTMLLabelElement>('label'));
         // Guard against a vacuous pass: auto-refresh plus three optional
@@ -98,7 +98,7 @@ describe('KBOverviewDashboard — label and control pairing', () => {
         // technology can observe. Auto-refresh starts false (the component's
         // documented default is off here).
         render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
+        await screen.findByRole('searchbox');
 
         const autoRefresh = screen.getByRole('checkbox', { name: 'kbAutoRefresh' });
         expect(autoRefresh).toHaveAttribute('aria-checked', 'false');
@@ -117,9 +117,9 @@ describe('KBOverviewDashboard — the column picker survived the Popover swap', 
         // Escape handling at all, so this is a capability the swap added and
         // the test pins.
         render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
+        await screen.findByRole('searchbox');
 
-        const trigger = screen.getByRole('button', { name: 'columnsToggle' });
+        const trigger = screen.getByRole('button', { name: 'kbMetricsToggle' });
         expect(trigger).toHaveAttribute('aria-expanded', 'false');
 
         await userEvent.click(trigger);
@@ -131,22 +131,14 @@ describe('KBOverviewDashboard — the column picker survived the Popover swap', 
         expect(screen.queryByRole('checkbox', { name: 'colChats' })).toBeNull();
     });
 
-    it('draws the files, flagged and error columns as icons, still named for screen readers', async () => {
-        // ORACLE: the developer's ruling of 2026-10-26 (icons only for these three headers) and WAI-ARIA's
-        // accessible-name computation: the name comes from the hidden text, the tooltip from `title`.
+    it('shows the fixed columns in their order, each header a sort button with its name', async () => {
         render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
+        await screen.findByRole('searchbox');
 
-        for (const [name, tooltip] of [['kbListColSources', 'kbListColSources'], ['colSuspicious', 'colInjectionFlagged'], ['colFailed', 'colFailed']]) {
-            const head = screen.getByRole('columnheader', { name: new RegExp(name) });
-            const sort = within(head).getByRole('button'); // the header's name is the sort button
-            expect(sort.querySelector('svg')).not.toBeNull();
-            expect(sort).toHaveAttribute('title', tooltip);
-            // No visible text: the label is the screen-reader-only one.
-            expect(sort.querySelector('.sr-only')?.textContent).toBe(name);
-        }
-        // Their neighbours keep their words.
-        expect(screen.getByRole('columnheader', { name: /colSize/ }).querySelector('svg')).toBeNull();
+        const names = screen.getAllByRole('columnheader').map((h) => within(h).queryByRole('button')?.textContent ?? '');
+        expect(names.slice(0, 6)).toEqual(['kbColTopic', 'kbColStatus', 'kbListColSources', 'colSize', 'kbColUsage', 'kbColLastActive']);
+        // The direction is the header's aria-sort; the chevron beside the name is decoration.
+        expect(screen.getAllByRole('columnheader')[0]).toHaveAttribute('aria-sort', 'ascending');
     });
 
     it('adds exactly one column per box ticked', async () => {
@@ -155,50 +147,42 @@ describe('KBOverviewDashboard — the column picker survived the Popover swap', 
         // true the header therefore starts at 8 + 1 = 9 cells and each ticked box adds one. The count is
         // measured from the `columnheader` role, so it is independent of how the header is built.
         render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
-        expect(screen.getAllByRole('columnheader')).toHaveLength(9);
+        await screen.findByRole('searchbox');
+        // Six fixed columns and the actions column.
+        expect(screen.getAllByRole('columnheader')).toHaveLength(7);
 
-        await userEvent.click(screen.getByRole('button', { name: 'columnsToggle' }));
-        await userEvent.click(await screen.findByRole('checkbox', { name: 'colProcessing' }));
-        await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(10));
+        await userEvent.click(screen.getByRole('button', { name: 'kbMetricsToggle' }));
+        await userEvent.click(await screen.findByRole('checkbox', { name: 'colChats' }));
+        await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(8));
 
-        await userEvent.click(screen.getByRole('checkbox', { name: 'colChats' }));
-        await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(11));
+        await userEvent.click(screen.getByRole('checkbox', { name: 'colCreated' }));
+        await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(9));
     });
 });
 
 describe('KBOverviewDashboard — the shell', () => {
-    it('renders the page title as one h2 and no h1 of its own', async () => {
-        // ORACLE: the HTML outline, plus this page's POSITION in the app.
-        // AdminUI.tsx renders this component inside its own <h1> (line 497),
-        // so a top-level heading here is a second one on the same page.
-        // KI-714 could only record that as an open question, because
-        // `DashboardLayout` fixed the level at 1; design-system v0.24.0 made
-        // it the `headingLevel` prop and the call site passes 2 (card KI-743).
-        // The pre-migration source rendered `<h2 style={{margin: 0}}>` at line
-        // 345 of the KI-714 claim base — i.e. this restores the level the page
-        // had before the template migration, this time as a real heading
-        // wired through PageHeader. `AdminUI.headings.test.tsx` is what pins
-        // "exactly one <h1> in the admin tree"; this pins the other half, that
-        // the nested page contributes none.
+    it('renders no heading of its own: the admin console names the section', async () => {
+        // ORACLE: the HTML outline, plus this page's POSITION in the app. The admin console (SettingsDialog)
+        // titles every section with its own h2 — „Globale Themen" adds none of its own either — so a page
+        // title here was a second „Themen-Übersicht" under the first (#333). `AdminUI.headings.test.tsx`
+        // pins "exactly one <h1> in the admin tree"; this pins that the nested page adds no heading.
         const { container } = render(<KBOverviewDashboard />);
-        await waitFor(() => expect(container.querySelectorAll('h2')).toHaveLength(1));
-        expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('adminTabKbOverview');
-        expect(container.querySelectorAll('h1')).toHaveLength(0);
+        await screen.findByRole('searchbox');
+        expect(container.querySelectorAll('h1, h2, h3')).toHaveLength(0);
     });
 
-    it('keeps the search field a labelled text input', async () => {
+    it('keeps the search field a labelled search input', async () => {
         // ORACLE: @testing-library's accessible-name computation (a
         // third-party implementation of the ARIA algorithm).
         // `getByLabelText` deliberately does NOT match a placeholder, so this
         // fails if the `aria-label` the pre-migration source carried (line
         // 352) was dropped in the move into `ListToolbar`.
         render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
+        await screen.findByRole('searchbox');
 
-        const search = screen.getByLabelText('kbSearchPlaceholder');
+        const search = screen.getByLabelText('kbOverviewSearchPlaceholder');
         expect(search.tagName.toLowerCase()).toBe('input');
-        expect(search).toHaveAttribute('type', 'text');
+        expect(search).toHaveAttribute('type', 'search');
 
         await userEvent.type(search, 'zzz-no-such-kb');
         // Filtering still works: the one row disappears and the table's own
@@ -215,10 +199,10 @@ describe('KBOverviewDashboard — the shell', () => {
         // checkboxes, and Radix renders its hidden native input only inside a
         // <form>, of which this page has none.
         const { container } = render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
+        await screen.findByRole('searchbox');
 
         expect(container.querySelectorAll('input')).toHaveLength(1);
-        expect(container.querySelectorAll('input[type="text"]')).toHaveLength(1);
+        expect(container.querySelectorAll('input[type="search"]')).toHaveLength(1);
     });
 
     it('renders no required/min/max/step attribute', async () => {
@@ -227,7 +211,7 @@ describe('KBOverviewDashboard — the shell', () => {
         // to submit with no bubble. This page has no form and must have no
         // constraint.
         const { container } = render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
+        await screen.findByRole('searchbox');
 
         expect(container.querySelectorAll('[required]')).toHaveLength(0);
         expect(container.querySelectorAll('[min], [max], [step]')).toHaveLength(0);
@@ -239,8 +223,8 @@ describe('KBOverviewDashboard — the shell', () => {
         // defect class). Checked with the popover OPEN, because that is where
         // the DS wiring is densest.
         render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
-        await userEvent.click(screen.getByRole('button', { name: 'columnsToggle' }));
+        await screen.findByRole('searchbox');
+        await userEvent.click(screen.getByRole('button', { name: 'kbMetricsToggle' }));
         await screen.findByRole('checkbox', { name: 'colChats' });
 
         const described = Array.from(document.querySelectorAll('[aria-describedby]'));
@@ -277,7 +261,7 @@ describe('KBOverviewDashboard — the table', () => {
     it('keeps the row actions addressable by their accessible names', async () => {
         // ORACLE: the action names of the pre-migration icon buttons, which are the menu items' names now.
         render(<KBOverviewDashboard />);
-        await screen.findByRole('heading', { level: 2 });
+        await screen.findByRole('searchbox');
 
         // The three actions are the items of the row's ⋯ menu now (one trigger per row, named after its KB).
         const row = screen.getByText('Alpha KB').closest('tr')!;
