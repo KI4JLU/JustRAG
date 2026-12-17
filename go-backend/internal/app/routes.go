@@ -1466,6 +1466,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	}
 
 	chatOpts := []chat.HandlerOption{
+		chat.WithAgentHistory(rc.chatStore),
 		chat.WithAsyncTurns(turnRunner, turnReader, rc.chatStore),
 		chat.WithRedis(rc.infra.rdb.Client),
 		chat.WithCodeExecutor(codeExecutor),
@@ -1552,6 +1553,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	chatHandler := chat.NewHandler(rc.chatStore, rc.aiResolver, rc.searchService, chatOpts...)
 	agentChatConfluence := confluence.NewStore(rc.infra.db.Main)
 	agentChat := chat.NewAgentChatHandler(chat.AgentChatDeps{
+		CodeExecutor:  codeExecutor,
 		Store:         rc.chatStore,
 		SiteConfig:    rc.chatStore,
 		KBConfig:      rc.kbConfigStore,

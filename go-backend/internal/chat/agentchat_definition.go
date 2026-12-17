@@ -16,7 +16,7 @@ func AgentDefinitions() []AgentDefinition {
 	return []AgentDefinition{{
 		ID: "atlas", Name: "Atlas Agent", Description: "Ein Assistent für Gespräche und Fragen zu einem angehängten Thema.",
 		Instruction: "You are Atlas Agent. Answer the user's question conversationally in their language. Ground answers about an attached knowledge base in the provided sources and say when the evidence is insufficient.",
-		Tools:       []string{"kb_search", "memory_read", "memory_write", "web_search"},
+		Tools:       []string{"kb_search", "memory_read", "memory_write", "web_search", "code_exec"},
 	}}
 }
 

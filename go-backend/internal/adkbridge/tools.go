@@ -85,15 +85,29 @@ func (t *dispatchTool) Declaration() *genai.FunctionDeclaration {
 // and dispatch errors are returned to the model as results so it can
 // explain or recover.
 func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) {
-	if _, err := t.checkPolicy(ctx); err != nil {
+	sc, err := t.checkPolicy(ctx)
+	if err != nil {
 		return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
 	}
 	if t.spec.Policy.Approval != ApprovalNever {
 		if c := ctx.ToolConfirmation(); c != nil {
 			if !c.Confirmed {
+				if t.spec.Name == "code_exec" {
+					return map[string]any{"error": "The user denied this tool call. It did not run."}, nil
+				}
 				return nil, fmt.Errorf("tool %q: %w", t.spec.Name, tool.ErrConfirmationRejected)
 			}
 		} else {
+			if sc.ChatApproval != nil {
+				approved, err := sc.ChatApproval(ctx, t.spec.Name, ctx.FunctionCallID())
+				if err != nil {
+					return nil, err
+				}
+				if approved {
+					m, _ := args.(map[string]any)
+					return t.result(ctx, m), nil
+				}
+			}
 			if err := ctx.RequestConfirmation(fmt.Sprintf("Approve calling %s?", t.spec.Name), args); err != nil {
 				return nil, err
 			}

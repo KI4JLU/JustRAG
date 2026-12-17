@@ -76,7 +76,7 @@ var builtinPolicies = map[string]ToolPolicy{
 	"sql_query":    readOnly, // privileged; gated separately
 	// code_exec touches no KB; the sandbox is isolated, so it needs no topic
 	// role and no AllowPrivileged (see privilegedInBridge).
-	"code_exec":         {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalNever},
+	"code_exec":         {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalAlways},
 	"web_search":        {SideEffect: SideEffectExternalRead, RequiresRole: kbaccess.RoleView, Approval: ApprovalAlways},
 	"confluence_import": kbWrite,
 	"library_add_to_kb": kbWrite,

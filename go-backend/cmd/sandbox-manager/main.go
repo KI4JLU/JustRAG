@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +21,8 @@ import (
 // overhead is what a request may take besides the run itself, once it has a
 // pod: 30 s upload, 4 s cleanup, 30 s response and some margin.
 const overhead = 75 * time.Second
+
+var pinnedRunnerImage = regexp.MustCompile(`^[^@[:space:]]+@sha256:[0-9a-f]{64}$`)
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -36,8 +39,8 @@ func run() error {
 		return errors.New("SANDBOX_TOKEN must have at least 32 characters")
 	}
 	image := os.Getenv("SANDBOX_RUNNER_IMAGE")
-	if image == "" {
-		return errors.New("SANDBOX_RUNNER_IMAGE is required")
+	if !pinnedRunnerImage.MatchString(image) {
+		return errors.New("SANDBOX_RUNNER_IMAGE must be pinned by SHA-256 digest")
 	}
 	runtimeClass, set := os.LookupEnv("SANDBOX_RUNTIME_CLASS")
 	if !set {

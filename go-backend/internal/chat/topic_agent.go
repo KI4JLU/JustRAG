@@ -327,8 +327,14 @@ func (h *Handler) topicAgentToolset(ctx context.Context, kbID string, withCode b
 			logctx.From(ctx).Debug("topic_agent.tool_skipped", "tool", n, "kb_id", kbID)
 			continue
 		}
+		policy := adkbridge.PolicyFor(n)
+		if n == "code_exec" {
+			// The agent chat asks before a run. This turn cannot pause for an
+			// answer: the admin switch of the agent mode is the consent.
+			policy.Approval = adkbridge.ApprovalNever
+		}
 		tools = append(tools, adkbridge.NewTool(
-			adkbridge.ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: adkbridge.PolicyFor(n)},
+			adkbridge.ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: policy},
 			files.limit(reg.Dispatch)))
 	}
 	return tools, nil
