@@ -31,9 +31,11 @@ type mockStore struct {
 	chatRow  *chat.ChatRow
 	messages []chat.MessageRow
 	err      error
+	// requiresReasoning is what ChatRoleRequiresReasoning answers.
+	requiresReasoning bool
 }
 
-func (m *mockStore) ListKnowledgeBases(_ context.Context, _ string, _, _ int) ([]kb.KBRow, error) {
+func (m *mockStore) ListDiscoverableKnowledgeBases(_ context.Context, _ string, _, _ int) ([]kb.KBRow, error) {
 	return m.kbs, m.err
 }
 
@@ -62,6 +64,10 @@ func (m *mockStore) AddMessage(_ context.Context, _ chat.AddMessageParams) (*cha
 
 func (m *mockStore) GetKBSystemPrompt(_ context.Context, _ string) (*string, error) {
 	return nil, nil
+}
+
+func (m *mockStore) ChatRoleRequiresReasoning(_ context.Context, _, _ string) (bool, error) {
+	return m.requiresReasoning, nil
 }
 
 func (m *mockStore) GetMessageAncestors(_ context.Context, _, _ string) ([]chat.MessageRow, error) {

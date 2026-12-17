@@ -394,7 +394,8 @@ func (s *ChunkService) GetChunksByFileID(ctx context.Context, kbID, fileID strin
 	return out, nil
 }
 
-// GetLeafChunksByFileID is GetChunksByFileID restricted to node_kind='leaf'.
+// GetLeafChunksByFileID is GetChunksByFileID restricted to node_kind='leaf',
+// in document order (chunkDocumentOrderSQL).
 // The KG stage reads through it so RAPTOR summary rows (model-written text,
 // present in an index copy before the graph is rebuilt) are never extracted.
 func (s *ChunkService) GetLeafChunksByFileID(ctx context.Context, kbID, fileID string, dimensions int) ([]FileChunkRow, error) {
@@ -404,8 +405,8 @@ func (s *ChunkService) GetLeafChunksByFileID(ctx context.Context, kbID, fileID s
 		SELECT id::text, content, COALESCE(contextual_prefix, '')
 		  FROM "%s"
 		 WHERE kb_id = $1::uuid AND file_id = $2::uuid AND node_kind = 'leaf'
-		 ORDER BY created_at ASC
-	`, table)
+		 ORDER BY %s
+	`, table, chunkDocumentOrderSQL)
 	rows, err := s.vectorDB.Query(ctx, query, kbID, fileID)
 	if err != nil {
 		return nil, fmt.Errorf("get leaf chunks for file %s from %q: %w", fileID, table, err)

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import axios from 'axios';
-import type { KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, ChatTurnSummary, MessageAttachment, Message } from '../types';
+import type { KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, ChatTurnSummary, MessageAttachment, Message, FeedbackDetails } from '../types';
 import { API_BASE_URL } from '../api';
 import { useChatTurnMarker, useChatTurns } from '../chatTurns/context';
 import { mergeTurnAnswer, type TurnAnswer } from '../chatTurns/answer';
@@ -13,6 +13,7 @@ import { nextChatRead } from '../utils/chatReadSequence';
 import { chatSourceSelection } from '../utils/kbAccess';
 import { addMessageToTree, updateMessageInTree, buildMessageMap, getPathToRoot, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
 import { createComposerDraft, draftKeyFor } from './composerDraft';
+import { submitAnswerFeedback } from './answerFeedback';
 import { registerLiveDrafts, takeStashedDrafts } from '../utils/composerDraftStash';
 import { useMessageTree } from './useMessageTree';
 import { useChatStream, type RegenerateSend } from './useChatStream';
@@ -44,6 +45,8 @@ interface UseChatParams {
   webSearchEnabled: boolean | undefined;
   reasoningLevel: 'low' | 'medium' | 'high';
   onInsert?: (row: ChatListEntry) => void;
+  onJoinRequired?: (kb: KnowledgeBase) => void;
+  onReadOnly?: (kb: KnowledgeBase) => void;
   onOpenRunningTurn?: (chatId: string) => void;
   chatVisible?: boolean;
   /** The signed-in user: unsent composer text survives the end of a session for the same user only. */
@@ -68,7 +71,7 @@ interface ComposerSubmission {
 export function useChat({
   agent, currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onInsert, onOpenRunningTurn, chatVisible = true, userId,
+  onInsert, onJoinRequired, onReadOnly, onOpenRunningTurn, chatVisible = true, userId,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -229,7 +232,7 @@ export function useChat({
     setMessageTree, messageTreeRef, setActiveLeafId,
     activeChatIdRef, currentKbIdRef, setActiveChatId: setActiveChatIdFromStream, onFirstSend, addChat,
     fetchChats, fetchChatsTimerRef, reconcileAnswer,
-    t, turns, onBusy,
+    onJoinRequired, onReadOnly, t, turns, onBusy,
   });
   const { loading: submitting, chatAbortRef, leaveChat } = stream;
   const marker = useChatTurnMarker(activeChatId);
@@ -718,25 +721,20 @@ export function useChat({
     void handleSendMessage({ preventDefault() {} } as React.FormEvent);
   }, [draft, handleSendMessage]);
 
-  const handleFeedback = useCallback(async (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string) => {
-    if (!currentKb || !activeChatIdRef.current) return;
-    try {
-      await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/chats/${activeChatIdRef.current}/messages/${messageId}/feedback`,
-        { feedback, ...(comment !== undefined ? { comment } : {}) }
-      );
-      // Update local message tree
-      setMessageTree(prev => {
-        const updated = new Map(prev);
-        const msg = updated.get(messageId);
-        if (msg) {
-          updated.set(messageId, { ...msg, feedback, feedbackComment: comment });
-        }
-        return updated;
-      });
-    } catch (error: unknown) {
-      console.error('Failed to submit feedback', error);
-      toast.error(t('feedbackError'));
-    }
+  const handleFeedback = useCallback(async (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => {
+    const chatId = activeChatIdRef.current;
+    if (!chatId) return;
+    const path = currentKb ? `/api/kb/${currentKb.id}/chats` : '/api/library/chats';
+    const url = `${API_BASE_URL}${path}/${chatId}/messages/${messageId}/feedback`;
+    if (!await submitAnswerFeedback(url, feedback, comment, details, toast, t)) return;
+    setMessageTree(prev => {
+      const updated = new Map(prev);
+      const msg = updated.get(messageId);
+      if (msg) {
+        updated.set(messageId, { ...msg, feedback, feedbackComment: comment, feedbackReason: details?.reason, feedbackShared: details?.copyChat });
+      }
+      return updated;
+    });
   }, [currentKb, setMessageTree, t, toast]);
 
   return useMemo(() => ({
