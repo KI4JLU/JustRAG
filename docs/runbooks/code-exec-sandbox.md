@@ -16,6 +16,8 @@ You need: cluster admin rights, root on the nodes, a CNI that enforces NetworkPo
 kubectl -n kube-system get cm cilium-config -o yaml | grep policy-audit-mode
 ```
 
+**Swap must be off on the nodes for sandbox pods.** gVisor runs the sandbox in a cgroup for which the kubelet does not switch swap off, so a run could use more than its 1 GiB. `swapon --show` must print nothing; otherwise run `swapoff -a` and remove the swap line from `/etc/fstab`.
+
 If only some nodes enforce policies (`CiliumNodeConfig`), sandbox pods may run only on those: use `scheduling` in the RuntimeClass.
 
 ## Set up
@@ -207,10 +209,16 @@ A 502 or 503 from an ingress itself reads as "not available", not as busy.
 
 ### When something fails
 
-- **A node with runner pods:** calls that get one of its pods fail with "not available" (`sandbox.request.runner_failed` with class `dial` or `timeout`, result `unreachable`). Once Kubernetes marks the pods as not ready, they are no longer used; the manager replaces them 2 minutes later. Until then calls may be `busy`.
+- **A node with runner pods:** calls that get one of its pods fail with "not available" (`sandbox.request.runner_failed` with class `dial` or `timeout`, result `unreachable`). A run in progress on that node reads as crashed after about 20 s (class `lost`). Once Kubernetes marks the pods as not ready, they are no longer used; the manager replaces them 2 minutes later. Until then calls may be `busy`.
 - **The API server:** pods that are ready still serve one run each. Then calls are `busy`, because no new pods can be created. The log shows `sandbox.pool.kube_failed`. It recovers by itself.
 - **The manager:** calls fail with "not available"; a run in progress is lost and may read as crashed. If its node died, Kubernetes starts a new manager after about 5 minutes.
 - **A second manager in the namespace:** the two delete each other's unused and used pods, so runs crash or are `busy`. The log shows `sandbox.pool.unknown_pod`, at most once a minute. Check that the deployment has one replica, that no other deployment runs the manager here, and that no old manager is still running on a node that lost contact. A pod somebody created by hand with the label `app=sandbox-runner` gives the same warning.
+
+### Out of memory
+
+Each process of the code may use 900 MiB of address space (`MaxMemory` in `internal/sandbox/runner`). Past that Python raises `MemoryError`, and the run ends as a normal `error`. Address space is more than used memory: importing pandas, scipy and matplotlib takes about 400 MiB of it.
+
+Several processes together can still exceed the pod's 1 GiB. Then the kernel kills the whole gVisor sandbox without closing its connections. The manager notices through TCP keep-alive after about 20 s: class `lost`, result `crashed`.
 
 ### Size the pool
 
