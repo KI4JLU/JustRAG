@@ -45,6 +45,11 @@ type Config struct {
 	MaxOutput       int64 // all output files together
 	MaxStream       int64 // stdout and stderr each
 	MaxOutputFiles  int
+	// MaxMemory limits the address space of each process of the code, 0 means
+	// no limit. It must stay below the container's memory limit: past that one
+	// the kernel kills a gVisor sandbox as a whole, and nobody can answer.
+	// Linux only.
+	MaxMemory int64
 	// Reuse serves one run after the other and empties WorkDir before each
 	// (development).
 	Reuse bool
@@ -85,6 +90,7 @@ func DefaultConfig() Config {
 		MaxOutput:      25 << 20,
 		MaxStream:      64 << 10,
 		MaxOutputFiles: 10,
+		MaxMemory:      900 << 20, // of the pod's 1 GiB
 	}
 }
 
