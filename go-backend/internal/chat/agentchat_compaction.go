@@ -40,18 +40,27 @@ type contextSettings struct {
 	model           string
 }
 
+// contextViewSettings are the settings the context ring is drawn with: those
+// of the default answer model, which every agent turn uses. Resolving it only
+// reads the stored provider rows. Stored cards stay readable when that fails,
+// on the fallback window.
 func (h *AgentChatHandler) contextViewSettings(ctx context.Context) contextSettings {
+	s, err := h.contextSettings(ctx, "")
+	if err != nil && !errors.Is(err, ai.ErrNoActiveProvider) {
+		logctx.From(ctx).Warn("agent context window unresolved, using the fallback", "error", err)
+	}
+	return s
+}
+
+// contextSettings keeps the fallback window in the result it returns with an error.
+func (h *AgentChatHandler) contextSettings(ctx context.Context, answerModel string) (contextSettings, error) {
 	reader := h.d.SiteConfig
-	return contextSettings{
+	s := contextSettings{
 		enabled: readBool(ctx, reader, "agent_compaction_enabled", true),
 		percent: readInt(ctx, reader, "agent_compaction_threshold_percent", 80, 1, 99),
 		window:  ChatAttachmentsFallbackContextWindow(ctx, reader),
+		model:   ResolveFastTierModel(ctx, reader, "agent_compaction_model"),
 	}
-}
-
-func (h *AgentChatHandler) contextSettings(ctx context.Context, answerModel string) (contextSettings, error) {
-	s := h.contextViewSettings(ctx)
-	s.model = ResolveFastTierModel(ctx, h.d.SiteConfig, "agent_compaction_model")
 	if h.d.AI != nil {
 		cfg, err := h.d.AI.Resolve(ctx, "")
 		if err != nil {
@@ -95,6 +104,36 @@ func (h *AgentChatHandler) compactor(ctx context.Context, model string, emit agu
 		}
 	}
 	return c, nil
+}
+
+// Get drops the prompt counts ADK's trigger must not read: those of web
+// answers, and those reported before the latest compaction. The latter describe
+// the larger prompt it replaced, and ADK would compact again. Without a count
+// ADK estimates the prompt from all text, so the thinking of those events,
+// which no prompt contains, goes too.
+func (c *agentCompactor) Get(ctx context.Context, req *session.GetRequest) (*session.GetResponse, error) {
+	resp, err := c.Service.Get(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	compacted := false
+	for _, ev := range slices.Backward(slices.Collect(resp.Session.Events().All())) {
+		if ev.Actions.Compaction != nil {
+			compacted = true
+			continue
+		}
+		if compacted || !reportsPrompt(ev) {
+			ev.UsageMetadata = nil
+		}
+		if compacted && ev.Content != nil {
+			for _, p := range ev.Content.Parts {
+				if p != nil && p.Thought {
+					p.Text = ""
+				}
+			}
+		}
+	}
+	return resp, nil
 }
 
 func (c *agentCompactor) config() *compaction.Config {

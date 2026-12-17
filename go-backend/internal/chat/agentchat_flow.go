@@ -173,12 +173,15 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	})
 }
 
+// webAnswerAgent is the author of answers written from web results alone.
+const webAnswerAgent = "web_answer"
+
 // deadEndEdges wires the no_evidence and no_files routes to suggest → act.
 // suggest → act is the Default route: a resume hands the payload over
 // with no event, and only unconditional or Default edges fire then.
 func deadEndEdges(retrieve workflow.Node, deps AgentFlowDeps) ([]workflow.Edge, error) {
 	webAgent, err := llmagent.New(llmagent.Config{
-		Name:        "web_answer",
+		Name:        webAnswerAgent,
 		Description: "Answers the question from the web search results the user asked for.",
 		Model:       deps.Model,
 		Instruction: webAnswerInstruction,

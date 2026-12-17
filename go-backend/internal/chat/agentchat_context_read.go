@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -131,7 +132,7 @@ func (s *contextSnapshot) loadActiveEvents(ctx context.Context, tx pgx.Tx, sc ad
 	q += ` AND e.body->'content' IS NOT NULL AND e.body #> '{actions,compaction}' IS NULL
 		AND (e.body->>'author'='user' OR NOT EXISTS (
 			SELECT 1 FROM unfinished WHERE run_id=e.body #>> '{customMetadata,justrag.detachedRunId}'
-		))`
+		)) ORDER BY e.ts, e.id`
 	rows, err := tx.Query(ctx, q, args...)
 	if err != nil {
 		return err
@@ -159,5 +160,6 @@ func (s *contextSnapshot) loadActiveEvents(ctx context.Context, tx pgx.Tx, sc ad
 		}
 		s.events = append(s.events, projectedTranscriptEvent(id, author, content, at))
 	}
+	slices.SortStableFunc(s.events, func(a, b *session.Event) int { return a.Timestamp.Compare(b.Timestamp) })
 	return rows.Err()
 }
