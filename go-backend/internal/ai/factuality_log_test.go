@@ -25,8 +25,9 @@ func TestFactualityFailureLogsCarryNoProviderText(t *testing.T) {
 
 	_, _ = RefineFlaggedClaims(context.Background(), r, "q", "a", "src", []FlaggedClaim{{ClaimText: "x", Reason: "unsupported"}}, prompts.RefineModeSurgical, "kb", "de", "")
 	_, _ = VerifyFactuality(context.Background(), r, "q", "a", "src", "kb", "de", "")
+	_, _ = VerifySelfRAG(context.Background(), r, "q", "a", "src", "kb", "de", "")
 	logged := logs.String()
-	for _, want := range []string{"factuality_refine: completion failed", "factuality_verifier: completion failed", "upstream_status=400"} {
+	for _, want := range []string{"factuality_refine: completion failed", "factuality_verifier: completion failed", "self_rag: completion failed", "upstream_status=400"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("log lacks %q: %s", want, logged)
 		}

@@ -68,8 +68,10 @@ func TestVerifierFailureLogsCarryNoProviderText(t *testing.T) {
 	h.siteConfigReader = &fakeSiteConfigReader{values: map[string]*string{
 		"chat_factuality_verifier_enabled": strPtr("true"), "chat_factuality_verifier_always_run": strPtr("true")}}
 	h.runPostResponseTasks(turn, "Frage", "Antwort", "Kontext", "kb1", "de", "m2", nil, nil, nil)
+	h.siteConfigReader = &fakeSiteConfigReader{values: map[string]*string{"chat_self_rag_enabled": strPtr("true"), "chat_factuality_verifier_always_run": strPtr("true")}}
+	h.runPostResponseTasks(turn, "Frage", "Antwort", "Kontext", "kb1", "de", "m3", nil, nil, nil)
 	logged := logs.String()
-	if !strings.Contains(logged, "factuality verifier failed") {
+	if !strings.Contains(logged, "factuality verifier failed") || !strings.Contains(logged, "self_rag failed") {
 		t.Fatalf("no verifier log: %s", logged)
 	}
 	if strings.Contains(logged, canary) {

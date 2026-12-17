@@ -116,12 +116,13 @@ func VerifySelfRAG(ctx context.Context, resolver *ConfigResolver, question, answ
 	res, err := resolver.structuredCompletionFn(WithoutThinking(ctx), user, sys, kbID, modelOverride, selfRAGSpec)
 	if err != nil {
 		observability.RecordSelfRAG("error")
-		logctx.From(ctx).Warn("self_rag: completion failed", "error", err)
+		class, status := FailureClass(err)
+		logctx.From(ctx).Warn("self_rag: completion failed", "failure", class, "upstream_status", status)
 		return SelfRAGResult{}, fmt.Errorf("self_rag: completion: %w", err)
 	}
 	if res == nil || strings.TrimSpace(res.Content) == "" {
 		observability.RecordSelfRAG("error")
-		return SelfRAGResult{}, fmt.Errorf("self_rag: empty completion")
+		return SelfRAGResult{}, fmt.Errorf("self_rag: %w", ErrEmptyCompletion)
 	}
 
 	parsed, perr := parseSelfRAGJSON(res.Content)
