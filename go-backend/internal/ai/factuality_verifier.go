@@ -84,7 +84,7 @@ func VerifyFactuality(ctx context.Context, resolver *ConfigResolver, question, a
 	if res == nil || res.Content == "" {
 		observability.RecordFactualityVerifier("error")
 		observability.ObserveFactualityVerifierSeconds(time.Since(start).Seconds())
-		return nil, fmt.Errorf("factuality_verifier: empty completion")
+		return nil, fmt.Errorf("factuality_verifier: %w", ErrEmptyCompletion)
 	}
 
 	parsed, perr := parseFactualityJSON(res.Content)

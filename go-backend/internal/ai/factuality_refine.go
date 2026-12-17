@@ -109,7 +109,7 @@ func RefineFlaggedClaims(
 	}
 	if res == nil || strings.TrimSpace(res.Content) == "" {
 		observability.RecordFactualityRefine("error")
-		return originalAnswer, fmt.Errorf("factuality_refine: empty completion")
+		return originalAnswer, fmt.Errorf("factuality_refine: %w", ErrEmptyCompletion)
 	}
 
 	refined := strings.TrimSpace(res.Content)

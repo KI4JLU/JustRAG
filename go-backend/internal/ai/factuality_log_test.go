@@ -35,3 +35,17 @@ func TestFactualityFailureLogsCarryNoProviderText(t *testing.T) {
 		t.Errorf("the provider text reached the log: %s", logged)
 	}
 }
+
+// An empty answer is no transport failure.
+func TestFactualityEmptyAnswerIsClassified(t *testing.T) {
+	var logs bytes.Buffer
+	logctx.SetBase(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { logctx.SetBase(nil) })
+	_, err := RefineFlaggedClaims(context.Background(),
+		newTestResolverWithCompletion(t, func(context.Context, *ConfigResolver, string, string, string, string) (*CompletionResult, error) {
+			return &CompletionResult{Content: " "}, nil
+		}), "q", "a", "src", []FlaggedClaim{{ClaimText: "x", Reason: "unsupported"}}, prompts.RefineModeSurgical, "kb", "de", "")
+	if class, _ := FailureClass(err); class != FailureEmpty {
+		t.Errorf("class of %v = %q", err, class)
+	}
+}

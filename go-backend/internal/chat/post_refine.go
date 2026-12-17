@@ -99,8 +99,9 @@ func (h *Handler) runRefineGate(
 		ChatFactualityVerifierModel(ctx, h.siteConfigReader))
 	diff := computeRefineDiff(aiResponse, refined)
 	if v2err != nil {
+		class, upstream := ai.FailureClass(v2err)
 		logctx.From(ctx).Warn("factuality refine: second-pass verifier failed; surfacing v1 verdict",
-			"error", v2err)
+			"failure", class, "upstream_status", upstream)
 		status := &RefineStatus{
 			Mode:         string(mode),
 			ClaimsBefore: len(triggering),

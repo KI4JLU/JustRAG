@@ -430,7 +430,8 @@ func (h *Handler) runPostResponseTasks(
 				userMessage, aiResponse, contextText, kbID, lang,
 				ChatFactualityVerifierModel(ctx, h.siteConfigReader))
 			if verr != nil {
-				logctx.From(ctx).Warn("factuality verifier failed; proceeding without verdict", "error", verr)
+				class, status := ai.FailureClass(verr)
+				logctx.From(ctx).Warn("factuality verifier failed; proceeding without verdict", "failure", class, "upstream_status", status)
 				return
 			}
 			verRes.factualityClaims = claims

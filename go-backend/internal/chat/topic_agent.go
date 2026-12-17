@@ -466,6 +466,9 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 				runErr, silent = nil, false
 			}
 		}
+		if runErr != nil {
+			outcome = "failed" // the turn ends with an error all the same
+		}
 		logctx.From(ctx).Info("chat.topic_agent.uncited_reply_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
 			"runes", utf8.RuneCountInString(deferred), "outcome", outcome)
 	}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/logctx"
@@ -33,5 +34,18 @@ func TestLogHelperFailure(t *testing.T) {
 	logHelperFailure(ctx, "rag.multi_query.failed", errors.New("x"))
 	if logs.Len() != 0 {
 		t.Errorf("a cancelled turn logged: %s", logs.String())
+	}
+}
+
+// An expired turn deadline is a finding; only a cancel is silent.
+func TestLogHelperFailureLogsAnExpiredDeadline(t *testing.T) {
+	var logs bytes.Buffer
+	logctx.SetBase(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { logctx.SetBase(nil) })
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	logHelperFailure(ctx, "rag.multi_query.failed", context.DeadlineExceeded)
+	if !strings.Contains(logs.String(), "rag.multi_query.failed") {
+		t.Errorf("nothing logged after a deadline")
 	}
 }

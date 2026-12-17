@@ -3,6 +3,7 @@ package vector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -1538,9 +1539,9 @@ const multiQueryConcurrency = 5
 // logHelperFailure logs a failed query helper without the error itself: a
 // provider may echo the question in its answer (ai.FailureClass).
 // A turn that was cancelled meanwhile logs nothing: the helper's failure is
-// then no finding. args are more log fields.
+// then no finding (an expired deadline is logged). args are more log fields.
 func logHelperFailure(ctx context.Context, msg string, err error, args ...any) {
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.Canceled) {
 		return
 	}
 	class, status := ai.FailureClass(err)
