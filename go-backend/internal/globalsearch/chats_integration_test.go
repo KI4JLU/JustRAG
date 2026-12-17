@@ -732,3 +732,61 @@ func TestLibraryChatsNeverMatch(t *testing.T) {
 		t.Errorf("message hits = %v, want the KB chat %s and never the library chat %s", ids, control, library)
 	}
 }
+
+// Oracle: the history's rule for an independent agent's threads — the owner
+// finds them while the global gate is on, and nobody does while it is off,
+// also not at the cost of a place in the limit.
+func TestAgentChatsFollowTheGlobalGate(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := globalsearch.NewStore(pool)
+	m := marker(t)
+	caller := superCaller(t, pool, m)
+	const text = "Pflaumenmusvorrat Agentennotiz"
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-agent", visibility: "private"})
+	plain := insertChat(t, pool, kbID, caller.UserID, text, "chat")
+	insertMessage(t, pool, plain, "user", text)
+	agent := insertChat(t, pool, kbID, caller.UserID, text, "agent")
+	insertMessage(t, pool, agent, "user", text)
+	if _, err := pool.Exec(ctx, `UPDATE chats SET harness_agent_id = 'atlas', updated_at = now() + interval '1 hour' WHERE id = $1::uuid`, agent); err != nil {
+		t.Fatal(err)
+	}
+	var before *string
+	if err := pool.QueryRow(ctx, `SELECT (SELECT value FROM site_configs WHERE key = 'agent_chat_enabled')`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	set := func(value *string) {
+		if _, err := pool.Exec(ctx, `INSERT INTO site_configs (key, value) VALUES ('agent_chat_enabled', $1)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { set(before) })
+	for _, gate := range []string{"false", "true"} {
+		set(&gate)
+		want := []string{plain}
+		if gate == "true" {
+			want = []string{agent, plain}
+			sort.Strings(want)
+		}
+		got, err := store.Search(ctx, caller, globalsearch.Query{Text: "Pflaumenmusvorrat", Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ids := chatIDs(got.Chats); strings.Join(ids, ",") != strings.Join(want, ",") {
+			t.Errorf("gate %s: chats %v, want %v", gate, ids, want)
+		}
+		if ids := messageChatIDs(got.Messages); strings.Join(ids, ",") != strings.Join(want, ",") {
+			t.Errorf("gate %s: messages %v, want %v", gate, ids, want)
+		}
+	}
+	off := "false"
+	set(&off)
+	one, err := store.Search(ctx, caller, globalsearch.Query{Text: "Pflaumenmusvorrat", Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := chatIDs(one.Chats); len(got) != 1 || got[0] != plain {
+		t.Errorf("limit 1 with the gate off: %v, want %s", got, plain)
+	}
+}
