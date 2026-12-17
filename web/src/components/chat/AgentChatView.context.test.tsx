@@ -11,6 +11,7 @@ import { setKbPreview, PREVIEW_ROLE_HEADER } from '../../preview/kbPreview';
 import { translations } from '../../i18n/translations';
 import type { ChatEntry, Message } from '../../types';
 import { AgentChatView } from './AgentChatView';
+import { AgentCompactionNote } from './AgentContextIndicator';
 
 vi.mock(import('@ki4jlu/design-system'), async importOriginal => {
   const ds = await importOriginal();
@@ -234,6 +235,19 @@ describe('agent chat context', () => {
     expect(screen.getByText('Betont').tagName).toBe('EM');
     expect(screen.getByText('1 Datei')).toBeVisible();
     expect(screen.getByText(translations.contextOriginals.de)).toBeVisible();
+  });
+
+  it('removes the note in browsers whose scrollIntoView returns a promise', () => {
+    const original = Element.prototype.scrollIntoView;
+    const scroll = vi.fn(() => Promise.resolve());
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      const { unmount } = render(<AgentCompactionNote />);
+      expect(scroll).toHaveBeenCalled();
+      expect(unmount).not.toThrow();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
   });
 
   it('keeps the restricted divider and omits retained counts', async () => {

@@ -97,7 +97,8 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
 export function AgentCompactionNote() {
   const { t } = useTheme();
   const note = useRef<HTMLDivElement>(null);
-  useEffect(() => note.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' }), []);
+  // Braces: scrollIntoView returns a Promise in newer browsers, which React would call as the cleanup.
+  useEffect(() => { void note.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' }); }, []);
   return <Alert ref={note} live="polite" icon={<Spinner aria-hidden="true" />}>
     <AlertDescription>{t('contextCompacting')}</AlertDescription>
   </Alert>;
