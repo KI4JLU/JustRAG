@@ -173,20 +173,22 @@ export function useSourcePreview({ files, openPreview, openKbFile, websitePrevie
         let timer: ReturnType<typeof setTimeout> | undefined;
         let stopped = false;
         const later = (fn: () => void) => { if (!stopped && polls < REPLACEMENT_POLLS_MAX) timer = setTimeout(fn, REPLACEMENT_POLL_MS); };
+        const reread = () => {
+            loadSyncedSource(ref.kbId, ref.kind, ref.sourceId)
+                .then(last => change(w => (last ? { ...w, read: last, polls: w.polls + 1 } : null)))
+                .catch((err: unknown) => change(w => (isGone(err) ? null : { ...w, polls: w.polls + 1 })));
+        };
         const page = singlePageOf(target, entries);
         if (page && page.id !== shownId) {
             void websitePreview.replace(shownId, { id: page.id, name: page.name, mime: page.type, kbId: ref.kbId, origin: page.origin }).then(shown => {
                 if (shown) change(w => ({ ...w, shownId: page.id, polls: 0 }));
-                else later(() => change(w => ({ ...w, polls: w.polls + 1 })));
+                // The copy may itself be replaced or gone by now.
+                else later(reread);
             });
         } else if (entries.some(f => f.id !== shownId && f.status !== 'error')) {
             // A changed page: its new copy takes over once it is fully
             // indexed, which is some time after it reads "completed".
-            later(() => {
-                loadSyncedSource(ref.kbId, ref.kind, ref.sourceId)
-                    .then(last => change(w => (last ? { ...w, read: last, polls: w.polls + 1 } : null)))
-                    .catch((err: unknown) => change(w => (isGone(err) ? null : { ...w, polls: w.polls + 1 })));
-            });
+            later(reread);
         }
         return () => { stopped = true; clearTimeout(timer); };
     }, [website, isSyncing, websitePreview]);

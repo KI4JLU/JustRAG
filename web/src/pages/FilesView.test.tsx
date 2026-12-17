@@ -481,12 +481,12 @@ describe('FilesView', () => {
             const base = mockedAxios.get.getMockImplementation()!;
             const old = { id: 'k2', name: 'Alt_9e33e985.md', type: 'text/markdown', status: 'completed', origin: 'url', webSourceId: 'c1', createdAt: '2026-11-02T09:00:00Z' };
             const fresh = { ...old, id: 'k9', createdAt: '2026-12-17T09:00:00Z' };
-            let status = 'active'; let lastSyncedAt: string | null = null; let files = [old]; let unreadable = true;
+            let status = 'active'; let lastSyncedAt: string | null = null; let files = [old]; let unreadable = true; let filesDown = false;
             mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => {
                 if (url.endsWith('/api/library/sources')) return { data: { items: SOURCES } };
                 if (url.endsWith('/api/kb/kb-b')) return { data: { id: 'kb-b', capabilities: { manageSources: true } } };
                 if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'c1', kbId: 'kb-b', kind: 'page', url: 'https://www.uni-giessen.de/', syncSchedule: 'manual', status, lastSyncedAt, nextSyncAt: null, createdAt: '2026-11-02T09:00:00Z', pageCount: 1 }] };
-                if (url.includes('/api/kb/kb-b/files')) return { data: files };
+                if (url.includes('/api/kb/kb-b/files')) { if (filesDown) { filesDown = false; throw new Error('503'); } return { data: files }; }
                 if (url.endsWith('/api/files/k2/preview')) return { data: 'Hallo' };
                 if (url.endsWith('/api/files/k9/preview')) { if (unreadable) throw new Error('503'); return { data: 'Moin!' }; }
                 return base(url, ...rest as []);
@@ -503,10 +503,14 @@ describe('FilesView', () => {
             expect(screen.getByRole('button', { name: 'Fetch again now' })).toBeDisabled();
 
             status = 'active'; lastSyncedAt = '2026-12-17T09:00:00Z'; files = [{ ...fresh, status: 'processing' }, old];
+            // The first read of the topic's files after the sync fails: it is asked for again.
+            filesDown = true;
             await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
             expect(await screen.findByText(/Last synced 17 Dec 2026/)).toBeInTheDocument();
             expect(screen.getByRole('button', { name: 'Fetch again now' })).toBeEnabled();
             expect(screen.getByText('Hallo')).toBeInTheDocument();
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
 
             // "completed" comes before the copy takes over.
             files = [fresh, old];

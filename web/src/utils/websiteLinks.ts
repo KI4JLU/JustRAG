@@ -11,7 +11,10 @@ const SCHEME = /^https?:\/\//i;
  * (`druck.html`), so `b.de/` needs its slash. `name@` starts one too: it is
  * refused on its own, not sent along as the end of the one before.
  */
-const ADDRESS_START = /^(https?:\/\/|www\.|[^/?#@]+@|([\p{L}\d-]+\.)+\p{L}{2,}(:\d+)?\/)/iu;
+const ADDRESS_START = /^(https?:\/\/|www\.|[^/?#@]+@|([\p{L}\p{M}\p{N}-]+\.)+(xn--[a-z\d-]+|\p{L}[\p{L}\p{M}]+)(:\d+)?\/)/iu;
+/** A login behind a comma (its password can hold commas too): never sent along in the address before it. */
+const TRAILING_LOGIN = /,[^/?#]*:[^/?#]*@/;
+
 
 /**
  * The entries of a comma-separated list of links. A comma can belong to an
@@ -42,6 +45,7 @@ function splitLinks(input: string): string[] {
 function toWebAddress(entry: string): string | null {
     // `mailto:x`, `ftp://x` name another scheme; `host:8080` does not.
     if (!SCHEME.test(entry) && /^[a-z][a-z\d+.-]*:(?!\d)/i.test(entry)) return null;
+    if (TRAILING_LOGIN.test(entry)) return null;
     try {
         const url = new URL(SCHEME.test(entry) ? entry : `https://${entry}`);
         // An e-mail address, or a login everyone in the topic would see with the source.

@@ -6,6 +6,8 @@ import type { SourceDetailsTarget } from '../sources/sourceDetails';
 import { loadSource, loadSyncedSource, startSync } from './syncedSourceApi';
 
 const POLL_INTERVAL_MS = 3000;
+/** How often the entries are asked for again when they cannot be read after a sync. */
+const ENTRY_READ_RETRIES = 5;
 /** How long a started sync is awaited to start (as the topic's poller, useSyncedSourcePolling). */
 const AWAIT_SYNC_MS = 120_000;
 /** How long a sync seen running is followed: a large repository takes minutes, but not forever. */
@@ -119,9 +121,15 @@ export function useLibrarySourceSyncs({ onRead, onGone }: {
                     drop(key, p.id);
                     notifyLibraryChanged();
                     // The entries are read once, now that the sync has landed.
-                    loadSyncedSource(p.kbId, p.kind, p.sourceId)
-                        .then(last => { if (alive.current && last) handlers.current.onRead(p, last); })
-                        .catch(() => { /* the dialog keeps the previous read */ });
+                    const readEntries = (retries: number) => {
+                        loadSyncedSource(p.kbId, p.kind, p.sourceId)
+                            .then(last => { if (alive.current && last) handlers.current.onRead(p, last); })
+                            .catch((err: unknown) => {
+                                // Without a retry the dialog would keep the entries from before the sync.
+                                if (retries > 0 && !isGone(err)) setTimeout(() => { if (alive.current) readEntries(retries - 1); }, POLL_INTERVAL_MS);
+                            });
+                    };
+                    readEntries(ENTRY_READ_RETRIES);
                     return;
                 }
                 if (src.status === 'syncing') {
