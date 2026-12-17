@@ -746,16 +746,7 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 	// ------------------------------------------------------------------
 	// 3. HyDE — optionally embed a hypothetical answer
 	// ------------------------------------------------------------------
-	vectorSearchText := finalQuery
-	if opts.HyDE {
-		hydeCtx, cancelHyde := context.WithTimeout(ctx, enhanceQueryTimeout)
-		hypo, err := ai.GenerateHypotheticalAnswerWithModel(hydeCtx, s.aiResolver, finalQuery, kbID, lang, opts.ModelOverride)
-		cancelHyde()
-		if err == nil && hypo != "" {
-			vectorSearchText = hypo
-		}
-		// On failure we fall through to the normal query text.
-	}
+	vectorSearchText := s.hypotheticalOr(ctx, finalQuery, kbID, lang, opts)
 
 	// ------------------------------------------------------------------
 	// 4. Generate query embedding (also tells us the dimensions)
@@ -876,8 +867,11 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 	var keywordExtraLists [][]RankedDoc
 	if opts.MultiQuery {
 		mqCtx, cancelMQ := context.WithTimeout(ctx, enhanceQueryTimeout)
-		altQueries, _ := ai.GenerateMultiQueriesWithModel(mqCtx, s.aiResolver, finalQuery, kbID, lang, opts.ModelOverride)
+		altQueries, mqErr := ai.GenerateMultiQueriesWithModel(mqCtx, s.aiResolver, finalQuery, kbID, lang, opts.ModelOverride)
 		cancelMQ()
+		if mqErr != nil {
+			logctx.From(ctx).Warn("rag.multi_query.failed", "error", mqErr)
+		}
 		if len(altQueries) > 0 {
 			extraLists = s.runMultiQuerySearches(
 				ctx, tableName, altQueries, kbID, siteCfg.QueryInstruction,
@@ -1543,6 +1537,25 @@ func (s *SearchService) runPrimarySearches(
 // (stay well under typical per-KB pool sizes) and still parallelises the
 // common 3-4 alt-query case fully.
 const multiQueryConcurrency = 5
+
+// hypotheticalOr is the text the vector search embeds: with HyDE on, a
+// hypothetical answer to query, otherwise (and when the model gives none) query
+// itself.
+func (s *SearchService) hypotheticalOr(ctx context.Context, query, kbID, lang string, opts SearchOptions) string {
+	if !opts.HyDE {
+		return query
+	}
+	hydeCtx, cancel := context.WithTimeout(ctx, enhanceQueryTimeout)
+	defer cancel()
+	hypo, err := ai.GenerateHypotheticalAnswerWithModel(hydeCtx, s.aiResolver, query, kbID, lang, opts.ModelOverride)
+	if err != nil {
+		logctx.From(ctx).Warn("rag.hyde.failed", "error", err)
+	}
+	if err != nil || hypo == "" {
+		return query
+	}
+	return hypo
+}
 
 func (s *SearchService) runMultiQuerySearches(
 	ctx context.Context,
