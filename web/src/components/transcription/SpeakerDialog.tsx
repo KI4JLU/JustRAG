@@ -36,6 +36,7 @@ import { VoiceFormSkeleton } from './TranscriptionSkeletons';
 import { defaultSpeakerColor, nextSpeakerColor } from './blocks';
 import type { QueueItem } from './queueStore';
 import type { SpeakerVoice } from './types';
+import { recordedDuration } from './recordedDuration';
 
 /** A name that says nothing: empty, or one of the default „Stimme 1“, „Sprecher 2“ … that a voice starts with. */
 const DEFAULT_NAME = /^(Stimme|Voice|Sprecher|Sprecherin|Speaker)\s*\d*$/i;
@@ -486,6 +487,7 @@ function SampleEditor({ busy, file, sample, onChange, onDelete }: SampleEditorPr
           <WaveformPlayer
             source={file}
             name={file.name}
+            knownDuration={recordedDuration(file)}
             labels={labels}
             compact
             density="dense"

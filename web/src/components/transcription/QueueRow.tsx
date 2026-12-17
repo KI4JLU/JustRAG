@@ -13,6 +13,7 @@ import { userErrorMessage } from '../../utils/userErrors';
 import type { ItemPhase, QueueItem } from './queueStore';
 import { usePlayerLabels } from './usePlayerLabels';
 import { formatBytes } from './validation';
+import { recordedDuration } from './recordedDuration';
 
 const PHASE_KEYS: Record<ItemPhase, string> = {
   ready: 'transcriptionPhaseReady',
@@ -158,6 +159,8 @@ export const QueueRow = forwardRef<HTMLDivElement, QueueRowProps>(function Queue
             source={item.file}
             name={item.name}
             size={item.size}
+            // A recording names no length of its own; without it the player shows 00:00 and no waveform.
+            knownDuration={recordedDuration(item.file)}
             labels={playerLabels}
             maxDecodeBytes={PREVIEW_MAX_DECODE_BYTES}
             density="dense"

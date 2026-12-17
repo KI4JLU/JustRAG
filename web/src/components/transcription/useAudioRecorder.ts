@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { rememberRecordedDuration } from './recordedDuration';
 
 /**
  * `idle`: nothing open. `monitoring`: the microphone is open for its level only (the picker is
@@ -199,6 +200,8 @@ export function useAudioRecorder(
     const format = recordingFormat();
     if (!current || !format) return Promise.resolve(null);
     return new Promise((resolve) => {
+      // Read before `stop()`: its `onstop` comes later, and the wait for it is no recorded audio.
+      const seconds = (performance.now() - startedAt.current) / 1000;
       current.onstop = () => {
         recorder.current = null;
         const blob = new Blob(chunks.current, { type: format.mimeType });
@@ -209,12 +212,17 @@ export function useAudioRecorder(
           close();
           setStatus('idle');
         }
-        resolve(blob.size > 0
-          ? new File([blob], `${name.current(stamp(started.current))}.${format.extension}`, {
-            type: format.mimeType.split(';')[0],
-            lastModified: Date.now(),
-          })
-          : null);
+        if (blob.size === 0) {
+          resolve(null);
+          return;
+        }
+        const file = new File([blob], `${name.current(stamp(started.current))}.${format.extension}`, {
+          type: format.mimeType.split(';')[0],
+          lastModified: Date.now(),
+        });
+        // The file names no length of its own: the player is told it (`recordedDuration`).
+        rememberRecordedDuration(file, seconds);
+        resolve(file);
       };
       current.stop();
     });
