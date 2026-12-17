@@ -92,7 +92,7 @@ function NotificationPopoverBody({ onClose, onNavigate, onShowPage }: {
   return (
     <>
       <PopoverHeader>
-        <PopoverTitle className="text-body-base font-semibold">{t('notifications')}</PopoverTitle>
+        <PopoverTitle>{t('notifications')}</PopoverTitle>
         <PopoverAction>
           <Button
             variant="ghost"
