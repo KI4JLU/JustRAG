@@ -167,7 +167,9 @@ func (s *chatStream) saveAnswer(ctx context.Context, store Store, p AddMessagePa
 }
 
 func (s *chatStream) pipelineError(ctx context.Context, w http.ResponseWriter, message string, err error) error {
-	if s != nil && (s.live || s.async != nil) {
+	// s.http is set once a stream started (a topic-agent attempt that fell
+	// back): its headers may be out, so the error goes into the stream.
+	if s != nil && (s.live || s.async != nil || s.http != nil) {
 		defer s.done(ctx)
 		return s.fail(ctx, message, err)
 	}

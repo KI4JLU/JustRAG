@@ -45,7 +45,7 @@ func (a *fakeAnswerer) Stream(_ context.Context, kbID string, _ []ai.ChatHistory
 	close(ch)
 	return ch, nil
 }
-func (a *fakeAnswerer) Generate(_ context.Context, kbID string, _ []ai.ChatHistoryEntry, _, system string, _ bool) (string, error) {
+func (a *fakeAnswerer) Generate(_ context.Context, kbID string, _ []ai.ChatHistoryEntry, _, system, _ string) (string, error) {
 	a.gotKB, a.gotSystem = kbID, system
 	return strings.Join(a.chunks, ""), nil
 }

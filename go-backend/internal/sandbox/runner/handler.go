@@ -48,6 +48,10 @@ type Config struct {
 	// Reuse serves one run after the other and empties WorkDir before each
 	// (development).
 	Reuse bool
+	// Done, if set, is called once the only run of this runner is answered, so
+	// the process can end and its container start afresh (staging). A request
+	// that comes too late is then told "busy": another try may work.
+	Done func()
 	// Token, if set, is required as a bearer token (development; runner pods
 	// hold no secrets).
 	Token string
@@ -108,8 +112,15 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// Claimed before the body is read, so two requests never share a work dir.
 	if !h.claimed.CompareAndSwap(false, true) {
+		if h.cfg.Done != nil {
+			writeError(w, http.StatusServiceUnavailable, "busy")
+			return
+		}
 		writeError(w, http.StatusConflict, "already_used")
 		return
+	}
+	if h.cfg.Done != nil {
+		defer h.cfg.Done() // also for a request that is refused below
 	}
 	if h.cfg.Reuse {
 		defer h.claimed.Store(false)

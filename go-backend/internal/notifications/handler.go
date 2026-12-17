@@ -350,13 +350,16 @@ func (h *Handler) PutPreferences(w http.ResponseWriter, r *http.Request) {
 	h.writePreferences(w, r, userID)
 }
 
-// validatePreferences refuses unknown types or deliveries and a type listed
-// twice (the upsert would fail on it).
+// validatePreferences refuses unknown types or deliveries, a type that has
+// no setting (InAppOnly) and a type listed twice (the upsert would fail on it).
 func validatePreferences(prefs []Preference) error {
 	seen := make(map[Type]bool, len(prefs))
 	for _, p := range prefs {
 		if !p.Type.Valid() {
 			return fmt.Errorf("unknown type %q", p.Type)
+		}
+		if p.Type.InAppOnly() {
+			return fmt.Errorf("type %q has no delivery setting", p.Type)
 		}
 		if !p.Delivery.Valid() {
 			return fmt.Errorf("unknown delivery %q", p.Delivery)

@@ -8,8 +8,8 @@ import { adminSectionKeywords, ADMIN_SEARCH_KEYS } from './adminSearchKeywords';
 import { ADMIN_SECTIONS } from '../../hooks/adminDialog';
 
 /* ---------------------------------------------------------------------------
- * „Erweiterungen" with „Übersetzung": on/off (`translator_enabled`), the default target
- * language (`translator_default_target_lang`) and, read-only, the model in use.
+ * „Erweiterungen" with „Übersetzung": on/off (`translator_enabled`) and, read-only, the model
+ * in use.
  *
  * ORACLE: the contract (docs/api-contracts/translator.md, API.md "Translator and glossaries"):
  * both keys are global-only site_config keys saved with POST /api/site-config like the other
@@ -75,7 +75,8 @@ describe('AdminUI — Erweiterungen', () => {
         render(<AdminHarness userRole="superadmin" section="extensions" />);
         const enabled = await screen.findByRole('checkbox', { name: 'translatorEnabled' });
         expect(enabled).not.toBeChecked();
-        expect(screen.getByRole('combobox', { name: 'translatorDefaultTargetLanguage' })).toHaveTextContent('translatorLang_de');
+        // The start target is each user's own preferred target, starred in the translator: no admin default.
+        expect(screen.queryByRole('combobox', { name: 'translatorDefaultTargetLanguage' })).toBeNull();
         // The model is `config.model`, shown as text: nothing to type into.
         await waitFor(() => expect(screen.getByTestId('translator-model')).toHaveTextContent('translatorModelValue'));
         expect(screen.queryByRole('textbox', { name: 'translatorModel' })).toBeNull();
@@ -99,7 +100,7 @@ describe('AdminUI — Erweiterungen', () => {
         await waitFor(() => expect(screen.getByTestId('translator-model')).toHaveTextContent('translatorModelDefault'));
     });
 
-    it('saves the switch and the language through POST /api/site-config', async () => {
+    it('saves the switch through POST /api/site-config', async () => {
         render(<AdminHarness userRole="superadmin" section="extensions" />);
         await userEvent.click(await screen.findByRole('checkbox', { name: 'translatorEnabled' }));
         await userEvent.click(screen.getByRole('button', { name: /saveSettings/ }));
@@ -107,7 +108,7 @@ describe('AdminUI — Erweiterungen', () => {
         await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(1));
         const [url, body] = mockedPost.mock.calls[0];
         expect(String(url)).toMatch(/\/api\/site-config$/);
-        expect(body.configs).toMatchObject({ translator_enabled: 'true', translator_default_target_lang: 'de' });
+        expect(body.configs).toMatchObject({ translator_enabled: 'true' });
         await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('settingsSaved'));
     });
 
@@ -126,7 +127,7 @@ describe('admin search keywords — Erweiterungen', () => {
     it('finds the section by the labels of its settings', () => {
         const keys = ADMIN_SEARCH_KEYS.extensions;
         expect(keys).toEqual(expect.arrayContaining([
-            'extensionTranslation', 'translatorEnabled', 'translatorDefaultTargetLanguage', 'translatorModel',
+            'extensionTranslation', 'translatorEnabled', 'translatorModel',
         ]));
         expect(adminSectionKeywords((k) => k).extensions).toEqual([...keys]);
     });

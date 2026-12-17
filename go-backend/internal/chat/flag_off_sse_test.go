@@ -60,6 +60,10 @@ func (parityCorpusChunks) GetChunksByFileID(context.Context, string, string, int
 	return []vector.FileChunkRow{{ID: "chunk1", Content: "Test context"}}, nil
 }
 
+func (parityCorpusChunks) GetLeafChunksByFileID(ctx context.Context, kbID, fileID string, dims int) ([]vector.FileChunkRow, error) {
+	return parityCorpusChunks{}.GetChunksByFileID(ctx, kbID, fileID, dims)
+}
+
 type paritySearcher struct {
 	wiringSearcher
 	failFirst bool

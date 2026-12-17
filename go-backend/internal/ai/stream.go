@@ -87,11 +87,10 @@ func StreamCompletionWithHistory(ctx context.Context, resolver *ConfigResolver, 
 		Messages:           messages,
 		Temperature:        &temperature,
 		ReasoningEffort:    reasoningEffort,
-		ChatTemplateKwargs: ThinkingChatTemplateKwargs(reasoningEffort),
+		ChatTemplateKwargs: config.AnswerThinkingKwargs(config.ChatModel, reasoningEffort),
 	}
 
-	client := CachedClient(config.BaseURL, config.APIKey)
-	rawCh, err := client.StreamChatCompletion(ctx, req)
+	rawCh, err := StreamAnswer(ctx, config, req)
 	if err != nil {
 		endSpan()
 		return nil, err
@@ -146,8 +145,22 @@ func StreamCompletionWithHistory(ctx context.Context, resolver *ConfigResolver, 
 			}
 		}
 
+		// flush emits the text the filter still holds back as a possible
+		// partial tag; an answer may well end in "<".
+		flush := func() {
+			if !wantReasoning {
+				return
+			}
+			if tail := filter.Flush(); tail.Reasoning != "" {
+				send(StreamEvent{Reasoning: tail.Reasoning})
+			} else if tail.Content != "" {
+				send(StreamEvent{Content: tail.Content})
+			}
+		}
+
 		for chunk := range rawCh {
 			if chunk.Done {
+				flush()
 				send(StreamEvent{Done: true, Err: chunk.Err})
 				return
 			}
@@ -187,15 +200,8 @@ func StreamCompletionWithHistory(ctx context.Context, resolver *ConfigResolver, 
 			}
 		}
 
-		// rawCh closed without a Done chunk — flush any buffered partial-tag
-		// text and send Done.
-		if wantReasoning {
-			if tail := filter.Flush(); tail.Reasoning != "" {
-				send(StreamEvent{Reasoning: tail.Reasoning})
-			} else if tail.Content != "" {
-				send(StreamEvent{Content: tail.Content})
-			}
-		}
+		// rawCh closed without a Done chunk.
+		flush()
 		send(StreamEvent{Done: true})
 	}()
 

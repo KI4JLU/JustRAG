@@ -292,3 +292,31 @@ func TestDelete_RejectsWhenFallbackToGlobalConflicts(t *testing.T) {
 		t.Fatal("must not delete when clearing would reintroduce a conflict")
 	}
 }
+
+// A topic inherits the global agent mode and can switch it off for itself.
+func TestTopicAgentGlobalWithTopicOverride(t *testing.T) {
+	const key = "chat_topic_agent_enabled"
+	st := &fakeStore{}
+	h := NewHandler(st, fakeGlobal{m: map[string]*string{key: sp("true")}})
+	view := func() valueView {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.GetSettings(w, reqWithID(http.MethodGet, "/api/kb/kb1/settings", "kb1", "", ""))
+		var resp getResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("status %d: %v", w.Code, err)
+		}
+		return resp.Values[key]
+	}
+	if v := view(); v.Override != nil || v.Global == nil || *v.Global != "true" || v.Effective == nil || *v.Effective != "true" {
+		t.Fatalf("inherited: %+v", v)
+	}
+	w := httptest.NewRecorder()
+	h.PutSettings(w, reqWithID(http.MethodPut, "/api/kb/kb1/settings", "kb1", "", `{"configs":{"`+key+`":"false"}}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT status %d: %s", w.Code, w.Body.String())
+	}
+	if v := view(); v.Override == nil || *v.Override != "false" || *v.Global != "true" || *v.Effective != "false" {
+		t.Fatalf("overridden: %+v", v)
+	}
+}
