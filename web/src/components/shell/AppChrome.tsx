@@ -435,12 +435,14 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
 
   /* The bar's page label inside a topic: a breadcrumb, „section / topic". The
    * section is the overview the topic is listed in — „Mein Wissen" for an
-   * owned topic, „Entdecken" for a public one the user has not subscribed to,
+   * owned topic, „Entdecken" for a public one the user has not joined,
    * „Geteiltes Wissen" otherwise — and leads back there. Not a heading: the
    * bar is chrome. */
   const isPublic = currentKb?.visibility === 'public' || currentKb?.isGlobal === true;
-  const isSubscribed = isPublic && (topic?.core.kbMgmt.globalKbs.some(kb => kb.id === currentKb?.id) ?? false);
-  const section = topicSection({ isPublic, isSubscribed, isOwner: currentKb?.myRole === 'owner' });
+  const isJoined = isPublic && (currentKb?.roleOrigin
+    ? !!currentKb.myRole
+    : (topic?.core.kbMgmt.globalKbs.some(kb => kb.id === currentKb?.id) ?? false));
+  const section = topicSection({ isPublic, isJoined, isOwner: currentKb?.myRole === 'owner' });
   const sectionLabel =
     section === 'discover' ? t('discoverTopics') : section === 'my-topics' ? t('myTopics') : t('sharedTopics');
   const sectionPath = section === 'discover' ? '/discover' : section === 'my-topics' ? '/' : '/shared';

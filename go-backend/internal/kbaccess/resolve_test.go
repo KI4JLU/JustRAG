@@ -14,7 +14,8 @@ type failingStore struct{}
 func (failingStore) GetKBByID(context.Context, string) (*kbaccess.KnowledgeBase, error) {
 	return nil, errors.New("db down")
 }
-func (failingStore) GetKBRole(context.Context, string, string) (string, error) { return "", nil }
+func (failingStore) GetKBRole(context.Context, string, string) (string, error)  { return "", nil }
+func (failingStore) IsSelfJoined(context.Context, string, string) (bool, error) { return false, nil }
 
 // ResolveCapabilities is EffectiveRole + CapabilitiesFor over the store's
 // rows. Oracle: the seeCitations value the flag table in API.md states for

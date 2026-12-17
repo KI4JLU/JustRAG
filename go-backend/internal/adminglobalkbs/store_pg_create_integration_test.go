@@ -1,19 +1,5 @@
 //go:build integration
 
-// Integration test for CreateGlobalKB's creator enrolment.
-//
-// A public KB is ownerless by design, so nothing but a kb_members row ties a
-// freshly created global KB to a person. That became load-bearing when the
-// Favoriten list started applying the subscription filter to system admins as
-// well (kb.Handler.ListGlobalKnowledgeBases passes isAdmin=false): a brand-new
-// public KB has no subscribers and auto_subscribe defaults to false, so
-// without the membership the creating admin would not see the KB they just
-// made. Only the membership arm of the overview query bypasses that, which is
-// why this is asserted against real SQL rather than a mock.
-//
-// Pool/skip pattern follows store_pg_editors_integration_test.go in this
-// package, whose helpers (testPool, insertUser, memberRole) this file reuses.
-
 package adminglobalkbs_test
 
 import (

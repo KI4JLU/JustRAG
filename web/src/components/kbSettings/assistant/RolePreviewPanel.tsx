@@ -100,6 +100,7 @@ export const RolePreviewPanel = forwardRef<HTMLElement, {
     role, active, onStartPage, start, rules, ragPrompt, dynamicSample, onClose,
 }, ref) {
     const { t } = useTheme();
+    const { catalog } = useAssistantSettings();
     const shown = start ?? defaultStart();
     return (
         <RolePanelFrame
@@ -121,6 +122,7 @@ export const RolePreviewPanel = forwardRef<HTMLElement, {
             stage={<RoleChatImage roleId={role.id} start={shown} active={active} dynamicSample={dynamicSample} />}
             right={(
                 <SystemPromptPanel
+                    catalog={catalog}
                     prompt={role.prompt}
                     template={!role.custom}
                     rules={rules}

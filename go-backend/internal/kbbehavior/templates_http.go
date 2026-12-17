@@ -1,8 +1,10 @@
 package kbbehavior
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -38,13 +40,21 @@ func (h *TemplatesHandler) List(w http.ResponseWriter, r *http.Request) {
 
 func (h *TemplatesHandler) decodeTemplate(w http.ResponseWriter, r *http.Request) (TemplateInput, bool) {
 	var in TemplateInput
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid request body")
 		return in, false
 	}
-	err := ValidateTemplate(in)
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	var keys map[string]json.RawMessage
+	if err := dec.Decode(&in); err != nil || json.Unmarshal(body, &keys) != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid request body")
+		return in, false
+	}
+	in.rulesOmitted = !hasJSONField(keys, "rules")
+	in.requiresReasoningOmitted = !hasJSONField(keys, "requiresReasoning")
+	err = ValidateTemplate(in)
 	if err == nil && in.Start != nil {
 		// As stored: a start written in English has its German fallback filled.
 		err = h.validateStart(*trimmed(in).Start)
@@ -54,6 +64,17 @@ func (h *TemplatesHandler) decodeTemplate(w http.ResponseWriter, r *http.Request
 		return in, false
 	}
 	return in, true
+}
+
+// hasJSONField reports whether keys has the field name in any casing, as
+// encoding/json matches it when decoding.
+func hasJSONField(keys map[string]json.RawMessage, name string) bool {
+	for k := range keys {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Create handles POST /api/admin/role-templates and answers with the list.

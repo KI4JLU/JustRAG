@@ -27,6 +27,7 @@ import (
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/sessionmem"
@@ -84,7 +85,9 @@ type AgentChatDeps struct {
 	// kbPrompt is Store.GetKBSystemPrompt; condense is CondenseFollowUp
 	// over Store.
 	kbPrompt func(ctx context.Context, kbID string) (*string, error)
-	condense func(ctx context.Context, chatID string, parent *string, q, kbID, lang string) (string, error)
+	// roleRequiresReasoning is Store.ChatRoleRequiresReasoning.
+	roleRequiresReasoning func(ctx context.Context, kbID, chatID string) (bool, error)
+	condense              func(ctx context.Context, chatID string, parent *string, q, kbID, lang string) (string, error)
 }
 
 // ConfluenceConnections is the connection lookup of confluence.PGStore.
@@ -158,13 +161,13 @@ func (h *AgentChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
-	hooks := &agentChatHooks{store: h.d.Store, usage: h.d.Usage}
+	hooks := &agentChatHooks{store: h.d.Store, usage: h.d.Usage, started: time.Now()}
 	if h.d.TurnRunner != nil {
 		hooks.historyChanged = h.d.TurnRunner.HistoryChanged
 	}
 	retriever := h.newRetriever(ctx, kbID, reader, searcher, props, hooks)
 	hooks.retriever = retriever
-	run, err := h.runner(ctx, kbID, reader, retriever, props, false)
+	run, err := h.runner(ctx, kbID, reader, retriever, props, hooks, false)
 	if err != nil {
 		logctx.From(ctx).Error("agentchat: build turn", "error", err)
 		writeAgentChatError(w, http.StatusInternalServerError, "internal_error")
@@ -368,7 +371,7 @@ func (h *AgentChatHandler) scope(access *kbaccess.KBAccessResult) agui.ScopeFunc
 
 // runner builds the turn's flow (model, tools, dead-end actions) and its
 // runner. Everything is per request: the retriever holds the turn's sources.
-func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever, props agentChatProps, includeHistory bool) (*runner.Runner, error) {
+func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever, props agentChatProps, hooks *agentChatHooks, includeHistory bool) (*runner.Runner, error) {
 	modelKB := kbID
 	if props.agent != nil {
 		// An attached topic supplies evidence. Its model override belongs to KB chat.
@@ -378,6 +381,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	if err != nil {
 		return nil, err
 	}
+	hooks.model = baseModel.Name()
 	act := ActDispatchers(h.d.Registry, h.d.Importer, h.d.Library, props.language)
 	// Offer exactly what can execute.
 	allowed := make([]string, 0, len(act))
@@ -486,7 +490,31 @@ func (h *AgentChatHandler) model(ctx context.Context, kbID, effort string) (*adk
 	if h.d.modelFor != nil {
 		return h.d.modelFor(ctx, kbID)
 	}
-	return adkbridge.NewModelFactory(h.d.AI).For(ctx, kbID, "", effort)
+	return adkbridge.NewModelFactory(h.d.AI).For(ctx, kbID, "", h.reasoningLevel(ctx, kbID, effort))
+}
+
+// reasoningLevel is the turn's reasoning level: the requested one, raised to
+// "medium" when the KB's active role, whose prompt the agent chat answers
+// with (kbSystemPrompt), requires reasoning. Without a KB (an independent
+// agent) or after a failed read the requested level stays.
+func (h *AgentChatHandler) reasoningLevel(ctx context.Context, kbID, effort string) string {
+	if effort != "" || kbID == "" {
+		return effort
+	}
+	get := h.d.roleRequiresReasoning
+	if get == nil {
+		if h.d.Store == nil {
+			return effort
+		}
+		get = h.d.Store.ChatRoleRequiresReasoning
+	}
+	required, err := get(ctx, kbID, "")
+	if err != nil {
+		logctx.From(ctx).Warn("agentchat: reading whether the role requires reasoning failed; using the requested level",
+			"kb_id", kbID, "error", err)
+		return effort
+	}
+	return kbbehavior.ReasoningLevelFor(effort, required)
 }
 
 // answerTools are the answer agent's tools: kb_search over the turn's
