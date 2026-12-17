@@ -47,6 +47,12 @@ type Role struct {
 	Description string `json:"description,omitempty"`
 	Prompt      string `json:"prompt,omitempty"`
 	Icon        string `json:"icon,omitempty"`
+	// RequiresReasoning: every answer in the role thinks, whatever the
+	// turn's reasoning toggle says (RequiresReasoning, ReasoningLevelFor). For
+	// a role whose prompt is a procedure the model must work through before
+	// it writes the requested sections: with thinking off it works through it
+	// in the answer.
+	RequiresReasoning bool `json:"requiresReasoning,omitempty"`
 }
 
 // CustomRule is one of a KB's own rules: one sentence, on or off.
@@ -67,7 +73,7 @@ type RuleSet struct {
 
 // Behavior is the stored and wire shape of a KB's behavior settings.
 // RoleRules holds the rule set of every own role someone set rules for; a
-// template's rules are the catalog's defaults, fixed (RulesFor).
+// template's rules are the template's, set in „Vorlagen" (RulesFor).
 type Behavior struct {
 	Version      int                `json:"version"`
 	ActiveRoleID string             `json:"activeRoleId"`
@@ -75,8 +81,8 @@ type Behavior struct {
 	RoleRules    map[string]RuleSet `json:"roleRules"`
 }
 
-// Default is what a new KB starts with: the default template role, its rules
-// the catalog's defaults (RulesFor).
+// Default is what a new KB starts with: the default template role, with the
+// template's rules (RulesFor).
 func Default() Behavior {
 	return Behavior{
 		Version:      currentVersion,
@@ -98,14 +104,15 @@ func DefaultRules() RuleSet {
 	return RuleSet{Rules: rules, CustomRules: []CustomRule{}}
 }
 
-// RulesFor is the rule set roleID answers with. A template's are the
-// catalog's defaults, fixed: a template is changed only as a copy. An own role
-// answers with its set, else the defaults — except the legacy role, which
-// without a set of its own has no rule on, so a KB's pre-roles prompt stays
-// byte for byte what it was.
-func RulesFor(b Behavior, roleID string) RuleSet {
-	if _, ok := findTemplateRole(roleID); ok {
-		return DefaultRules()
+// RulesFor is the rule set roleID answers with, its own rules' texts in lang.
+// A template's are the template's („Vorlagen"; the catalog's defaults until
+// an admin sets some), fixed in a KB: a template is changed there only as a
+// copy. An own role answers with its set, else the defaults — except the
+// legacy role, which without a set of its own has no rule on, so a KB's
+// pre-roles prompt stays byte for byte what it was.
+func RulesFor(b Behavior, roleID, lang string) RuleSet {
+	if t, ok := findTemplateRole(roleID); ok {
+		return templateRulesFor(t, lang)
 	}
 	if set, ok := b.RoleRules[roleID]; ok {
 		return set
@@ -173,7 +180,8 @@ func Effective(stored *Behavior, legacyPrompt *string, lang string) Behavior {
 }
 
 func legacyRole(stored Role, prompt *string, lang string) Role {
-	r := Role{ID: LegacyRoleID, Name: legacyRoleName.in(lang), Description: legacyRoleDescription.in(lang), Icon: legacyIcon}
+	r := Role{ID: LegacyRoleID, Name: legacyRoleName.in(lang), Description: legacyRoleDescription.in(lang), Icon: legacyIcon,
+		RequiresReasoning: stored.RequiresReasoning}
 	if prompt != nil {
 		r.Prompt = *prompt
 	}
@@ -247,7 +255,7 @@ func Compile(eff Behavior, roleID, lang string) (prompt string, found bool) {
 	if roleID == LegacyRoleID {
 		rolePrompt = withLegacyIdentity(rolePrompt, lang)
 	}
-	set := RulesFor(eff, roleID)
+	set := RulesFor(eff, roleID, lang)
 
 	var lines []string
 	for _, g := range ruleGroups {
@@ -270,6 +278,34 @@ func Compile(eff Behavior, roleID, lang string) (prompt string, found bool) {
 		return rules, found
 	}
 	return rolePrompt + "\n\n" + rules, found
+}
+
+// RequiresReasoning reports whether the role an answer in roleID uses (""
+// or a role the KB no longer has = the active role, as Compile resolves it)
+// has every answer think.
+func RequiresReasoning(eff Behavior, roleID string) bool {
+	if roleID == "" || !eff.HasRole(roleID) {
+		roleID = eff.ActiveRoleID
+	}
+	if t, ok := findTemplateRole(roleID); ok {
+		return t.requiresReasoning
+	}
+	for _, r := range eff.CustomRoles {
+		if r.ID == roleID {
+			return r.RequiresReasoning
+		}
+	}
+	return false
+}
+
+// ReasoningLevelFor is the reasoning level of a turn that asked for level
+// ("" = reasoning off) in a role that does (required) or does not require
+// reasoning: such a role thinks at "medium" when the turn asked for none.
+func ReasoningLevelFor(level string, required bool) string {
+	if level == "" && required {
+		return "medium"
+	}
+	return level
 }
 
 // withLegacyIdentity is a pre-roles prompt followed by the identity the fixed
@@ -440,6 +476,7 @@ func ForStorage(b Behavior) (stored Behavior, legacyPrompt *string) {
 			}
 			stored.CustomRoles = append(stored.CustomRoles, Role{
 				ID: LegacyRoleID, Name: strings.TrimSpace(r.Name), Description: strings.TrimSpace(r.Description),
+				RequiresReasoning: r.RequiresReasoning,
 			})
 			continue
 		}

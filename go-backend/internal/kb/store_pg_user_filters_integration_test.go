@@ -52,15 +52,13 @@ func starAndTag(t *testing.T, pool *pgxpool.Pool, userID, catID, kbID string) {
 	}
 }
 
-// insertPublicKB creates a public KB with the given publish/auto-subscribe
-// flags and no members.
-func insertPublicKB(t *testing.T, pool *pgxpool.Pool, name string, published, autoSubscribe bool) string {
+func insertPublicKB(t *testing.T, pool *pgxpool.Pool, name string, published bool) string {
 	t.Helper()
 	ctx := context.Background()
 	var kbID string
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO knowledge_bases (name, visibility, is_published, auto_subscribe)
-		VALUES ($1, 'public', $2, $3) RETURNING id::text`, name, published, autoSubscribe).Scan(&kbID); err != nil {
+		INSERT INTO knowledge_bases (name, visibility, is_published)
+		VALUES ($1, 'public', $2) RETURNING id::text`, name, published).Scan(&kbID); err != nil {
 		t.Fatalf("insert public KB: %v", err)
 	}
 	t.Cleanup(func() {
@@ -169,7 +167,7 @@ func TestListKnowledgeBasesWithUserFilters_PerCaller(t *testing.T) {
 // overview calls; the isAdmin=true arm (every public KB, published or not)
 // is exercised per caller too, so a lost user_id predicate in either arm
 // fails here. Each arm is checked on a KB only it returns: a published,
-// auto-subscribed KB for the non-admin arm, and a staged one (unpublished,
+// joined KB for the non-admin arm, and a staged one (unpublished,
 // no members) that only the admin arm lists.
 func TestListGlobalKnowledgeBasesWithUserFilters_BothArms(t *testing.T) {
 	pool := testPool(t)
@@ -179,10 +177,12 @@ func TestListGlobalKnowledgeBasesWithUserFilters_BothArms(t *testing.T) {
 	starrer := insertUser(t, pool, "kbfilters-global-starrer")
 	bystander := insertUser(t, pool, "kbfilters-global-bystander")
 
-	// Reached by the non-admin arm through auto-subscribe.
-	published := insertPublicKB(t, pool, "kbfilters-global-kb", true, true)
+	// Reached by the non-admin arm through membership.
+	published := insertPublicKB(t, pool, "kbfilters-global-kb", true)
+	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role)
+		VALUES ($1, $2, 'view'), ($1, $3, 'view')`, published, starrer, bystander)
 	// Reached only by the admin arm: staged (unpublished), no members.
-	staged := insertPublicKB(t, pool, "kbfilters-global-staged", false, false)
+	staged := insertPublicKB(t, pool, "kbfilters-global-staged", false)
 
 	catID := insertUserCategory(t, pool, starrer, "kbfilters-global-cat")
 	starAndTag(t, pool, starrer, catID, published)
@@ -220,7 +220,7 @@ func TestGetKnowledgeBase_UserFiltersArePerCaller(t *testing.T) {
 
 	starrer := insertUser(t, pool, "kbfilters-get-starrer")
 	bystander := insertUser(t, pool, "kbfilters-get-bystander")
-	kbID := insertPublicKB(t, pool, "kbfilters-get-kb", true, false)
+	kbID := insertPublicKB(t, pool, "kbfilters-get-kb", true)
 
 	catID := insertUserCategory(t, pool, starrer, "kbfilters-get-cat")
 	starAndTag(t, pool, starrer, catID, kbID)
@@ -256,7 +256,8 @@ func TestAPIKeyListingsCarryNoUserFilters(t *testing.T) {
 	t.Cleanup(func() {
 		pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, private.ID) //nolint:errcheck
 	})
-	public := insertPublicKB(t, pool, "kbfilters-apikey-public", true, true)
+	public := insertPublicKB(t, pool, "kbfilters-apikey-public", true)
+	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, 'view')`, public, user)
 
 	catID := insertUserCategory(t, pool, user, "kbfilters-apikey-cat")
 	starAndTag(t, pool, user, catID, private.ID)

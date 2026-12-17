@@ -15,6 +15,7 @@ import { EmailVerificationConfirm } from './EmailVerificationConfirm';
 import { withRouter } from '../../test/withRouter';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { useRouterState } from '@tanstack/react-router';
+import { CHANGELOG_ENTRIES } from '../../changelog/entries';
 
 /** The router's current query string, for assertions. */
 function SearchProbe() {
@@ -41,6 +42,8 @@ vi.mock('../shell/AppChrome', () => ({ AppChrome: ({ children }: { children: Rea
 const openSettings = vi.hoisted(() => vi.fn());
 const setSettingsTab = vi.hoisted(() => vi.fn());
 vi.mock('../../hooks/settingsDialog', () => ({ openSettingsDialog: openSettings, setSettingsDialogTab: setSettingsTab }));
+const showReleaseNotes = vi.hoisted(() => vi.fn());
+vi.mock('../../changelog/releaseNotesRequest', () => ({ showReleaseNotes }));
 
 const stream = vi.hoisted(() => ({ handlers: null as StreamHandlers | null }));
 vi.mock('../../notifications/stream', () => ({
@@ -71,6 +74,7 @@ vi.mock('../../notifications/notificationCopy', async (orig) => {
 
 const nav = {
   onOpenTopic: vi.fn(), onOpenSource: vi.fn(), onOpenChatById: vi.fn(), onViewNotifications: vi.fn(),
+  onOpenTopicSettingsById: vi.fn(() => Promise.resolve()),
 } as unknown as AppNavContextValue;
 
 const item = (id: string, over: Partial<AppNotification> = {}): AppNotification => ({
@@ -169,6 +173,40 @@ describe('NotificationBell', () => {
     expect(api.markNotificationRead).toHaveBeenCalledWith('a');
   });
 
+  // Oracle: useTopicSettings' contract — a topic's settings sit on its URL,
+  // so „Feedback ansehen" goes through the one navigation that opens the
+  // topic and then (once it is open) the section, not a topic jump followed
+  // by a guess at when it finished.
+  it('a feedback notification opens the topic with its Feedback settings in one navigation', async () => {
+    api.fetchNotifications.mockResolvedValue(page([item('f', { type: 'feedback_received', data: { kbTitle: 'Plone', count: 1 } })]));
+    api.markNotificationRead.mockResolvedValue({ count: 0, announcements: 0 });
+    setup({ count: 1, announcements: 0 }, <NotificationBell onPage={false} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Benachrichtigungen, 1 ungelesen' }));
+    await user.click(await screen.findByRole('button', { name: /Neue Rückmeldung zu „Plone“/ }));
+    expect(nav.onOpenTopicSettingsById).toHaveBeenCalledWith('kb1', 'feedback');
+    expect(nav.onOpenTopic).not.toHaveBeenCalled();
+  });
+
+  // Oracle: a release with notes opens them in the app's dialog, not the
+  // public page in a new tab (that is the dialog's „Alle Neuigkeiten ansehen").
+  it('a release with notes opens them in the dialog and marks it read', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const version = CHANGELOG_ENTRIES[0].version;
+    api.fetchNotifications.mockResolvedValue(page([item('r', {
+      type: 'release', category: 'announcements', kbId: undefined, data: { version },
+    })]));
+    api.markNotificationRead.mockResolvedValue({ count: 0, announcements: 0 });
+    setup({ count: 0, announcements: 1 }, <NotificationBell onPage={false} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /^Benachrichtigungen/ }));
+    await user.click(await screen.findByRole('button', { name: new RegExp(version.replace(/\./g, '\\.')) }));
+    expect(showReleaseNotes).toHaveBeenCalledWith(version);
+    expect(api.markNotificationRead).toHaveBeenCalledWith('r');
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
   it('an announcement with a link opens the page, not the link, and marks it read', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
     api.fetchNotifications.mockResolvedValue(page([item('m', {
@@ -242,6 +280,22 @@ describe('NotificationsView', () => {
     act(() => { document.dispatchEvent(new Event('visibilitychange')); });
     await waitFor(() => expect(api.fetchNotifications).toHaveBeenLastCalledWith({ filter: 'all', category: undefined, limit: 32 }, expect.anything()));
     expect(await screen.findByText(/Thema q2/)).toBeInTheDocument();
+  });
+
+  // Oracle: the row's first menu action is the entry's own; a click on the
+  // row runs it, as the bell's popover row does.
+  it('a click on a page row runs its first menu action', async () => {
+    api.fetchNotifications.mockResolvedValue(page([item('a'), item('r', {
+      type: 'release', category: 'announcements', kbId: undefined, data: { version: CHANGELOG_ENTRIES[0].version },
+    })]));
+    api.markNotificationRead.mockResolvedValue({ count: 0, announcements: 0 });
+    setup({ count: 1, announcements: 1 }, <NotificationsView />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: '„Thema a" wurde aktualisiert' }));
+    expect(nav.onOpenTopic).toHaveBeenCalledWith('kb1');
+    expect(api.markNotificationRead).toHaveBeenCalledWith('a');
+    await user.click(screen.getByRole('button', { name: new RegExp(`^[^:]*: Version ${CHANGELOG_ENTRIES[0].version.replace(/\./g, '\\.')}$`) }));
+    expect(showReleaseNotes).toHaveBeenCalledWith(CHANGELOG_ENTRIES[0].version);
   });
 
   it('marks a row read, removes one, and says so when it fails', async () => {
@@ -427,7 +481,10 @@ describe('NotificationPreferencesSection', () => {
     const shared = screen.getByRole('combobox', { name: DE.notifPrefKbShared });
     expect(shared).toHaveTextContent(DE.notifDeliveryInApp);
     expect(screen.getByRole('combobox', { name: DE.notifPrefKbUpdated })).toHaveTextContent(DE.notifDeliveryOff);
-    expect(screen.getAllByRole('combobox')).toHaveLength(12);
+    // Configurable types, excluding the two only system admins receive (publication_proposed,
+    // publication_recommendation) and the reporter's receipt (tech_report_received, in-app only).
+    expect(screen.getAllByRole('combobox')).toHaveLength(22);
+    expect(screen.getByRole('combobox', { name: DE.notifPrefTechReportReviewing })).toBeInTheDocument();
   });
 
   it('offers E-Mail when available and saves one type on change', async () => {

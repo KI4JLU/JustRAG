@@ -78,6 +78,30 @@ func TestTranslate(t *testing.T) {
 	}
 }
 
+// The format the client detected reaches the prompt: a LaTeX text is
+// translated as LaTeX, Python code as Python.
+func TestTranslateNamesTheFormat(t *testing.T) {
+	for _, tc := range []struct {
+		adjustments Adjustments
+		want        string
+	}{
+		{Adjustments{Format: sp("latex")}, "The text is LaTeX."},
+		{Adjustments{Format: sp("code"), CodeLanguage: sp("python")}, "The text is Python source code."},
+		{Adjustments{Format: sp("html")}, "The text is HTML."},
+	} {
+		c := &fakeCompleter{answer: `{"text":["x"]}`}
+		_, err := NewService(c, &fakeGlossaries{}).Translate(context.Background(), "u1", TranslateRequest{
+			Text: []string{"x"}, Target: "de", Adjustments: tc.adjustments,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(c.system, tc.want) {
+			t.Errorf("system prompt lacks %q: %s", tc.want, c.system)
+		}
+	}
+}
+
 func TestTranslateRejectsBeforeCallingTheModel(t *testing.T) {
 	long := strings.Repeat("ä", TextMax+1)
 	tests := []struct {
@@ -93,6 +117,8 @@ func TestTranslateRejectsBeforeCallingTheModel(t *testing.T) {
 		{"unknown source", TranslateRequest{Text: []string{"x"}, Source: sp("xx"), Target: "de"}},
 		{"bad formality", TranslateRequest{Text: []string{"x"}, Target: "de", Adjustments: Adjustments{Formality: "rude"}}},
 		{"bad style", TranslateRequest{Text: []string{"x"}, Target: "de", Adjustments: Adjustments{Style: sp("pirate")}}},
+		{"unknown format", TranslateRequest{Text: []string{"x"}, Target: "de", Adjustments: Adjustments{Format: sp("docx")}}},
+		{"unknown code language", TranslateRequest{Text: []string{"x"}, Target: "de", Adjustments: Adjustments{Format: sp("code"), CodeLanguage: sp("cobol")}}},
 		{"bad glossary id", TranslateRequest{Text: []string{"x"}, Target: "de", GlossaryIDs: []string{"urn:uuid:no"}}},
 		{"too many glossaries", TranslateRequest{Text: []string{"x"}, Target: "de", GlossaryIDs: manyIDs(GlossariesPerRequestMax + 1)}},
 	}

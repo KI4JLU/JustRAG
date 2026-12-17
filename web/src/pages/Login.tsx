@@ -11,12 +11,14 @@ import { useReducedMotion, getMotionProps } from '../hooks/useReducedMotion';
 import { AppLogo } from '../components/shell/AppLogo';
 import { appNameFrom } from '../utils/appName';
 import { AuthPageFooter } from '../components/shell/AuthPageFooter';
-import { LegalPage } from './LegalPage';
+import { useAuthPageLinks } from '../components/shell/useAuthPageLinks';
 import { FieldRow } from '../components/form/FieldRow';
 import { peekJoinToken } from '../hooks/useJoinLink';
-import { useAppNavigate, useAppRoute } from '../routing/navigation';
 import { parkPostLoginPath, takePostLoginPath } from '../routing/postLoginPath';
 import { loginErrorKey, oidcErrorKey } from '../utils/loginErrors';
+
+/** The login form's typed text while the visitor reads a legal page. */
+const typedCredentials = { username: '', password: '' };
 
 interface LoginProps {
     onLogin: (token: string, user: { id: string; username: string; role: string }) => void;
@@ -39,21 +41,21 @@ interface PublicAuthConfig {
 
 const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = false }) => {
     const { t } = useTheme();
+    const legalLinks = useAuthPageLinks();
     const { errors: fieldErrors, validate, clearError } = useFormValidation({
         username: (v) => !v.trim() && t('fieldRequired'),
         // Not trimmed: a password may be spaces (the backend allows it), only an empty one is missing.
         password: (v) => !v && t('fieldRequired'),
     });
     const reducedMotion = useReducedMotion();
-    const [username, setUsername] = useState('');
-    const [password, setPassword] = useState('');
+    // Kept across a visit to a legal page (they render outside this
+    // component): in memory only, cleared by a successful login.
+    const [username, setUsernameState] = useState(() => typedCredentials.username);
+    const [password, setPasswordState] = useState(() => typedCredentials.password);
+    const setUsername = (v: string) => { typedCredentials.username = v; setUsernameState(v); };
+    const setPassword = (v: string) => { typedCredentials.password = v; setPasswordState(v); };
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
-    // The legal pages are URLs (/terms, /privacy, /accessibility) before
-    // login as after it, so a link to one works for a visitor too.
-    const route = useAppRoute();
-    const legalPage = route.view === 'terms' || route.view === 'privacy' || route.view === 'accessibility' ? route.view : null;
-    const navigateTo = useAppNavigate();
     // URL rewrites go through the router's history so its location stays in
     // step; a bare window.history call would leave the router on the old URL.
     const router = useRouter();
@@ -151,6 +153,8 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
             });
 
             const { token, user } = response.data;
+            typedCredentials.username = '';
+            typedCredentials.password = '';
             if (isAdminRoute) {
                 router.history.replace('/');
             }
@@ -163,10 +167,6 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
             setLoading(false);
         }
     };
-
-    if (legalPage) {
-        return <LegalPage page={legalPage} onBack={() => navigateTo({ view: 'my-topics' })} siteConfigs={siteConfigs} />;
-    }
 
     /* -----------------------------------------------------------------------
      * Shell: the design system's AuthLayout template (card KI-693, the first
@@ -236,6 +236,8 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
                 title={<h1 className="m-0 text-headline-md font-semibold">{t('loginWelcome')}</h1>}
                 description={t('loginSubtitle')}
                 footer={<AuthPageFooter />}
+                links={legalLinks}
+                linksLabel={t('legalLinks')}
             >
                 <Stack gap="md">
                     {error && (

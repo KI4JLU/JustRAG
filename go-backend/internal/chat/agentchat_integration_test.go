@@ -95,9 +95,11 @@ CREATE TABLE messages (
     role text NOT NULL, content text NOT NULL, sources jsonb,
     is_enhanced boolean NOT NULL DEFAULT false, enhanced_query text, reasoning text,
     feedback text, feedback_comment text, feedback_updated_at timestamptz,
-    verification jsonb, trace_id text, structured_table jsonb, conflicts jsonb,
+    feedback_reason varchar(32), feedback_shared boolean NOT NULL DEFAULT false,
+    feedback_named boolean NOT NULL DEFAULT false, answer_diagnostics jsonb, verification jsonb, trace_id text, structured_table jsonb, conflicts jsonb,
     team_id uuid, agent_id uuid, trajectory jsonb, turn_status text, turn_reason text,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp());
+CREATE TABLE kb_settings_versions (kb_id uuid NOT NULL, number integer NOT NULL);
 CREATE TABLE message_chunks (
     message_id uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     chunk_id uuid NOT NULL, kb_id uuid, position int,
@@ -110,7 +112,7 @@ CREATE TABLE usage_events (
 	if _, err := pool.Exec(ctx, stubs); err != nil {
 		t.Fatalf("create stubs: %v", err)
 	}
-	for _, m := range []string{"0082_adk_sessions.sql", "0083_agent_runs.sql", "0126_chat_turns.sql", "0127_async_agent_runs.sql", "0129_inline_agent_question.sql", "0134_agent_chat.sql", "0137_agent_plugins.sql"} {
+	for _, m := range []string{"0082_adk_sessions.sql", "0083_agent_runs.sql", "0126_chat_turns.sql", "0127_async_agent_runs.sql", "0129_inline_agent_question.sql", "0145_agent_chat.sql", "0148_agent_plugins.sql"} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", "main", m))
 		if err != nil {
 			t.Fatalf("read %s: %v", m, err)
@@ -252,6 +254,10 @@ func (f *agentChatFixture) GetKBByID(context.Context, string) (*kbaccess.Knowled
 
 func (f *agentChatFixture) GetKBRole(context.Context, string, string) (string, error) {
 	return f.role, nil
+}
+
+func (f *agentChatFixture) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return false, nil
 }
 
 // post sends body as user and returns the status and the SSE data events.

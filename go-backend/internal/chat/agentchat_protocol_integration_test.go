@@ -135,9 +135,11 @@ func TestAgentProtocol(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `UPDATE kb_members SET role='view' WHERE kb_id=$1 AND user_id=$2`, f.kbID, f.userID)
 	require.NoError(t, err)
-	restricted := call(path, f.userID, 200)
-	require.Contains(t, restricted, `"redacted":true`)
-	require.NotContains(t, restricted, strings.Repeat("ü", 10))
+	// The log is for system admins: on a shared topic they hold the admin rung
+	// whatever their own row says, so nothing is redacted for them.
+	shared := call(path, f.userID, 200)
+	require.NotContains(t, shared, `"redacted":true`)
+	require.Contains(t, shared, strings.Repeat("ü", 10))
 	_, err = f.pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id=$1 AND user_id=$2`, f.kbID, f.userID)
 	require.NoError(t, err)
 	call(path, f.userID, 403)

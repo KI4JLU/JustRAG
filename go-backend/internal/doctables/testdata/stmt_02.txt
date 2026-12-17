@@ -1,0 +1,26 @@
+Kontenübersicht 02
+Konten: 78423878, 53534434, 58906460, 97935732
+
+Buchungsdatum Beleg-Nr.    Konto    Bezeichnung                        Betrag (EUR)
+
+01.01.2025   B-2025-002001 97935732 Porto und Versand                      3.243,47
+11.02.2025   B-2025-002002 58906460 Gerätemiete Kopierer                   2.174,05
+18.02.2025   B-2025-002003 53534434 Reinigungsdienst Monatspauschale       2.263,31
+24.02.2025   B-2025-002004 97935732 Druckkosten Broschüre                  4.680,62
+05.03.2025   B-2025-002005 53534434 Verbrauchsmaterial Labor               2.812,35
+08.03.2025   B-2025-002006 97935732 Gerüstbau Sanierung                   21.567,83
+17.03.2025   B-2025-002007 58906460 Mitgliedsbeitrag Fachverband             874,46
+19.03.2025   B-2025-002008 58906460 Fortbildung Seminargebühr              3.183,34
+31.03.2025   B-2025-002009 58906460 Strom Abschlag                           895,11
+07.04.2025   B-2025-002010 97935732 Wartung Laborgeräte                    1.839,96
+17.04.2025   B-2025-002011 53534434 Rahmenvertrag Wartung                  7.312,87
+24.04.2025   B-2025-002012 58906460 Zeitschriftenabonnement                4.527,64
+30.04.2025   B-2025-002013 97935732 Storno Druckkosten Broschüre            -165,74
+03.05.2025   B-2025-002014 58906460 Porto und Versand                      2.851,99
+18.05.2025   B-2025-002015 58906460 Catering Fachtagung                    2.450,03
+19.05.2025   B-2025-002016 53534434 Druckkosten Broschüre                  1.046,58
+29.06.2025   B-2025-002017 78423878 Reinigungsdienst Monatspauschale       3.581,05
+30.06.2025   B-2025-002018 78423878 Zeitschriftenabonnement                1.414,45
+05.07.2025   B-2025-002019 58906460 Mitgliedsbeitrag Fachverband           1.251,54
+05.07.2025   B-2025-002020 53534434 Reisekosten Dienstreise                1.907,59
+

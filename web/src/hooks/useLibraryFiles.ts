@@ -204,8 +204,8 @@ export type LibraryStatus = 'loading' | 'ready' | 'failed';
 
 /** Fired after something outside a list changed the library (a drop into Quellen): open lists re-read. */
 const LIBRARY_CHANGED = 'jlu:library-changed';
-export function notifyLibraryChanged() {
-    window.dispatchEvent(new Event(LIBRARY_CHANGED));
+export function notifyLibraryChanged(refreshedKbId?: string) {
+    window.dispatchEvent(new CustomEvent(LIBRARY_CHANGED, { detail: refreshedKbId }));
 }
 
 /** `withSources`: also read the synced sources (the Dateien view). */

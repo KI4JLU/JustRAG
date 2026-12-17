@@ -58,6 +58,13 @@ func shouldInjectFollowUpContext(attachmentID string, runComparison, hasStore bo
 	return attachmentID != "" && !runComparison && hasStore
 }
 
+// comparisonTurn reports whether the turn runs a document comparison or
+// follows one up: only the standard path reads the compared document.
+func (h *Handler) comparisonTurn(ctx context.Context, body sendMessageRequest) bool {
+	run := willRunComparison(CompareEnabled(ctx, h.siteConfigReader), body.AttachmentID, body.ComparisonModes)
+	return run || shouldInjectFollowUpContext(body.AttachmentID, run, h.attachmentStore != nil)
+}
+
 // buildFollowUpContext renders a capped block of the uploaded document + prior
 // findings, injected into follow-up turns so the user can ask about the upload
 // without re-uploading.

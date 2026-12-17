@@ -102,6 +102,9 @@ type messageDBRow struct {
 	Feedback          *string         `db:"feedback"`
 	FeedbackComment   *string         `db:"feedback_comment"`
 	FeedbackUpdatedAt *time.Time      `db:"feedback_updated_at"`
+	FeedbackReason    *string         `db:"feedback_reason"`
+	FeedbackNamed     bool            `db:"feedback_named"`
+	FeedbackShared    bool            `db:"feedback_shared"`
 	Verification      json.RawMessage `db:"verification"`
 	TraceID           *string         `db:"trace_id"`
 	TurnStatus        *string         `db:"turn_status"`
@@ -182,6 +185,9 @@ func toMessageRow(r messageDBRow) (MessageRow, error) {
 		Feedback:          r.Feedback,
 		FeedbackComment:   r.FeedbackComment,
 		FeedbackUpdatedAt: r.FeedbackUpdatedAt,
+		FeedbackReason:    r.FeedbackReason,
+		FeedbackShared:    r.FeedbackShared,
+		FeedbackNamed:     r.FeedbackNamed,
 		TraceID:           r.TraceID,
 		TurnStatus:        r.TurnStatus,
 		TurnReason:        r.TurnReason,
@@ -271,6 +277,8 @@ type allChatsDBRow struct {
 	KBName       string `db:"kb_name"`
 	KBVisibility string `db:"kb_visibility"`
 	KBRole       string `db:"kb_role"`
+	KBPublished  bool   `db:"kb_published"`
+	JoinedPublic bool   `db:"joined_public"`
 }
 
 const historySelection = `
@@ -279,11 +287,13 @@ const historySelection = `
 	       c.harness_paused_limit, c.pinned_at, c.pin_position, c.section_id, `
 
 func visibleChatHistory(includeAgentChats bool) string {
-	sql := historySelection + `v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
+	sql := historySelection + `v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role,
+			v.is_published AS kb_published, v.joined_public
 		FROM chats c JOIN visible_kbs v ON v.id = c.kb_id
 		WHERE c.user_id = $1::uuid AND v.role IS NOT NULL`
 	if includeAgentChats {
-		sql += " UNION ALL " + historySelection + `'' AS kb_name, '' AS kb_visibility, '' AS kb_role
+		sql += " UNION ALL " + historySelection + `'' AS kb_name, '' AS kb_visibility, '' AS kb_role,
+			false AS kb_published, false AS joined_public
 			FROM chats c WHERE c.user_id=$1::uuid AND c.kb_id IS NULL AND c.harness_agent_id IS NOT NULL`
 	}
 	return sql
@@ -310,7 +320,7 @@ const historyTurnState = `, c.harness_steps, (c.harness_paused_limit IS NOT NULL
 	` + chatturn.HistoryManualUnreadRevisionSQL + ` AS manual_unread_revision, ` + chatturn.HistorySeqSQL + ` AS seq`
 
 const chatHistoryResult = `
-	SELECT ` + historyChatColumns + `, c.kb_name, c.kb_visibility, c.kb_role ` + historyChatState + `
+	SELECT ` + historyChatColumns + `, c.kb_name, c.kb_visibility, c.kb_role, c.kb_published, c.joined_public ` + historyChatState + `
 	FROM recent c ` + chatturn.HistoryJoins
 
 // GetAllChats returns the user's chats across topics, ordered by updated_at
@@ -343,17 +353,25 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 	if err != nil {
 		return nil, fmt.Errorf("GetAllChats: %w", err)
 	}
-	return chatListRows(rows), nil
+	return chatListRows(rows, sysRole), nil
 }
 
-func chatListRows(rows []allChatsDBRow) []ChatListRow {
+// chatListRows builds the history rows for a caller with system role
+// sysRole. ChatReadOnly is kbaccess.StagedReadOnly over the row's raw facts;
+// the member role it takes is kb_role, which is the kb_members role whenever
+// the rule can hold (a self-join exists and the caller is no superadmin). A
+// chat started in a preview is never read-only, as on the KB payload.
+func chatListRows(rows []allChatsDBRow, sysRole string) []ChatListRow {
 	result := make([]ChatListRow, len(rows))
 	for i, r := range rows {
+		// Shared is not loaded: StagedReadOnly holds only on a public KB.
+		kb := &kbaccess.KnowledgeBase{IsGlobal: r.KBVisibility == "public", IsPublished: r.KBPublished}
 		result[i] = ChatListRow{
 			ChatRow:      r.chatRow(),
 			KBName:       r.KBName,
 			KBVisibility: r.KBVisibility,
 			KBRole:       r.KBRole,
+			ChatReadOnly: r.PreviewRole == nil && kbaccess.StagedReadOnly(kb, sysRole, r.KBRole, r.JoinedPublic),
 		}
 	}
 	return result
@@ -757,7 +775,7 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO messages (id, chat_id, parent_message_id, role, content, sources, is_enhanced, enhanced_query,
-			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at)
+			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, answer_diagnostics, turn_status, turn_reason, created_at)
 			SELECT map.new_id, $3, parent.new_id, m.role,
 			       -- An agent answer resumed after a pause shows the paused runs' text before its own
 			       -- (AgentChatView); the branch keeps no siblings, so the copy carries it in its content.
@@ -768,7 +786,7 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 			           NULLIF(m.content, ''))
 			       ELSE m.content END,
 			       m.sources, m.is_enhanced, m.enhanced_query,
-			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory,
+			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.answer_diagnostics,
 			       CASE WHEN m.turn_status = 'running' THEN 'failed' ELSE m.turn_status END,
 			       CASE WHEN m.turn_status = 'running' THEN 'interrupted' ELSE m.turn_reason END, m.created_at
 			FROM unnest($1::uuid[], $2::uuid[]) AS map(old_id, new_id)
@@ -842,7 +860,7 @@ func branchPath(ctx context.Context, tx pgx.Tx, chatID, messageID string) ([]str
 func (s *PGStore) GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error) {
 	const sql = `
 		SELECT m.id, m.chat_id, m.parent_message_id, m.role, m.content, m.sources,
-		       m.is_enhanced, m.enhanced_query, m.reasoning, m.feedback, m.feedback_comment, m.feedback_updated_at,
+		       m.is_enhanced, m.enhanced_query, m.reasoning, m.feedback, m.feedback_comment, m.feedback_updated_at, m.feedback_reason, m.feedback_shared, m.feedback_named,
 		       m.verification, m.trace_id, m.structured_table, m.conflicts,
 		       CASE WHEN w.ms IS NOT NULL AND COALESCE(jsonb_typeof(m.trajectory), 'null') IN ('array', 'null')
 		                 AND NOT COALESCE(m.trajectory @> '[{"stage":"` + AgentWorkedStage + `"}]', false)
@@ -879,13 +897,13 @@ func (s *PGStore) GetMessageAncestors(ctx context.Context, messageID, chatID str
 	const sql = `
 		WITH RECURSIVE message_tree AS (
 			SELECT id, chat_id, parent_message_id, role, content, sources,
-			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
+			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
 			       verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at
 			FROM messages
 			WHERE id = $1 AND chat_id = $2
 			UNION ALL
 			SELECT p.id, p.chat_id, p.parent_message_id, p.role, p.content, p.sources,
-			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at,
+			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at, p.feedback_reason, p.feedback_shared, p.feedback_named,
 			       p.verification, p.trace_id, p.structured_table, p.conflicts, p.trajectory, p.turn_status, p.turn_reason, p.created_at
 			FROM messages p
 			INNER JOIN message_tree mt ON mt.parent_message_id = p.id
@@ -948,20 +966,24 @@ func (s *PGStore) AddMessageTx(ctx context.Context, tx pgx.Tx, p AddMessageParam
 		return nil, err
 	}
 	const insertSQL = `
-		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory)
-		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7,
+		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory, answer_diagnostics)
+		VALUES ($1, $2::text, $3, $4::jsonb, $5, $6, $7,
 		        -- A parent outside this chat (or a missing one) is stored as
 		        -- NULL: a foreign parent would let a later ancestor walk start
 		        -- in another user's conversation.
 		        (SELECT pm.id FROM messages pm WHERE pm.id = $8::uuid AND pm.chat_id = $1::uuid),
-		        $9::jsonb, $10::jsonb, $11::jsonb)
+		        $9::jsonb, $10::jsonb, $11::jsonb,
+		        CASE WHEN $2::text = 'ai' THEN COALESCE($12::jsonb, '{}'::jsonb) ||
+		            jsonb_build_object('settingsVersion', (SELECT MAX(v.number)
+		                FROM chats c JOIN kb_settings_versions v ON v.kb_id = c.kb_id WHERE c.id = $1))
+		        END)
 		RETURNING id, chat_id, parent_message_id, role, content, sources,
-		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
+		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
 		          verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at`
 	const updateChatSQL = `UPDATE chats SET updated_at = NOW() WHERE id = $1`
 
 	row, err := pgxutil.QueryOne[messageDBRow](ctx, tx, insertSQL,
-		p.ChatID, p.Role, p.Content, payload.sources, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, payload.table, payload.conflicts, payload.trajectory)
+		p.ChatID, p.Role, p.Content, payload.sources, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, payload.table, payload.conflicts, payload.trajectory, payload.diagnostics)
 	if err != nil {
 		return nil, fmt.Errorf("AddMessage insert: %w", err)
 	}
@@ -971,7 +993,7 @@ func (s *PGStore) AddMessageTx(ctx context.Context, tx pgx.Tx, p AddMessageParam
 	if _, err := tx.Exec(ctx, updateChatSQL, p.ChatID); err != nil {
 		return nil, fmt.Errorf("AddMessage update chat: %w", err)
 	}
-	if err := insertMessageAttachments(ctx, tx, row.ID, p.AttachmentIDs); err != nil {
+	if err := insertMessageAttachments(ctx, tx, row.ID, p.Role, p.AttachmentIDs); err != nil {
 		return nil, err
 	}
 	if err := insertMessageChunkLinks(ctx, tx, row.ID, p.ChatID, p.Sources); err != nil {
@@ -986,7 +1008,7 @@ func (s *PGStore) AddMessageTx(ctx context.Context, tx pgx.Tx, p AddMessageParam
 }
 
 type messagePayload struct {
-	sources, table, conflicts, trajectory []byte
+	sources, table, conflicts, trajectory, diagnostics []byte
 }
 
 func marshalMessagePayload(p AddMessageParams) (messagePayload, error) {
@@ -1021,7 +1043,15 @@ func marshalMessagePayload(p AddMessageParams) (messagePayload, error) {
 		return messagePayload{}, fmt.Errorf("message: %w", err)
 	}
 
-	return messagePayload{sources: sourcesJSON, table: structuredTableJSON, conflicts: conflictsJSON, trajectory: trajectoryJSON}, nil
+	var diagnosticsJSON []byte
+	if p.Diagnostics != nil {
+		diagnosticsJSON, err = json.Marshal(p.Diagnostics)
+		if err != nil {
+			return messagePayload{}, fmt.Errorf("message marshal diagnostics: %w", err)
+		}
+	}
+
+	return messagePayload{sources: sourcesJSON, table: structuredTableJSON, conflicts: conflictsJSON, trajectory: trajectoryJSON, diagnostics: diagnosticsJSON}, nil
 }
 
 func insertMessageChunkLinks(ctx context.Context, tx pgx.Tx, messageID, chatID string, sources []ChatSource) error {
@@ -1045,16 +1075,21 @@ func insertMessageChunkLinks(ctx context.Context, tx pgx.Tx, messageID, chatID s
 	return nil
 }
 
-// SettleTurnAnswer fills the placeholder and links its sources inside the
+// SettleTurnAnswer fills the placeholder and links its files and sources inside the
 // runner's fenced settlement transaction.
 func (s *PGStore) SettleTurnAnswer(ctx context.Context, tx pgx.Tx, id string, p AddMessageParams, traceID *string, enhancedQuery *string) error {
 	payload, err := marshalMessagePayload(p)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE messages SET content = $2, sources = $3, reasoning = $4,
-		structured_table = $5, conflicts = $6, trajectory = $7, trace_id = $8 WHERE id = $1`,
-		id, p.Content, payload.sources, p.Reasoning, payload.table, payload.conflicts, payload.trajectory, traceID); err != nil {
+	// answer_diagnostics as AddMessageTx writes it for an AI message.
+	if _, err := tx.Exec(ctx, `UPDATE messages m SET content = $2, sources = $3, reasoning = $4,
+		structured_table = $5, conflicts = $6, trajectory = $7, trace_id = $8,
+		answer_diagnostics = COALESCE($9::jsonb, '{}'::jsonb) ||
+		    jsonb_build_object('settingsVersion', (SELECT MAX(v.number)
+		        FROM chats c JOIN kb_settings_versions v ON v.kb_id = c.kb_id WHERE c.id = m.chat_id))
+		WHERE m.id = $1`,
+		id, p.Content, payload.sources, p.Reasoning, payload.table, payload.conflicts, payload.trajectory, traceID, payload.diagnostics); err != nil {
 		return fmt.Errorf("write settled answer: %w", err)
 	}
 	if enhancedQuery != nil {
@@ -1063,7 +1098,7 @@ func (s *PGStore) SettleTurnAnswer(ctx context.Context, tx pgx.Tx, id string, p 
 			return fmt.Errorf("write enhanced turn question: %w", err)
 		}
 	}
-	if err := insertMessageAttachments(ctx, tx, id, p.AttachmentIDs); err != nil {
+	if err := insertMessageAttachments(ctx, tx, id, "ai", p.AttachmentIDs); err != nil {
 		return err
 	}
 	return insertMessageChunkLinks(ctx, tx, id, p.ChatID, p.Sources)
@@ -1088,24 +1123,34 @@ func (s *PGStore) InsertTurnPlaceholder(ctx context.Context, tx pgx.Tx, chatID, 
 // AND updates the denormalized columns on messages, in one transaction.
 //
 // feedback semantics:
-//   - non-nil "positive" / "negative": writes a rating event, optionally with comment.
-//   - nil ("cleared"): writes a "cleared" event with NULL comment, sets
-//     messages.feedback to NULL, clears feedback_comment and updates
-//     feedback_updated_at.
+//   - in.Rating "positive" / "negative": writes a rating event, optionally
+//     with comment, reason (negative only) and the giver's consent to show
+//     question and answer to the topic's owners (in.Shared).
+//   - in.Rating nil ("cleared"): writes a "cleared" event with NULL comment,
+//     sets messages.feedback to NULL, clears comment, reason and consent and
+//     updates feedback_updated_at.
+//
+// Any change reopens the feedback for the topic's owners: the resolution
+// that closed the previous feedback no longer describes this one.
 //
 // userID may be empty; in that case the event row stores user_id = NULL.
-func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, feedback *string, comment *string) error {
+func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, in FeedbackInput) error {
 	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		// Denormalized columns on messages.
-		var feedbackArg, commentArg any = nil, nil
-		if feedback != nil {
-			feedbackArg = *feedback
-			if comment != nil && *comment != "" {
-				commentArg = *comment
+		var feedbackArg, commentArg, reasonArg any
+		shared := false
+		if in.Rating != nil {
+			feedbackArg = *in.Rating
+			if in.Comment != nil && *in.Comment != "" {
+				commentArg = *in.Comment
 			}
+			if in.Reason != nil && *in.Reason != "" {
+				reasonArg = *in.Reason
+			}
+			shared = in.Shared
 		}
 
-		// Single UPDATE doubles as the auth check: WHERE id=$3 AND chat_id=$4
+		// Single UPDATE doubles as the auth check: WHERE id=$5 AND chat_id=$6
 		// enforces "message belongs to chat" via RowsAffected, avoiding a
 		// separate EXISTS round-trip and the TOCTOU window between them. The
 		// FK on message_feedback_events.message_id (cascade) makes the
@@ -1113,9 +1158,11 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		// sole source of truth for the (message, chat) invariant.
 		ct, err := tx.Exec(ctx,
 			`UPDATE messages
-			 SET feedback = $1, feedback_comment = $2, feedback_updated_at = now()
-			 WHERE id = $3 AND chat_id = $4`,
-			feedbackArg, commentArg, messageID, chatID,
+			 SET feedback = $1, feedback_comment = $2, feedback_reason = $3,
+			     feedback_shared = $4, feedback_named = $7, feedback_resolution_id = NULL,
+			     feedback_updated_at = now()
+			 WHERE id = $5 AND chat_id = $6 AND role = 'ai'`,
+			feedbackArg, commentArg, reasonArg, shared, messageID, chatID, in.Rating != nil && in.Named,
 		)
 		if err != nil {
 			return fmt.Errorf("UpdateMessageFeedback update: %w", err)
@@ -1125,31 +1172,27 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		}
 
 		// Determine event rating string. NULL feedback = "cleared".
-		var eventRating string
-		var eventComment any = nil
-		if feedback == nil {
-			eventRating = "cleared"
-		} else {
-			eventRating = *feedback
-			if comment != nil && *comment != "" {
-				eventComment = *comment
-			}
+		eventRating := "cleared"
+		var sharedArg any
+		if in.Rating != nil {
+			eventRating = *in.Rating
+			sharedArg = shared
 		}
 
-		var userIDArg any = nil
+		var userIDArg any
 		if userID != "" {
 			userIDArg = userID
 		}
 
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment)
-			 VALUES ($1::uuid, $2, $3, $4)`,
-			messageID, userIDArg, eventRating, eventComment,
+			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment, reason, shared, named, technical_kind)
+			 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
+			messageID, userIDArg, eventRating, commentArg, reasonArg, sharedArg, in.Rating != nil && in.Named, in.TechnicalKind,
 		); err != nil {
 			return fmt.Errorf("UpdateMessageFeedback insert event: %w", err)
 		}
 
-		return nil
+		return saveFeedbackCopy(ctx, tx, messageID, chatID, in)
 	})
 }
 
@@ -1271,6 +1314,12 @@ func (s *PGStore) GetKBSystemPrompt(ctx context.Context, kbID string) (*string, 
 // GetChatSystemPrompt is GetKBSystemPrompt in the role chatID was started in.
 func (s *PGStore) GetChatSystemPrompt(ctx context.Context, kbID, chatID string) (*string, error) {
 	return kbbehavior.SystemPrompt(ctx, s.pool, kbID, chatID)
+}
+
+// ChatRoleRequiresReasoning reports whether the role chatID answers in ("" =
+// the KB's active role) requires reasoning.
+func (s *PGStore) ChatRoleRequiresReasoning(ctx context.Context, kbID, chatID string) (bool, error) {
+	return kbbehavior.RoleRequiresReasoning(ctx, s.pool, kbID, chatID)
 }
 
 // KBHasRole reports whether the KB can answer in roleID.
