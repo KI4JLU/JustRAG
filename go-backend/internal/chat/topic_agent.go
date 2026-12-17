@@ -312,11 +312,15 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	var held strings.Builder
 	heldRunes := 0
 	released := false // the current response passed the limit and streams
-	endHold := func(keep bool) {
-		text := held.String()
+	// takeHeld empties the hold and returns its text and its length in runes.
+	takeHeld := func() (string, int) {
+		text, n := held.String(), heldRunes
 		held.Reset()
-		n := heldRunes
 		heldRunes, released = 0, false
+		return text, n
+	}
+	endHold := func(keep bool) {
+		text, n := takeHeld()
 		if keep && text != "" {
 			write(text)
 		} else if text != "" {
@@ -358,18 +362,16 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if !streamed && text != "" {
 			emit(text)
 		}
+		called := hasFunctionCall(c)
 		if p.Questions && !retrying {
 			// Held text that a call follows is a preamble: dropped, it counts
 			// as never written.
-			called := hasFunctionCall(c)
 			if t := held.String(); !called && strings.TrimSpace(t) != "" && len(ExtractCitationSpans(t)) == 0 &&
 				(len(p.FirstSources) > 0 || len(run.result().Sources) > 0) {
 				// A last reply that cites nothing although the turn has
 				// sources may be a note ("I have to check first"). It is
 				// not shown yet; the plain retry gets the first word.
-				deferred = t
-				held.Reset()
-				heldRunes, released = 0, false
+				deferred, _ = takeHeld()
 			} else {
 				endHold(!called)
 			}
@@ -377,7 +379,6 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		// Text written next to tool calls (a preamble) is set off from the
 		// next response's text by a blank line, emitted only before more
 		// text, so never at the start or the end of the answer.
-		called := hasFunctionCall(c)
 		if respText && called {
 			separate = true
 		}
@@ -414,13 +415,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// The run ended without an answer (an empty last response, one that still
 	// called a tool past the budget, or one that was cut): ask once more,
 	// without tools. The model is called directly, so this can neither run a
-	// tool nor loop.
-	if deferred != "" && (ctx.Err() != nil || runErr != nil) {
-		// A cancelled or failed turn is not asked again.
-		write(deferred)
-		answered, deferred = true, ""
-	}
-	if !answered && (runErr == nil || cut || errors.Is(runErr, errTopicAgentStepLimit)) {
+	// tool nor loop. A held uncited reply is asked again only while the turn is
+	// alive and the run went well.
+	retried := false
+	if !answered && (runErr == nil || cut || errors.Is(runErr, errTopicAgentStepLimit)) &&
+		(deferred == "" || (ctx.Err() == nil && runErr == nil)) {
 		req := run.finalRetry(ctx)
 		if req != nil && p.Questions {
 			req = run.plainRetry(ctx, p, instruction, genConfig)
@@ -428,7 +427,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if req != nil {
 			logctx.From(ctx).Warn("chat.topic_agent.no_answer_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
 				"steps", run.result().Steps, "step_limit", errors.Is(runErr, errTopicAgentStepLimit), "cut", cut, "preamble", wrote)
-			retrying = true
+			retrying, retried = true, true
 			var retryErr error
 			for resp, err := range m.GenerateContent(runCtx, req, true) {
 				if err != nil {
@@ -451,14 +450,21 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 	}
 	if deferred != "" {
-		// The retry's answer replaces the held reply. Without one (no text,
-		// or a failure before any text was shown) the held reply is the
-		// answer, as it would have been without the retry.
-		outcome := "retry"
-		if !retryWrote && ctx.Err() == nil {
+		// The retry's answer replaces the held reply. Without one (no text, or
+		// a failure before any text was shown) the held reply is the answer,
+		// as it would have been without the retry, also when the turn's time
+		// ran out meanwhile. A cancelled turn shows nothing more.
+		outcome := "failed"
+		switch {
+		case retryWrote && answered:
+			outcome = "answered"
+		case !retryWrote && !errors.Is(ctx.Err(), context.Canceled):
 			outcome = "kept"
 			write(deferred)
-			answered, runErr, silent = true, nil, false
+			answered = true
+			if retried {
+				runErr, silent = nil, false
+			}
 		}
 		logctx.From(ctx).Info("chat.topic_agent.uncited_reply_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
 			"runes", utf8.RuneCountInString(deferred), "outcome", outcome)

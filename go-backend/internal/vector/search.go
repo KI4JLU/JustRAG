@@ -900,7 +900,7 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 		observability.StepBackSeconds.Observe(time.Since(sbStart).Seconds())
 		switch {
 		case sbErr != nil:
-			logHelperFailure(ctx, "rag.stepback.failed", sbErr)
+			logHelperFailure(ctx, "rag.stepback.failed", sbErr, "duration_ms", time.Since(sbStart).Milliseconds())
 			observability.RecordStepBackDecision("llm_error")
 		case stepBackQuery == "":
 			observability.RecordStepBackDecision("empty_output")
@@ -1537,9 +1537,14 @@ const multiQueryConcurrency = 5
 
 // logHelperFailure logs a failed query helper without the error itself: a
 // provider may echo the question in its answer (ai.FailureClass).
-func logHelperFailure(ctx context.Context, msg string, err error) {
+// A turn that was cancelled meanwhile logs nothing: the helper's failure is
+// then no finding. args are more log fields.
+func logHelperFailure(ctx context.Context, msg string, err error, args ...any) {
+	if ctx.Err() != nil {
+		return
+	}
 	class, status := ai.FailureClass(err)
-	logctx.From(ctx).Warn(msg, "failure", class, "upstream_status", status)
+	logctx.From(ctx).Warn(msg, append([]any{"failure", class, "upstream_status", status}, args...)...)
 }
 
 // hypotheticalOr is the text the vector search embeds: with HyDE on, a

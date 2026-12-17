@@ -77,7 +77,8 @@ func VerifyFactuality(ctx context.Context, resolver *ConfigResolver, question, a
 	if err != nil {
 		observability.RecordFactualityVerifier("error")
 		observability.ObserveFactualityVerifierSeconds(time.Since(start).Seconds())
-		logctx.From(ctx).Warn("factuality_verifier: completion failed", "error", err)
+		class, status := FailureClass(err)
+		logctx.From(ctx).Warn("factuality_verifier: completion failed", "failure", class, "upstream_status", status)
 		return nil, fmt.Errorf("factuality_verifier: completion: %w", err)
 	}
 	if res == nil || res.Content == "" {

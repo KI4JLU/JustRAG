@@ -48,8 +48,9 @@ func (h *Handler) runRefineGate(
 		userMessage, aiResponse, contextText, triggering,
 		mode, kbID, lang, refineModel)
 	if rerr != nil {
+		class, status := ai.FailureClass(rerr)
 		logctx.From(ctx).Warn("factuality refine failed; keeping original answer",
-			"error", rerr, "mode", string(mode), "triggering", len(triggering))
+			"failure", class, "upstream_status", status, "mode", string(mode), "triggering", len(triggering))
 		return "", nil, v1Claims
 	}
 	if strings.TrimSpace(refined) == "" {

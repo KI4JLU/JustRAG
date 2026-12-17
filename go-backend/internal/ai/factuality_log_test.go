@@ -1,0 +1,37 @@
+package ai
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/prompts"
+)
+
+// The failure of the factuality helpers is logged by class: a provider's error
+// body may echo the answer.
+func TestFactualityFailureLogsCarryNoProviderText(t *testing.T) {
+	const canary = "CANARY-ECHOED-ANSWER-4711"
+	fail := func(context.Context, *ConfigResolver, string, string, string, string) (*CompletionResult, error) {
+		return nil, &APIError{StatusCode: 400, Body: `{"error":"cannot process ` + canary + `"}`}
+	}
+	var logs bytes.Buffer
+	logctx.SetBase(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { logctx.SetBase(nil) })
+	r := newTestResolverWithCompletion(t, fail)
+
+	_, _ = RefineFlaggedClaims(context.Background(), r, "q", "a", "src", []FlaggedClaim{{ClaimText: "x", Reason: "unsupported"}}, prompts.RefineModeSurgical, "kb", "de", "")
+	_, _ = VerifyFactuality(context.Background(), r, "q", "a", "src", "kb", "de", "")
+	logged := logs.String()
+	for _, want := range []string{"factuality_refine: completion failed", "factuality_verifier: completion failed", "upstream_status=400"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log lacks %q: %s", want, logged)
+		}
+	}
+	if strings.Contains(logged, canary) {
+		t.Errorf("the provider text reached the log: %s", logged)
+	}
+}
