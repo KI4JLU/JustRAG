@@ -9,8 +9,10 @@ All work is tracked as **issues in `KI4JLU/Atlas`** (private, planning only — 
 org project **1** (`gh project … 1 --owner KI4JLU`, https://github.com/orgs/KI4JLU/projects/1).
 Code PRs live in the code repos of `KI4JLU`.
 
-Use `gh` (the token needs the `project` and `read:project` scopes: `gh auth refresh -s project -s read:project`). If T3's `create_issue` / `read_issue` / `link_issue` tools
-are loaded, they work too — but they don't set project fields, so do that with `gh`.
+Use `gh`, logged in as a member of the `KI4JLU` org (the token needs the `project` scope, and
+`read:project` for `gh project` commands: `gh auth refresh -s project -s read:project`).
+Issue tools of your editor or agent harness can create and read issues too, but they don't set
+project fields — do that with `gh`.
 
 ## Mandatory: every PR names its planning issue
 
@@ -137,7 +139,7 @@ gh api -X PATCH "repos/$REPO/milestones/<number>" -f state=closed
 
 ## Rules
 
-- **Picking up work:** move the issue to **In progress** before creating the worktree or editing
+- **Picking up work:** move the issue to **In progress** before you create a branch or edit
   code. Opening the PR → **In review**. Merge/close moves it to Done automatically.
 - **Cite issues as `Atlas#123`** in conversation; in PR bodies and commits of other repos use the
   full `KI4JLU/Atlas#123` (cross-repo link). Never guess a number: read it from the
