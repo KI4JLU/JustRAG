@@ -709,7 +709,7 @@ func TestTopicAgentQuestionsKeepsFileSelection(t *testing.T) {
 				})})
 			tw, fc, search := questionWiring(t, topicWiringOpts{files: files, chunks: chunks, reg: reg},
 				topicToolTurn("call-1", "kb_search", `{"query":"q","file_ids":["f2"]}`),
-				topicToolTurn("call-2", "kb_search", `{"query":"q"}`), agentTextTurn("Ok."))
+				topicToolTurn("call-2", "kb_search", `{"query":"q"}`), agentTextTurn("Ok [1]."))
 			tw.send(t, sendMessageRequest{Message: simpleQuestion, SelectedFileIDs: c.selected})
 
 			if !slices.Equal(search.files[0], c.selected) {

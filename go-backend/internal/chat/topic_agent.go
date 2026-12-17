@@ -284,6 +284,10 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	respText := false // the current model response wrote anything
 	respReal := false // the current model response wrote more than whitespace
 	separate := false // a blank line is owed before the next text
+	// deferred is a short reply without a citation, held back instead of
+	// shown: it may be a note, not an answer (see below).
+	deferred := ""
+	retryWrote := false // the final retry wrote text
 	write := func(text string) {
 		if p.Questions && !respReal {
 			// Nothing shows before the first word of a reply, so one that is
@@ -299,6 +303,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		respText = true
 		if strings.TrimSpace(text) != "" {
 			wrote, respReal = true, true
+			retryWrote = retryWrote || retrying
 		}
 		content(text)
 	}
@@ -356,7 +361,18 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if p.Questions && !retrying {
 			// Held text that a call follows is a preamble: dropped, it counts
 			// as never written.
-			endHold(!hasFunctionCall(c))
+			called := hasFunctionCall(c)
+			if t := held.String(); !called && strings.TrimSpace(t) != "" && len(ExtractCitationSpans(t)) == 0 &&
+				(len(p.FirstSources) > 0 || len(run.result().Sources) > 0) {
+				// A last reply that cites nothing although the turn has
+				// sources may be a note ("I have to check first"). It is
+				// not shown yet; the plain retry gets the first word.
+				deferred = t
+				held.Reset()
+				heldRunes, released = 0, false
+			} else {
+				endHold(!called)
+			}
 		}
 		// Text written next to tool calls (a preamble) is set off from the
 		// next response's text by a blank line, emitted only before more
@@ -399,6 +415,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// called a tool past the budget, or one that was cut): ask once more,
 	// without tools. The model is called directly, so this can neither run a
 	// tool nor loop.
+	if deferred != "" && (ctx.Err() != nil || runErr != nil) {
+		// A cancelled or failed turn is not asked again.
+		write(deferred)
+		answered, deferred = true, ""
+	}
 	if !answered && (runErr == nil || cut || errors.Is(runErr, errTopicAgentStepLimit)) {
 		req := run.finalRetry(ctx)
 		if req != nil && p.Questions {
@@ -428,6 +449,19 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 				runErr = retryErr
 			}
 		}
+	}
+	if deferred != "" {
+		// The retry's answer replaces the held reply. Without one (no text,
+		// or a failure before any text was shown) the held reply is the
+		// answer, as it would have been without the retry.
+		outcome := "retry"
+		if !retryWrote && ctx.Err() == nil {
+			outcome = "kept"
+			write(deferred)
+			answered, runErr, silent = true, nil, false
+		}
+		logctx.From(ctx).Info("chat.topic_agent.uncited_reply_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
+			"runes", utf8.RuneCountInString(deferred), "outcome", outcome)
 	}
 	res = run.result()
 	if runErr == nil && !answered {
