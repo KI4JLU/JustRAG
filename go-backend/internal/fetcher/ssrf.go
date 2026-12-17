@@ -229,14 +229,17 @@ func isProxyEndpoint(proxies map[string]struct{}, hostPort string) bool {
 // errors, similar to Go's default fallback behavior (not RFC 8305
 // happy-eyeballs — attempts are sequential, not concurrent/staggered).
 func safeDialContext(dialTimeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: dialTimeout}
 	// Operator-configured egress proxies, read once when the dialer is built
 	// (proxy env is fixed for a process's lifetime). When a proxy is used,
 	// net/http dials the PROXY's address here — not the target — and that
 	// address is commonly a private IP under k8s/corporate networking. Without
 	// this exemption the SSRF block rejects the trusted proxy itself
 	// ("proxyconnect tcp: ssrf dial: private IP ..."), breaking all egress.
-	proxies := proxyEndpoints()
+	return guardedDialContext(dialTimeout, proxyEndpoints())
+}
+
+func guardedDialContext(dialTimeout time.Duration, proxies map[string]struct{}) func(context.Context, string, string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: dialTimeout}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {

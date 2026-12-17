@@ -8,6 +8,7 @@ import (
 	"github.com/go-redsync/redsync/v4"
 	redsyncredis "github.com/go-redsync/redsync/v4/redis/goredis/v9"
 
+	"github.com/justrag/go-backend/internal/agentplugin"
 	"github.com/justrag/go-backend/internal/confluence"
 	"github.com/justrag/go-backend/internal/eval"
 	"github.com/justrag/go-backend/internal/files"
@@ -110,6 +111,7 @@ func runAsLeader(ctx context.Context, infra *serverInfra, mutex *redsync.Mutex) 
 		gitrepo.NewStore(infra.db.Main),
 		eval.NewGoldenSetStore(infra.db.Main),
 		files.NewWebSourceSchedule(infra.db.Main),
+		agentplugin.ScheduleStore{Pool: infra.db.Main},
 	)
 	safego.Go(func() {
 		defer close(sweeperDone)

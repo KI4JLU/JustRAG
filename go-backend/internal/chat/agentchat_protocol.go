@@ -73,7 +73,7 @@ func protocolPagination(r *http.Request, id string) (protocolCursor, int, bool) 
 		if err != nil || json.Unmarshal(raw, &c) != nil || c.Chat != id || c.Time.IsZero() {
 			return c, 0, false
 		}
-		if c.ID == "" || len(c.ID) > 256 || strings.ContainsRune(c.ID, 0) || c.Index < 0 || c.Source < 0 || c.Source > 1 {
+		if c.ID == "" || len(c.ID) > 256 || strings.ContainsRune(c.ID, 0) || c.Index < 0 || c.Source < 0 || c.Source > 2 {
 			return c, 0, false
 		}
 	}
@@ -156,16 +156,25 @@ func protocolToolUse(fc *genai.FunctionCall) (protocolEvent, bool) {
 	case toolconfirmation.FunctionCallName:
 		details := map[string]any{"interrupt_id": truncateRunes(fc.ID, 256)}
 		if orig, err := toolconfirmation.OriginalCallFrom(fc); err == nil && orig != nil {
+			if orig.Name == skillScriptTool {
+				path, _ := orig.Args["path"].(string)
+				details["path"] = truncateRunes(path, 240)
+			}
 			details["tool"] = truncateRunes(orig.Name, 256)
 			details["call_id"] = truncateRunes(orig.ID, 256)
 		}
 		return eventDetail("agent.confirmation_requested", details), true
 	default:
 		args, _ := json.Marshal(fc.Args)
-		return eventDetail("agent.tool_use", map[string]any{
+		details := map[string]any{
 			"tool": truncateRunes(fc.Name, 256), "call_id": truncateRunes(fc.ID, 256),
 			"arguments": truncateRunes(string(args), protocolPreviewRunes),
-		}), true
+		}
+		if fc.Name == skillScriptTool {
+			path, _ := fc.Args["path"].(string)
+			details["path"] = truncateRunes(path, 240)
+		}
+		return eventDetail("agent.tool_use", details), true
 	}
 }
 
@@ -182,7 +191,12 @@ func protocolToolResult(fr *genai.FunctionResponse) (protocolEvent, bool) {
 		if approved && fr.Response["scope"] == "chat" {
 			scope = "chat"
 		}
-		return eventDetail("user.tool_confirmation", map[string]any{"interrupt_id": truncateRunes(fr.ID, 256), "approved": approved, "scope": scope}), true
+		details := map[string]any{"interrupt_id": truncateRunes(fr.ID, 256), "approved": approved, "scope": scope}
+		if fr.Response["tool"] == skillScriptTool {
+			details["tool"] = skillScriptTool
+			details["path"] = fr.Response["path"]
+		}
+		return eventDetail("user.tool_confirmation", details), true
 	}
 	status := "ok"
 	output, ok := fr.Response["result"].(string)
@@ -200,10 +214,14 @@ func protocolToolResult(fr *genai.FunctionResponse) (protocolEvent, bool) {
 		output = string(raw)
 	}
 	preview := truncateRunes(output, protocolPreviewRunes)
-	return eventDetail("agent.tool_result", map[string]any{
+	details := map[string]any{
 		"tool": truncateRunes(fr.Name, 256), "call_id": truncateRunes(fr.ID, 256), "status": status,
 		"size_bytes": len(output), "preview": preview, "truncated": len(preview) < len(output),
-	}), true
+	}
+	if fr.Name == skillScriptTool {
+		details["path"] = fr.Response["path"]
+	}
+	return eventDetail("agent.tool_result", details), true
 }
 
 func projectProtocol(ev *protocolADKEvent, autoApproved []string) []protocolEvent {
@@ -243,6 +261,9 @@ func projectProtocol(ev *protocolADKEvent, autoApproved []string) []protocolEven
 		out = append(out, e)
 		if fc := p.FunctionCall; fc != nil && slices.Contains(autoApproved, fc.ID) {
 			approval := eventDetail("user.tool_confirmation", map[string]any{"tool": e.Details["tool"], "call_id": e.Details["call_id"], "approved": true, "automatic": true, "scope": "chat"})
+			if path, ok := e.Details["path"]; ok {
+				approval.Details["path"] = path
+			}
 			approval.position = e.position + 1
 			out = append(out, approval)
 		}

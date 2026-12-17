@@ -3,6 +3,7 @@ package fetcher
 import (
 	"context"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -165,5 +166,20 @@ func TestSafeDialContext_NoProxyStillBlocksPrivate(t *testing.T) {
 	_, err := dial(context.Background(), "tcp", "10.60.3.254:3128")
 	if err == nil || !strings.Contains(err.Error(), "private IP") {
 		t.Errorf("with no proxy configured, private IP must be blocked, got: %v", err)
+	}
+}
+
+func TestDirectHTTPClientIgnoresProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+	transport := DirectHTTPClient(time.Second).Transport.(*http.Transport)
+	if transport.Proxy != nil {
+		t.Fatal("direct client enabled a proxy")
+	}
+	conn, err := transport.DialContext(t.Context(), "tcp", "127.0.0.1:3128")
+	if conn != nil {
+		conn.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "private IP") {
+		t.Fatalf("direct dial to configured private proxy: %v", err)
 	}
 }

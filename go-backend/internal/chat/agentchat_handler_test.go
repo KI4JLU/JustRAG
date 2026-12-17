@@ -186,6 +186,10 @@ func (s *hooksStore) addAgentQuestion(ctx context.Context, _ string, p AddMessag
 	return s.AddMessage(ctx, p)
 }
 
+func (s *hooksStore) agentSkillSteps(context.Context, string) ([]TrajectoryEvent, error) {
+	return nil, nil
+}
+
 func (s *hooksStore) AddMessage(context.Context, AddMessageParams) (*MessageRow, error) {
 	return &MessageRow{ID: "m10"}, nil
 }
