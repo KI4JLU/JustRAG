@@ -236,6 +236,9 @@ func closeOpenCalls(events []*session.Event, saved map[string]map[string]any, re
 	interrupted = map[string]bool{}
 	// A result settles the call before it: a later one may have its id again.
 	open := map[string]*genai.FunctionCall{}
+	// answered are the ids with a result. A saved result of such an id can be
+	// the first call's, so a later call with it counts as interrupted.
+	answered := map[string]bool{}
 	for _, ev := range events {
 		for _, p := range ev.Content.Parts {
 			switch {
@@ -244,6 +247,7 @@ func closeOpenCalls(events []*session.Event, saved map[string]map[string]any, re
 				open[p.FunctionCall.ID] = p.FunctionCall
 			case p.FunctionResponse != nil && !frameworkCall(p.FunctionResponse.Name) && !awaitsApproval(p.FunctionResponse):
 				delete(open, p.FunctionResponse.ID)
+				answered[p.FunctionResponse.ID] = true
 				done = true
 			}
 		}
@@ -257,7 +261,7 @@ func closeOpenCalls(events []*session.Event, saved map[string]map[string]any, re
 			}
 			call := p.FunctionCall
 			result := map[string]any{"error": interruptedCallText}
-			if r, ok := saved[call.ID]; ok {
+			if r, ok := saved[call.ID]; ok && !answered[call.ID] {
 				result, done = r, true
 			} else if resumable[call.ID] {
 				result, done = resumeHint(call.Name, call.ID), true

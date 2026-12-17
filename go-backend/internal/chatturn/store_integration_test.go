@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -296,10 +297,13 @@ func saveWork(t *testing.T, pool *pgxpool.Pool, chatID string) {
 // workSaved reports whether the saved work is there; other rows always stay.
 func workSaved(t *testing.T, pool *pgxpool.Pool, chatID string) bool {
 	t.Helper()
-	var n int
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM harness_plugin_events WHERE chat_id = $1`, chatID).Scan(&n))
-	require.Contains(t, []int{1, 3}, n)
-	return n == 3
+	var kinds []string
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT array_agg(kind ORDER BY kind) FROM harness_plugin_events WHERE chat_id = $1`, chatID).Scan(&kinds))
+	if slices.Equal(kinds, []string{"kept"}) {
+		return false
+	}
+	require.ElementsMatch(t, append([]string{"kept"}, savedWorkKinds...), kinds)
+	return true
 }
 
 func TestPGCancelVersusCommit(t *testing.T) {

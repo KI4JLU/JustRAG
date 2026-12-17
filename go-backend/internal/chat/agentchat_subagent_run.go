@@ -150,6 +150,7 @@ func (r *subagentRun) execute(ctx agent.Context, prompt string, build func(ctx c
 	workCtx := context.WithValue(context.WithValue(ctx, subagentWorkKey{}, r.work), subagentRunKey{}, r)
 	child, err := build(workCtx)
 	if err != nil {
+		r.work.release(ctx)
 		var visible *mcp.VisibleError
 		if errors.As(err, &visible) {
 			return map[string]any{"error": visible.Msg}, nil
@@ -158,6 +159,7 @@ func (r *subagentRun) execute(ctx agent.Context, prompt string, build func(ctx c
 		return map[string]any{"error": "The sub-agent could not start."}, nil
 	}
 	if err := r.event(ctx, subagentStartKind, nil); err != nil {
+		r.work.release(ctx)
 		return nil, fmt.Errorf("start sub-agent: %w", err)
 	}
 	status := subagentFailed
