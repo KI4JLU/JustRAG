@@ -488,13 +488,13 @@ describe('TranscriptionResultView: the summary', () => {
   it('shows the sections a template will write, and remembers the choice', async () => {
     await openSummary();
     await userEvent.click(await screen.findByRole('button', { name: /Standard-Protokoll/ }));
-    await userEvent.click(within(templateCard('Mein Interview-Format')).getByRole('button', { name: 'transcriptionTemplateUseNamed' }));
+    await userEvent.click(within(templateCard('Meeting-Protokoll')).getByRole('button', { name: 'transcriptionTemplateUseNamed' }));
 
     // ORACLE: the headings of the template's sections (components/transcription/fakeTemplates.ts).
-    expect(await screen.findByText('Wichtigste Entscheidungen')).toBeInTheDocument();
-    expect(screen.getByText('Offene Aufgaben')).toBeInTheDocument();
+    expect(await screen.findByText('Beschlüsse')).toBeInTheDocument();
+    expect(screen.getByText('To-dos')).toBeInTheDocument();
     expect(screen.getByText('transcriptionSummaryWillContain')).toBeInTheDocument();
-    expect(window.localStorage.getItem('transcriptionTemplate')).toBe('mein-interview-format');
+    expect(window.localStorage.getItem('transcriptionTemplate')).toBe('meeting-protocol');
   });
 
   it('writes the summary, shows it formatted, and then offers to download and copy it', async () => {
@@ -502,7 +502,8 @@ describe('TranscriptionResultView: the summary', () => {
     await openSummary();
     await create();
     // The Markdown of the fake summary: a bold word becomes a <strong>.
-    expect(await screen.findByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
+    // One bold word per section of the standard template (two sections).
+    expect(await screen.findAllByText('Evaluation', { selector: 'strong' })).toHaveLength(2);
     expect(screen.queryByText('transcriptionSummaryNotCreated')).toBeNull();
     expect(screen.getByRole('button', { name: 'transcriptionSummaryRecreate' })).toBeEnabled();
 
@@ -526,7 +527,7 @@ describe('TranscriptionResultView: the summary', () => {
     const refresh = await screen.findByRole('button', { name: 'transcriptionPreviewRefresh' });
     expect(refresh).toBeDisabled();
     await create();
-    await screen.findByText('Evaluation', { selector: 'strong' });
+    await screen.findAllByText('Evaluation', { selector: 'strong' });
     const regenerate = screen.getByRole('button', { name: 'transcriptionSummaryRegenerate' });
     expect(regenerate).toBeEnabled();
 
@@ -537,7 +538,7 @@ describe('TranscriptionResultView: the summary', () => {
       'transcriptionSummaryRegenerateTitle',
       { tone: 'destructive', confirmLabel: 'transcriptionSummaryRegenerateAction' },
     );
-    expect(screen.getByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
+    expect(screen.getAllByText('Evaluation', { selector: 'strong' })).toHaveLength(2);
     expect(screen.queryByText('transcriptionSummaryWorking')).toBeNull();
 
     showConfirm.mockResolvedValueOnce(true);
@@ -550,10 +551,10 @@ describe('TranscriptionResultView: the summary', () => {
   it('keeps the summary when the tab changes', async () => {
     await openSummary();
     await create();
-    await screen.findByText('Evaluation', { selector: 'strong' });
+    await screen.findAllByText('Evaluation', { selector: 'strong' });
     await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewPreview' }));
     await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewExport' }));
-    expect(screen.getByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
+    expect(screen.getAllByText('Evaluation', { selector: 'strong' })).toHaveLength(2);
   });
 
   it('says so when the summary cannot be written, and offers to try again', async () => {
@@ -598,12 +599,12 @@ describe('TranscriptionResultView: the summary', () => {
       expect(screen.getByRole('button', { name: /transcriptionExportFull/ })).toBeInTheDocument();
     });
 
-    it('describes a template by the sections it writes, else by its description, and marks the one in use', async () => {
+    it('describes a template by the sections it writes, and marks the one in use', async () => {
       await openSummary();
       await change();
       // ORACLE: components/transcription/fakeTemplates.ts
       expect(within(templateCard('Fokusgruppe')).getByText('Diskussion · Moderation · Kernthemen')).toBeInTheDocument();
-      expect(within(templateCard('Standard-Protokoll')).getByText('Das standardmäßige HAWKI-Ergebnisprotokoll.')).toBeInTheDocument();
+      expect(within(templateCard('Standard-Protokoll')).getByText('Zusammenfassung · To-dos')).toBeInTheDocument();
       // The standard template is the one in use (and only that card says so).
       expect(within(templateCard('Standard-Protokoll')).getByText('transcriptionTemplateActive')).toBeInTheDocument();
       expect(screen.getAllByText('transcriptionTemplateActive')).toHaveLength(1);

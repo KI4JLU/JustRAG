@@ -292,8 +292,8 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
         </div>
       </Card>
       {/* As in ki-chat: as high as the list beside it (622px), the preview scrolling inside it, so the
-          download at its foot is always in view. The template picker takes the height it needs. */}
-      <Card className={document === 'summary' && choosingTemplate ? 'flex flex-col overflow-hidden' : 'flex h-[622px] flex-col overflow-hidden'}>
+          download at its foot is always in view; the template picker too, its cards scrolling. */}
+      <Card className="flex h-[622px] flex-col overflow-hidden">
         {document === 'summary' && choosingTemplate ? (
           <TemplatePicker
             templates={summary.templates.list}

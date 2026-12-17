@@ -1,4 +1,4 @@
-import { ChevronRight, FileUser, Sparkles, TriangleAlert } from 'lucide-react';
+import { ChevronRight, Sparkles, TriangleAlert } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -19,6 +19,7 @@ import {
   Spinner,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
+import { TemplateIcon } from './TemplateIcon';
 import { sectionHeadings } from './templateStructure';
 import type { SummaryController } from './useSummary';
 
@@ -104,7 +105,7 @@ export function SummaryPane({
           onClick={onChangeTemplate}
         >
           {/* A template is a document of the user's: a file with a person (the Atlas proposal's icon). */}
-          <FileUser aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
+          <TemplateIcon className="size-4 shrink-0 text-on-surface-variant" />
           {/* The name and „Ändern" at 14px (the Atlas proposal), on the button's own height. */}
           <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold">
             {template?.name ?? (templates.status === 'error' ? t('transcriptionTemplatesFailed') : t('transcriptionTemplateNone'))}

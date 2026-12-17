@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, FileUser, Plus, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, Plus, Search, Trash2 } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -13,6 +13,7 @@ import {
 import { useModalContext } from '../../contexts/ModalContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
+import { TemplateIcon } from './TemplateIcon';
 import { matchingTemplates, templateSummary } from './templateStructure';
 import type { Template } from './types';
 
@@ -49,7 +50,8 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
 
   const shown = useMemo(() => matchingTemplates(templates, query), [templates, query]);
   const own = shown.filter((template) => !template.builtIn);
-  const library = shown.filter((template) => template.builtIn);
+  // The Atlas proposal: the library by name (Fokusgruppe, Interview, Meeting-Protokoll, Standard-Protokoll).
+  const library = shown.filter((template) => template.builtIn).sort((a, b) => a.name.localeCompare(b.name, 'de'));
   const filtering = query.trim() !== '';
 
   const remove = async (template: Template): Promise<void> => {
@@ -67,17 +69,21 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
       <Eyebrow asChild tone="muted">
         <h3>{title}</h3>
       </Eyebrow>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-stack-md">{children}</div>
+      {/* The Atlas proposal: two cards a row, one on a narrow screen. */}
+      <div className="grid grid-cols-1 gap-stack-md sm:grid-cols-2">{children}</div>
     </section>
   );
 
   const card = (template: Template) => {
     const active = template.id === selectedId;
     return (
-      <Item key={template.id} variant={active ? 'selected' : 'outline'} className="min-w-0 flex-col items-stretch gap-stack-sm">
+      // 120px, as „Neue Vorlage" beside it (the Atlas proposal): the actions keep their 32px to click but
+      // reach over the row's edges, so the row is as high as their text.
+      <Item key={template.id} variant={active ? 'selected' : 'outline'} className="min-h-30 min-w-0 flex-col items-stretch gap-stack-sm">
         <div className="flex min-w-0 items-center gap-3">
-          <IconTile tone={active ? 'solid' : 'neutral'} size="md">
-            <FileUser aria-hidden="true" />
+          {/* The Atlas proposal: a 28px tile on an 8px radius, the template's file with a person. */}
+          <IconTile tone={active ? 'solid' : 'neutral'} size="sm" className="rounded-lg">
+            <TemplateIcon />
           </IconTile>
           <span className="min-w-0 flex-1 truncate font-semibold text-on-surface">{template.name}</span>
           {active && <Badge tone="primary" className="shrink-0">{t('transcriptionTemplateActive')}</Badge>}
@@ -89,7 +95,7 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
             variant="link"
             size="sm"
             // The link button's own inset is taken back, so „Verwenden“ stands under the title.
-            className="-ms-3"
+            className="-my-1.5 -ms-3"
             aria-label={t('transcriptionTemplateUseNamed').replace('{name}', template.name)}
             onClick={() => onUse(template.id)}
           >
@@ -99,6 +105,7 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
             type="button"
             variant="link"
             size="sm"
+            className="-my-1.5"
             aria-label={t('transcriptionTemplateAdaptNamed').replace('{name}', template.name)}
             onClick={() => onAdapt(template)}
           >
@@ -108,7 +115,7 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
             <IconAction
               size="icon-sm"
               variant="ghost-destructive"
-              className="ml-auto"
+              className="-my-1.5 ml-auto"
               label={t('transcriptionTemplateDelete').replace('{name}', template.name)}
               onClick={() => void remove(template)}
             >
@@ -122,7 +129,8 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
 
   return (
     <>
-      <CardStrip size="sm" className="flex items-center gap-2">
+      {/* 53px, as the preview's title strip in its place (32px controls, 10px above and below, the rule). */}
+      <CardStrip className="flex items-center gap-2 py-2.5">
         <IconAction label={t('transcriptionTemplateBack')} onClick={onBack}>
           <ArrowLeft aria-hidden="true" className="size-4" />
         </IconAction>
@@ -159,7 +167,7 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
           />
         </CardStrip>
       )}
-      <div className="flex max-h-[60vh] min-w-0 flex-1 flex-col gap-stack-lg overflow-y-auto overflow-x-hidden p-6">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-stack-lg overflow-y-auto overflow-x-hidden p-6">
         {group(
           t('transcriptionTemplateOwn'),
           <>
@@ -168,11 +176,11 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
                 type="button"
                 variant="dashed"
                 onClick={onNew}
-                className="h-auto min-h-32 min-w-0 flex-col gap-1"
+                className="h-auto min-h-30 min-w-0 flex-col gap-1"
               >
-                <Plus aria-hidden="true" className="size-5" />
+                <Plus aria-hidden="true" className="size-5.5" />
                 <span className="text-base font-semibold text-on-surface">{t('transcriptionTemplateNew')}</span>
-                <span className="text-sm font-normal text-on-surface-variant">{t('transcriptionTemplateNewHint')}</span>
+                <span className="text-xs font-normal text-on-surface-variant">{t('transcriptionTemplateNewHint')}</span>
               </Button>
             )}
             {own.map(card)}

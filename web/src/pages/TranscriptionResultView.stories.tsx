@@ -244,8 +244,8 @@ export const Summary: Story = {
     await userEvent.click(await canvas.findByRole('button', { name: /Standard-Protokoll/ }));
     // „Ändern“ opens the templates in the place of the preview: the card of one and its „Verwenden“.
     await expect(await canvas.findByRole('heading', { name: 'Vorlage wählen' })).toBeInTheDocument();
-    await userEvent.click(canvas.getByRole('button', { name: 'Vorlage Mein Interview-Format verwenden' }));
-    await expect(await canvas.findByText('Wichtigste Entscheidungen')).toBeInTheDocument();
+    await userEvent.click(canvas.getByRole('button', { name: 'Vorlage Meeting-Protokoll verwenden' }));
+    await expect(await canvas.findByText('Beschlüsse')).toBeInTheDocument();
 
     await userEvent.click(canvas.getByRole('button', { name: 'Zusammenfassung erstellen' }));
     // One bold word per section of the template (three sections).

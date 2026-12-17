@@ -12,12 +12,10 @@ export const FAKE_TEMPLATES: Template[] = [
     name: 'Standard-Protokoll',
     description: 'Das standardmäßige HAWKI-Ergebnisprotokoll.',
     builtIn: true,
+    // The Atlas proposal's library: „Zusammenfassung · To-dos".
     structure: [
-      {
-        type: 'section',
-        heading: '',
-        instruction: 'Erstelle ein professionelles Ergebnisprotokoll mit Thema, Teilnehmern, Kernaussagen, Beschlüssen und offenen Punkten.',
-      },
+      { type: 'section', heading: 'Zusammenfassung', instruction: 'Fasse das Gespräch in einem professionellen Ergebnisprotokoll zusammen.' },
+      { type: 'section', heading: 'To-dos', instruction: 'Liste die offenen Punkte mit verantwortlicher Person.' },
     ],
   },
   {
@@ -58,19 +56,6 @@ export const FAKE_TEMPLATES: Template[] = [
       { type: 'section', heading: 'Ergebnisse', instruction: 'Fasse die wichtigsten Ergebnisse des Meetings zusammen.' },
       { type: 'section', heading: 'Beschlüsse', instruction: 'Liste alle getroffenen Beschlüsse und Vereinbarungen als Stichpunkte.' },
       { type: 'section', heading: 'To-dos', instruction: 'Erstelle eine To-do-Liste mit Aufgaben, Zuständigkeiten und Fristen.' },
-    ],
-  },
-  {
-    id: 'mein-interview-format',
-    name: 'Mein Interview-Format',
-    description: 'Benutzerdefiniertes Format für strukturierte Interviews.',
-    builtIn: true,
-    structure: [
-      { type: 'heading', level: 1, text: '{{title}}' },
-      { type: 'text', text: 'Datum: {{date}} · {{participants}}' },
-      { type: 'section', heading: 'Zusammenfassung', instruction: 'Fasse das Gespräch in 3–4 Sätzen zusammen.' },
-      { type: 'section', heading: 'Wichtigste Entscheidungen', instruction: 'Liste alle Entscheidungen als Stichpunkte.' },
-      { type: 'section', heading: 'Offene Aufgaben', instruction: 'Extrahiere To-dos mit verantwortlicher Person.' },
     ],
   },
   {

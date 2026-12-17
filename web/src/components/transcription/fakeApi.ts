@@ -48,7 +48,7 @@ function sampleWritten(instruction: string): string {
   if (/entscheid|beschl/i.test(instruction)) {
     return '- Die Freitexte der Evaluation werden codiert und ausgewertet.\n- 10.000 Euro des Budgets für Tutorien gehen an die Schreibberatung.';
   }
-  if (/aufgabe|to-do/i.test(instruction)) {
+  if (/aufgabe|to-do|offene/i.test(instruction)) {
     return '- Freitexte bis Ende des Monats auswerten (Herr Aydin)\n- Evaluationsbericht bis zur nächsten Sitzung verschicken (Herr Aydin)';
   }
   return SAMPLE_TOLD;
