@@ -71,7 +71,7 @@ type AdoptStore interface {
 	// exist in that KB (or the id is malformed).
 	GetLegacy(ctx context.Context, fileID, kbID string) (*LegacyFile, error)
 	UserExists(ctx context.Context, userID string) (bool, error)
-	// FindBySHA returns the owner's library row with that hash, or (nil, nil).
+	// FindBySHA returns the owner's ordinary file with that hash, or (nil, nil).
 	FindBySHA(ctx context.Context, ownerID, sha string) (*UserFile, error)
 	// LinkFile is the guarded UPDATE: it sets user_file_id/storage_path (and
 	// uploaded_by when NULL) only while user_file_id IS NULL and the status is

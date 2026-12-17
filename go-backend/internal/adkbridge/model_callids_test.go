@@ -34,11 +34,11 @@ func TestToolCallIDOfAnEarlierStepIsReplaced(t *testing.T) {
 
 // Oracle: an id that names saved work is not given to a new call.
 func TestReservedToolCallIDIsReplaced(t *testing.T) {
-	m := &Model{}
+	m := &Model{callIDs: &callIDs{}}
 	m.ReserveCallIDs("saved")
 	calls := make([]ai.ToolCall, 1)
 	calls[0].ID = "saved"
-	if id := assembleContent("", "", calls, &m.callIDs).Parts[0].FunctionCall.ID; id == "" || id == "saved" {
+	if id := assembleContent("", "", calls, m.callIDs).Parts[0].FunctionCall.ID; id == "" || id == "saved" {
 		t.Fatalf("id %q", id)
 	}
 }

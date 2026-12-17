@@ -56,7 +56,7 @@ func seedKB(t *testing.T, pool *pgxpool.Pool) string {
 	return id
 }
 
-// Pins migration 0076's contract: per-user sha256 uniqueness and the two
+// Pins per-user sha256 uniqueness for ordinary inserts and the two
 // RESTRICT foreign keys that make an incomplete deleter fail loudly.
 func TestUserFilesSchemaContract(t *testing.T) {
 	pool := openMainPool(t)
@@ -74,7 +74,7 @@ func TestUserFilesSchemaContract(t *testing.T) {
 	}
 	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM user_files WHERE id = $1::uuid`, ufID) }) //nolint:errcheck
 
-	// Same owner + same sha256 -> unique violation.
+	// A second ordinary file for the same owner and hash is a unique violation.
 	_, err := pool.Exec(ctx, `
 		INSERT INTO user_files (owner_user_id, name, mime, size, sha256, storage_path)
 		VALUES ($1::uuid, 'b.pdf', 'application/pdf', 3, repeat('a', 64), 'users/x/z')`, userID)

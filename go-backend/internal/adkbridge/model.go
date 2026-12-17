@@ -33,8 +33,21 @@ type Model struct {
 	// (gemma-4 needs chat_template_kwargs.enable_thinking; see
 	// ai.ThinkingChatTemplateKwargs). A request's ThinkingConfig overrides it.
 	reasoningEffort string
-	silence         time.Duration
-	callIDs         callIDs
+	// silence is how long a stream may send nothing (ModelSilence).
+	silence time.Duration
+	// answer, when set, routes the model's thinking through the answer
+	// contract of the ai package: kwargs from AnswerThinkingKwargs (a
+	// reasoning-flagged model gets enable_thinking=false while effort is
+	// empty) and streams through ai.StreamAnswer (an endpoint that rejects
+	// the kwargs is asked again without them and remembered; with effort set
+	// thinking is bounded by the answer thinking budget). Unary calls go
+	// through ai.CompleteAnswer (same retry, no budget).
+	answer *ai.ResolvedConfig
+	// firstByte and idle bound the silence of a stream (StreamIdleLimit);
+	// idle 0 = no limit.
+	firstByte, idle time.Duration
+	// callIDs is shared by the copies of a Model (StreamIdleLimit).
+	callIDs *callIDs
 }
 
 // callIDs are the tool-call ids this model has seen or given out. A Model lives
@@ -92,9 +105,23 @@ func WithReasoning(effort string) Option { return func(m *Model) { m.reasoningEf
 // WithSilence replaces ModelSilence.
 func WithSilence(d time.Duration) Option { return func(m *Model) { m.silence = d } }
 
+// WithAnswerThinking applies the answer-generation thinking contract of cfg's
+// endpoint (see Model.answer). The streaming calls then go to cfg's endpoint
+// through ai.StreamAnswer instead of the model's client.
+func WithAnswerThinking(cfg *ai.ResolvedConfig) Option { return func(m *Model) { m.answer = cfg } }
+
+// StreamIdleLimit returns m with limits on the silence of its streams: one in
+// which the provider sends no first byte within first, or then nothing for
+// idle, ends with an error.
+func (m *Model) StreamIdleLimit(first, idle time.Duration) *Model {
+	out := *m
+	out.firstByte, out.idle = first, idle
+	return &out
+}
+
 // NewModel returns an ADK model backed by client, calling modelName.
 func NewModel(client ChatClient, modelName string, opts ...Option) *Model {
-	m := &Model{client: client, name: modelName, silence: ModelSilence}
+	m := &Model{client: client, name: modelName, silence: ModelSilence, callIDs: &callIDs{}}
 	for _, o := range opts {
 		o(m)
 	}
@@ -121,12 +148,17 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 		}
 		m.callIDs.see(chatReq.Messages)
 		if !stream {
-			resp, err := m.client.ChatCompletion(ctx, &chatReq)
+			var resp *ai.ChatResponse
+			if m.answer != nil {
+				resp, err = ai.CompleteAnswer(ctx, m.answer, &chatReq)
+			} else {
+				resp, err = m.client.ChatCompletion(ctx, &chatReq)
+			}
 			if err != nil {
 				yield(nil, err)
 				return
 			}
-			out, err := convertResponse(resp, &m.callIDs)
+			out, err := convertResponse(resp, m.callIDs)
 			if err == nil {
 				out.ModelVersion = chatReq.Model
 			}
@@ -143,7 +175,16 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 	defer cancel(nil)
 	silence := time.AfterFunc(m.silence, func() { cancel(ErrModelSilent) })
 	defer silence.Stop()
-	ch, err := m.client.StreamChatCompletion(ctx, chatReq)
+	if m.idle > 0 {
+		ctx = ai.WithStreamIdleLimit(ctx, m.firstByte, m.idle)
+	}
+	var ch <-chan ai.StreamChunk
+	var err error
+	if m.answer != nil {
+		ch, err = ai.StreamAnswer(ctx, m.answer, chatReq)
+	} else {
+		ch, err = m.client.StreamChatCompletion(ctx, chatReq)
+	}
 	if err != nil {
 		if errors.Is(context.Cause(ctx), ErrModelSilent) {
 			err = ErrModelSilent
@@ -248,7 +289,7 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 	}
 	final := &model.LLMResponse{
 		ModelVersion: chatReq.Model,
-		Content:      assembleContent(thought.String(), text.String(), ordered, &m.callIDs),
+		Content:      assembleContent(thought.String(), text.String(), ordered, m.callIDs),
 		FinishReason: mapFinish(finish),
 		TurnComplete: true,
 	}
@@ -405,7 +446,11 @@ func (m *Model) buildRequest(req *model.LLMRequest) (ai.ChatRequest, error) {
 	}
 	out.Messages = msgs
 	out.ReasoningEffort = effort
-	out.ChatTemplateKwargs = ai.ThinkingChatTemplateKwargs(effort)
+	if m.answer != nil {
+		out.ChatTemplateKwargs = m.answer.AnswerThinkingKwargs(out.Model, effort)
+	} else {
+		out.ChatTemplateKwargs = ai.ThinkingChatTemplateKwargs(effort)
+	}
 	return out, nil
 }
 

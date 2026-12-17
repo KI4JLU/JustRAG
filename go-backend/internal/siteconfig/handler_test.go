@@ -293,6 +293,20 @@ func TestUpdateSiteConfig_ValidBody(t *testing.T) {
 	}
 }
 
+// The agent mode is a per-KB key, and the global save takes it, too.
+func TestUpdateSiteConfig_AcceptsTopicAgent(t *testing.T) {
+	store := &mockStore{}
+	rec := httptest.NewRecorder()
+	siteconfig.NewHandler(store).UpdateSiteConfig(rec, httptest.NewRequest(http.MethodPut, "/api/site-config",
+		strings.NewReader(`{"configs":{"chat_topic_agent_enabled":"true"}}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(store.lastBatch) != 1 || store.lastBatch[0].Key != "chat_topic_agent_enabled" || *store.lastBatch[0].Value != "true" {
+		t.Fatalf("saved %+v", store.lastBatch)
+	}
+}
+
 func TestUpdateSiteConfig_MissingConfigs(t *testing.T) {
 	store := &mockStore{}
 	h := siteconfig.NewHandler(store)

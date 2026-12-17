@@ -17,6 +17,7 @@ interface MessageContextMenuProps extends MessageActionHandlers {
     /** false renders the message without a menu (streaming, unsaved). */
     enabled: boolean;
     onOpenChange?: (open: boolean) => void;
+    onOpenNegativeFeedback?: () => void;
     /** The message element; it becomes the trigger (long-press, right-click). */
     children: ReactNode;
 }
@@ -24,10 +25,9 @@ interface MessageContextMenuProps extends MessageActionHandlers {
 /**
  * The message's actions as a context menu: long-press on touch, right-click
  * with a mouse. Same actions and availability as the footer row
- * (useMessageActionRules); feedback here records the rating only, the
- * comment box stays with the footer's thumbs.
+ * (useMessageActionRules). Negative feedback uses the form in the footer.
  */
-export function MessageContextMenu({ message, kbId, questionText, enabled, onOpenChange, children, ...handlers }: MessageContextMenuProps) {
+export function MessageContextMenu({ message, kbId, questionText, enabled, onOpenChange, onOpenNegativeFeedback, children, ...handlers }: MessageContextMenuProps) {
     const { t } = useTheme();
     const rules = useMessageActionRules(message, handlers);
     const exporter = useMessageExport(message, kbId, questionText, handlers.contentRef);
@@ -35,6 +35,10 @@ export function MessageContextMenu({ message, kbId, questionText, enabled, onOpe
     const { traceUrl } = rules;
 
     const rate = (rating: 'positive' | 'negative') => {
+        if (rating === 'negative' && message.feedback !== rating && onOpenNegativeFeedback) {
+            onOpenNegativeFeedback();
+            return;
+        }
         triggerHaptic(HAPTIC_PATTERNS.action);
         onFeedback?.(message.feedback === rating ? null : rating);
     };

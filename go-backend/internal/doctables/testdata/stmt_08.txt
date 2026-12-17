@@ -1,0 +1,109 @@
+Kontenübersicht 08
+Konten: 55505041, 55706805, 29384606, 34394361
+
+Buchungsdatum Beleg-Nr.    Konto    Bezeichnung                        Betrag (EUR)
+
+01.01.2025   B-2025-008001 34394361 Bewirtung Gäste                          912,01
+01.01.2025   B-2025-008002 55505041 Reinigungsdienst Monatspauschale       4.332,22
+03.01.2025   B-2025-008003 34394361 Reparatur Heizungsanlage               1.757,13
+08.01.2025   B-2025-008004 55706805 Strom Abschlag                         1.866,79
+10.01.2025   B-2025-008005 34394361 Software-Lizenz Jahresgebühr           4.960,20
+12.01.2025   B-2025-008006 55706805 Büromaterial Rechnung                  1.439,42
+13.01.2025   B-2025-008007 34394361 Reinigungsdienst Monatspauschale       4.697,84
+14.01.2025   B-2025-008008 29384606 Porto und Versand                      2.545,93
+15.01.2025   B-2025-008009 29384606 Telefon und Internet                   2.821,92
+15.01.2025   B-2025-008010 29384606 Verbrauchsmaterial Labor               3.426,39
+18.01.2025   B-2025-008011 29384606 Bewirtung Gäste                          191,26
+22.01.2025   B-2025-008012 55706805 Rahmenvertrag Wartung                 15.107,15
+27.01.2025   B-2025-008013 29384606 Zeitschriftenabonnement                2.210,09
+03.02.2025   B-2025-008014 55505041 Literaturbeschaffung                   1.360,44
+06.02.2025   B-2025-008015 34394361 Verbrauchsmaterial Labor               2.562,79
+13.02.2025   B-2025-008016 55505041 Reparatur Heizungsanlage               2.806,66
+13.02.2025   B-2025-008017 34394361 Wartung Laborgeräte                      844,42
+15.02.2025   B-2025-008018 55706805 Software-Lizenz Jahresgebühr           1.436,40
+26.02.2025   B-2025-008019 29384606 Porto und Versand                      1.074,40
+03.03.2025   B-2025-008020 34394361 Storno Hilfskraft Vergütung           -1.835,22
+04.03.2025   B-2025-008021 29384606 Gerätemiete Kopierer                     957,71
+20.03.2025   B-2025-008022 29384606 Zeitschriftenabonnement                  549,44
+26.03.2025   B-2025-008023 55505041 Strom Abschlag                           369,80
+28.03.2025   B-2025-008024 55505041 Strom Abschlag                         3.852,68
+31.03.2025   B-2025-008025 29384606 Druckkosten Broschüre                  4.678,64
+31.03.2025   B-2025-008026 34394361 Gutachterhonorar                         914,00
+09.04.2025   B-2025-008027 34394361 Verbrauchsmaterial Labor                 784,73
+14.04.2025   B-2025-008028 55505041 Catering Fachtagung                    3.437,12
+14.04.2025   B-2025-008029 34394361 Zeitschriftenabonnement                1.868,64
+16.04.2025   B-2025-008030 55505041 Reinigungsdienst Monatspauschale       1.981,33
+17.04.2025   B-2025-008031 55505041 Reinigungsdienst Monatspauschale       2.966,45
+22.04.2025   B-2025-008032 29384606 Literaturbeschaffung                   3.846,13
+25.04.2025   B-2025-008033 29384606 Mitgliedsbeitrag Fachverband           4.731,84
+26.04.2025   B-2025-008034 55505041 Mitgliedsbeitrag Fachverband           4.370,82
+26.04.2025   B-2025-008035 34394361 Porto und Versand                        670,57
+05.05.2025   B-2025-008036 55706805 Reinigungsdienst Monatspauschale       4.325,05
+11.05.2025   B-2025-008037 34394361 Reparatur Heizungsanlage                 731,77
+11.05.2025   B-2025-008038 55706805 Catering Fachtagung                    2.135,53
+17.05.2025   B-2025-008039 29384606 Strom Abschlag                         3.844,23
+19.05.2025   B-2025-008040 34394361 Software-Lizenz Jahresgebühr           3.417,76
+22.05.2025   B-2025-008041 55505041 Telefon und Internet                   2.660,03
+31.05.2025   B-2025-008042 34394361 Reinigungsdienst Monatspauschale         849,80
+01.06.2025   B-2025-008043 29384606 Reisekosten Dienstreise                  137,92
+06.06.2025   B-2025-008044 55505041 Fortbildung Seminargebühr              4.680,92
+13.06.2025   B-2025-008045 29384606 Wartung Laborgeräte                    1.932,99
+14.06.2025   B-2025-008046 55706805 Hilfskraft Vergütung                   4.101,62
+16.06.2025   B-2025-008047 29384606 Software-Lizenz Jahresgebühr           1.346,63
+16.06.2025   B-2025-008048 55505041 Telefon und Internet                   3.521,35
+19.06.2025   B-2025-008049 29384606 Gutachterhonorar                       2.257,38
+26.06.2025   B-2025-008050 29384606 Verbrauchsmaterial Labor               4.953,94
+27.06.2025   B-2025-008051 55706805 Telefon und Internet                   2.701,49
+15.07.2025   B-2025-008052 29384606 Telefon und Internet                   3.756,50
+18.07.2025   B-2025-008053 55706805 Zeitschriftenabonnement                1.123,40
+26.07.2025   B-2025-008054 55706805 Bewirtung Gäste                        1.841,68
+26.07.2025   B-2025-008055 29384606 Telefon und Internet                   1.460,05
+29.07.2025   B-2025-008056 34394361 Wartung Laborgeräte                    2.043,86
+30.07.2025   B-2025-008057 55505041 Bewirtung Gäste                        1.622,81
+31.07.2025   B-2025-008058 29384606 Bewirtung Gäste                        3.565,39
+07.08.2025   B-2025-008059 34394361 Mitgliedsbeitrag Fachverband           2.514,18
+07.08.2025   B-2025-008060 55505041 Bewirtung Gäste                           64,15
+13.08.2025   B-2025-008061 34394361 Telefon und Internet                   1.093,55
+14.08.2025   B-2025-008062 29384606 Bewirtung Gäste                        2.642,20
+20.08.2025   B-2025-008063 55706805 Reisekosten Dienstreise                4.651,14
+
+Buchungsdatum Beleg-Nr.   Konto    Bezeichnung                         Betrag (EUR)
+
+24.08.2025   B-2025-008064 29384606 Verbrauchsmaterial Labor               3.716,16
+24.08.2025   B-2025-008065 34394361 Reinigungsdienst Monatspauschale       3.086,99
+26.08.2025   B-2025-008066 34394361 Reisekosten Dienstreise                4.912,32
+26.08.2025   B-2025-008067 34394361 Büromaterial Rechnung                    744,43
+26.08.2025   B-2025-008068 29384606 Reparatur Heizungsanlage               2.594,53
+02.09.2025   B-2025-008069 34394361 Büromaterial Rechnung                  4.468,61
+05.09.2025   B-2025-008070 55505041 Strom Abschlag                         2.497,27
+09.09.2025   B-2025-008071 55505041 Telefon und Internet                     969,17
+16.09.2025   B-2025-008072 29384606 Reisekosten Dienstreise                2.687,18
+16.09.2025   B-2025-008073 34394361 Fortbildung Seminargebühr              3.256,46
+26.09.2025   B-2025-008074 55706805 Büromaterial Rechnung                  4.794,87
+27.09.2025   B-2025-008075 55505041 Gutachterhonorar                         777,70
+04.10.2025   B-2025-008076 34394361 Büromaterial Rechnung                  2.121,32
+05.10.2025   B-2025-008077 55706805 Zeitschriftenabonnement                2.629,31
+17.10.2025   B-2025-008078 55505041 Reisekosten Dienstreise                4.746,67
+17.10.2025   B-2025-008079 55505041 Büromaterial Rechnung                  1.859,30
+22.10.2025   B-2025-008080 29384606 Mitgliedsbeitrag Fachverband             723,52
+24.10.2025   B-2025-008081 55706805 Gerätemiete Kopierer                   3.225,27
+24.10.2025   B-2025-008082 55706805 Storno Wartung Laborgeräte            -1.815,25
+26.10.2025   B-2025-008083 55505041 Büromaterial Rechnung                  3.741,17
+28.10.2025   B-2025-008084 29384606 Telefon und Internet                     151,04
+01.11.2025   B-2025-008085 29384606 Porto und Versand                      3.456,37
+03.11.2025   B-2025-008086 29384606 Strom Abschlag                         4.092,88
+04.11.2025   B-2025-008087 55706805 Hilfskraft Vergütung                   3.777,32
+04.11.2025   B-2025-008088 55706805 Reinigungsdienst Monatspauschale       1.494,60
+06.11.2025   B-2025-008089 34394361 Druckkosten Broschüre                  2.189,28
+08.11.2025   B-2025-008090 34394361 Reinigungsdienst Monatspauschale       1.076,45
+10.11.2025   B-2025-008091 55505041 Fortbildung Seminargebühr              1.192,10
+11.11.2025   B-2025-008092 29384606 Fortbildung Seminargebühr              1.259,48
+17.11.2025   B-2025-008093 55505041 Druckkosten Broschüre                  1.895,31
+17.11.2025   B-2025-008094 29384606 Telefon und Internet                   2.825,13
+24.11.2025   B-2025-008095 55505041 Verbrauchsmaterial Labor               2.193,16
+28.11.2025   B-2025-008096 55706805 Anlieferung Laborausstattung          24.870,13
+29.11.2025   B-2025-008097 29384606 Hilfskraft Vergütung                   4.623,07
+30.11.2025   B-2025-008098 55505041 Büromaterial Rechnung                  3.085,54
+01.12.2025   B-2025-008099 29384606 Bewirtung Gäste                        2.411,67
+09.12.2025   B-2025-008100 29384606 Bewirtung Gäste                        1.426,46
+

@@ -416,7 +416,7 @@ func (h *AgentChatHandler) keepUnfinished(ctx context.Context, turn chatturn.Sna
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		return insertMessageAttachments(ctx, tx, turn.AnswerMessageID, codeOutputIDs(kept))
+		return insertMessageAttachments(ctx, tx, turn.AnswerMessageID, "ai", codeOutputIDs(kept))
 	})
 	if err != nil {
 		logctx.From(ctx).Warn("agentchat: keep unfinished answer's files", "error", err)

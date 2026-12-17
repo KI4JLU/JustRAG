@@ -21,6 +21,7 @@ import (
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/usage"
@@ -37,7 +38,12 @@ type Store interface {
 	ListGlobalKnowledgeBases(ctx context.Context, userID string, isAdmin bool) ([]kb.KBRow, error)
 	GetKBByID(ctx context.Context, id string) (*kbaccess.KnowledgeBase, error)
 	GetKBRole(ctx context.Context, kbID, userID string) (string, error)
+	kbaccess.SelfJoinReader
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
+	// KBRoleRequiresReasoning reports whether the KB's active role requires
+	// reasoning: its answers think although this surface asks for
+	// none.
+	KBRoleRequiresReasoning(ctx context.Context, kbID string) (bool, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -212,13 +218,36 @@ type apiError struct {
 // ---------------------------------------------------------------------------
 
 func writeAPIError(ctx context.Context, w http.ResponseWriter, status int, message string) {
+	writeAPIErrorCode(ctx, w, status, "invalid_request", message)
+}
+
+// writeAPIErrorCode is writeAPIError with a specific error.code — the
+// web API's code for a refusal a client can act on (kbaccess.JoinRequiredCode,
+// kbaccess.NotPublishedReadOnlyCode), so integrations can tell them apart.
+func writeAPIErrorCode(ctx context.Context, w http.ResponseWriter, status int, code, message string) {
 	httputil.WriteJSONCtx(ctx, w, status, apiError{
 		Error: apiErrorDetail{
 			Message: message,
 			Type:    "invalid_request_error",
-			Code:    "invalid_request",
+			Code:    code,
 		},
 	})
+}
+
+// kbAccessError is a refusal of checkKBAccess: the HTTP status, the
+// error.code and the message. A zero Status means access is granted.
+type kbAccessError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e kbAccessError) write(ctx context.Context, w http.ResponseWriter) {
+	code := e.Code
+	if code == "" {
+		code = "invalid_request"
+	}
+	writeAPIErrorCode(ctx, w, e.Status, code, e.Message)
 }
 
 // randomBytes returns n cryptographically random bytes.
@@ -248,39 +277,56 @@ func extractKBID(model string) (string, error) {
 
 // checkKBAccess verifies that the authenticated user has at least view access
 // to kbID, using the same role ladder (kbaccess.EffectiveRole) the in-app
-// kbaccess middleware enforces. Returns a non-nil error string when access
-// should be denied, along with the appropriate HTTP status code. On success
+// kbaccess middleware enforces. Returns a refusal (non-zero Status, with
+// the web API's error code where it has one) when access should be denied. On success
 // it also returns the user's capabilities on the KB (kbaccess.CapabilitiesFor
 // on that role), which decide whether the response carries citations.
-func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole string) (int, string, kbaccess.Capabilities) {
+func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole string) (kbAccessError, kbaccess.Capabilities) {
 	kbRow, err := h.store.GetKBByID(ctx, kbID)
 	if err != nil {
-		return http.StatusInternalServerError, "internal server error", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusInternalServerError, Message: "internal server error"}, kbaccess.Capabilities{}
 	}
 	if kbRow == nil {
-		return http.StatusNotFound, "knowledge base not found", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusNotFound, Message: "knowledge base not found"}, kbaccess.Capabilities{}
 	}
 
 	memberRole, err := h.store.GetKBRole(ctx, kbID, userID)
 	if err != nil {
-		return http.StatusInternalServerError, "internal server error", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusInternalServerError, Message: "internal server error"}, kbaccess.Capabilities{}
 	}
 
 	role := kbaccess.EffectiveRole(kbRow, userRole, memberRole)
 	if !kbaccess.AtLeast(role, kbaccess.RoleView) {
-		return http.StatusForbidden, "access denied", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusForbidden, Message: "access denied"}, kbaccess.Capabilities{}
+	}
+	// A chat surface: a published public KB needs a membership here, as on
+	// the web chat (kbaccess.RequireKBUse). Only /api/v1 and MCP serve the
+	// implicit public view (Atlas#145).
+	if kbaccess.RequiresJoin(kbRow, memberRole) {
+		return kbAccessError{Status: http.StatusForbidden, Code: kbaccess.JoinRequiredCode,
+			Message: "join this topic in the web app to chat with it"}, kbaccess.Capabilities{}
+	}
+	// A self-joined reader of a staged topic keeps reading it, not chatting
+	// (kbaccess.StagedReadOnly, as on the web chat).
+	readOnly, err := kbaccess.LookupStagedReadOnly(ctx, h.store, kbRow, userRole, memberRole, userID)
+	if err != nil {
+		return kbAccessError{Status: http.StatusInternalServerError, Message: "internal server error"}, kbaccess.Capabilities{}
+	}
+	if readOnly {
+		return kbAccessError{Status: http.StatusForbidden, Code: kbaccess.NotPublishedReadOnlyCode,
+			Message: "this topic is not published at the moment; chatting with it is paused"}, kbaccess.Capabilities{}
 	}
 
-	return 0, "", kbaccess.CapabilitiesFor(kbRow, role)
+	return kbAccessError{}, kbaccess.CapabilitiesFor(kbRow, role)
 }
 
 // ---------------------------------------------------------------------------
 // GET /openai/v1/models
 // ---------------------------------------------------------------------------
 
-// ListModels handles GET /openai/v1/models.
-// It returns all KBs accessible to the authenticated user formatted as OpenAI
-// model objects.
+// ListModels lists the KBs the caller may chat with: their memberships,
+// plus the staged public KBs a system admin uses through their rung. A
+// published public KB needs a membership from system admins too.
 func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
@@ -298,7 +344,7 @@ func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch global KBs.
+	// Public models use the same membership rule as chat access.
 	globals, err := h.store.ListGlobalKnowledgeBases(ctx, user.ID, isAdmin)
 	if err != nil {
 		writeAPIError(ctx, w, http.StatusInternalServerError, "failed to list knowledge bases")
@@ -322,15 +368,21 @@ func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	data := make([]modelObject, len(all))
-	for i, row := range all {
-		data[i] = modelObject{
+	// A self-joined reader of a staged topic cannot chat with it
+	// (kbaccess.StagedReadOnly, refused in checkKBAccess): no model for it.
+	data := make([]modelObject, 0, len(all))
+	for _, row := range all {
+		row.ResolveCapabilities(user.Role)
+		if row.ChatReadOnly {
+			continue
+		}
+		data = append(data, modelObject{
 			ID:      "kb-" + row.ID,
 			Object:  "model",
 			Created: row.CreatedAt.Unix(),
 			OwnedBy: "justrag",
 			Name:    row.Name,
-		}
+		})
 	}
 
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, modelList{
@@ -401,9 +453,9 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// ------------------------------------------------------------------
 	// 4. Check user has access to the KB.
 	// ------------------------------------------------------------------
-	status, msg, caps := h.checkKBAccess(ctx, kbID, user.ID, user.Role)
-	if status != 0 {
-		writeAPIError(ctx, w, status, msg)
+	refusal, caps := h.checkKBAccess(ctx, kbID, user.ID, user.Role)
+	if refusal.Status != 0 {
+		refusal.write(ctx, w)
 		return
 	}
 
@@ -540,6 +592,18 @@ func CapAnswerHistory(history []ai.ChatHistoryEntry) []ai.ChatHistoryEntry {
 	return out
 }
 
+// reasoningEffort is the reasoning level of an answer in kbID: this surface
+// asks for none, except in a role that requires it.
+func (h *Handler) reasoningEffort(ctx context.Context, kbID string) string {
+	required, err := h.store.KBRoleRequiresReasoning(ctx, kbID)
+	if err != nil {
+		logctx.From(ctx).Warn("openaicompat: reading whether the role requires reasoning failed; answering without",
+			"error", err, "kb_id", kbID)
+		return ""
+	}
+	return kbbehavior.ReasoningLevelFor("", required)
+}
+
 // ---------------------------------------------------------------------------
 // Non-streaming path
 // ---------------------------------------------------------------------------
@@ -553,7 +617,7 @@ func (h *Handler) nonStreamResponse(
 	sources []chat.ChatSource,
 	stripMarkers bool,
 ) {
-	result, err := ai.GenerateCompletionWithHistory(ctx, h.aiResolver, history, prompt, systemPrompt, kbID, false)
+	result, err := ai.GenerateAnswer(ctx, h.aiResolver, history, prompt, systemPrompt, kbID, h.reasoningEffort(ctx, kbID))
 	if err != nil {
 		writeAPIError(ctx, w, http.StatusInternalServerError, "failed to generate response")
 		return
@@ -643,7 +707,7 @@ func (h *Handler) streamResponse(
 	defer cancelGen()
 	tracker := chat.NewRunTracker(chat.ChatAnswerDegenerateRunLimit(ctx, h.siteConfig))
 
-	events, err := ai.StreamCompletionWithHistory(genCtx, h.aiResolver, history, prompt, systemPrompt, kbID, "", ai.DefaultAnswerTemperature)
+	events, err := ai.StreamCompletionWithHistory(genCtx, h.aiResolver, history, prompt, systemPrompt, kbID, h.reasoningEffort(ctx, kbID), ai.DefaultAnswerTemperature)
 	if err != nil {
 		// The initial assistant-role chunk has already gone out, so we can't
 		// fall back to an HTTP error. Log for operators and emit an

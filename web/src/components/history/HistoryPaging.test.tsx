@@ -12,6 +12,8 @@ import type { ChatListEntry } from '../../types';
 import { ChatHistoryStore, type ChatHistoryHost } from './ChatHistoryStore';
 import { HistoryPanel } from './HistoryPanel';
 import { HistoryPreview } from './HistoryRow';
+import { createComposerDraft, draftKeyFor } from '../../hooks/composerDraft';
+import { ComposerDraftsProvider } from '../../contexts/ComposerDraftsContext';
 import { chatHistoryItem } from './historyItems';
 import { splitLeadingEmoji } from './leadingEmoji';
 
@@ -47,7 +49,7 @@ function MutationControls() {
 }
 function mount(turns: ChatTurnStore | null = null) {
   render(<ChatTurnContext.Provider value={turns}>
-    <ChatHistoryStore host={host} liveChats={[]} topicRevision={0} currentKb={null} subscribedKey=""><MutationControls /><HistoryPanel /></ChatHistoryStore>
+    <ChatHistoryStore host={host} liveChats={[]} topicRevision={0} currentKb={null} joinedKey=""><MutationControls /><HistoryPanel /></ChatHistoryStore>
   </ChatTurnContext.Provider>);
 }
 
@@ -342,17 +344,16 @@ describe('paged sidebar history', () => {
       return { data: page(offset) };
     });
     vi.mocked(host.deleteChats).mockImplementationOnce(async (ids, pending) => { pending(ids); return ['0']; });
-    mount();
-    await screen.findByText('Chat 20');
-    more();
-    await screen.findByText('Chat 40');
-    fireEvent.click(screen.getByText('Delete first two'));
-    fireEvent.click(await screen.findByRole('button', { name: 'historyRetry' }));
-    await screen.findByText('Chat 41');
+    // Each step settles inside `act`: waiting for it by the clock ran out on a busy CI runner.
+    await act(async () => { mount(); });
+    await act(async () => { more(); });
+    expect(screen.getByText('Chat 40')).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByText('Delete first two')); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'historyRetry' })); });
     expect(titles()).toEqual([kept.title, ...rows.slice(1, 41).map(c => c.title)]);
     expect(requests().map(cursorOf)).toEqual([undefined, 'next/20', 'next/40', 'next/40']);
-    more();
-    await screen.findByText('Chat 60');
+    await act(async () => { more(); });
+    expect(screen.getByText('Chat 60')).toBeInTheDocument();
     expect(requests()).toHaveLength(4);
   });
 
@@ -399,6 +400,33 @@ describe('paged sidebar history', () => {
     await screen.findByText('Chat 40');
     expect(requests().map(cursorOf)).toEqual([undefined, 'next/20', 'next/20']);
   });
+
+  it('retries only the failed page when clicked the moment the button appears', async () => {
+    let failPage!: (err: Error) => void;
+    const next = new Promise<never>((_, reject) => { failPage = reject; });
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (url.endsWith('/chat-sections')) return { data: [] };
+      if (!cursorOf(config?.params)) return { data: page(0) };
+      return requests().length === 2 ? next : { data: page(20) };
+    });
+    await act(async () => { mount(); });
+    await act(async () => { more(); });
+    // A mutation observer runs right after React's commit, before its passive effects.
+    const observer = new MutationObserver(() => {
+      const retry = screen.queryByText('historyRetry');
+      if (!retry) return;
+      observer.disconnect();
+      retry.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    // Outside `act`, which would run those effects before the click.
+    failPage(new Error('offline'));
+    await waitFor(() => expect(requests()).toHaveLength(3));
+    observer.disconnect();
+    expect(requests().map(cursorOf)).toEqual([undefined, 'next/20', 'next/20']);
+    await act(async () => {});
+    expect(titles()).toHaveLength(41);
+  });
 });
 
 it.each([
@@ -408,6 +436,14 @@ it.each([
   ['failed', 'error', 'chatTurnError'],
 ] as const)('shows the shared answer notice in a %s %s history preview', (status, reason, notice) => {
   const item = chatHistoryItem({ ...rows[0], turn: { id: 'turn', status, reason, revision: 1 }, unread: true });
-  render(<HistoryPreview item={item} overview="my-topics" />);
+  render(<HistoryPreview item={item} overview="my-topics" open={false} />);
   expect(screen.getByText(notice)).toBeVisible();
+});
+
+it('names both the stopped answer and the unsent draft in the preview', () => {
+  const item = chatHistoryItem({ ...rows[0], turn: { id: 'turn', status: 'stopped', reason: null, revision: 1 }, unread: false });
+  const draft = createComposerDraft(draftKeyFor(null, 'other'));
+  draft.restore(draftKeyFor(null, item.id), 'Und weiter?');
+  render(<ComposerDraftsProvider value={draft}><HistoryPreview item={item} overview="my-topics" open={false} /></ComposerDraftsProvider>);
+  expect(screen.getByText('chatTurnStopped · chatDraftUnsent')).toBeVisible();
 });

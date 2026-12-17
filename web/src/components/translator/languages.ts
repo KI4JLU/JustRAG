@@ -1,8 +1,6 @@
 import {
-  isTranslatorLanguage,
   TRANSLATOR_LANGUAGES,
   type TextMode,
-  type TranslatorConfig,
   type TranslatorLanguage,
 } from './types';
 import { userErrorMessage } from '../../utils/userErrors';
@@ -28,18 +26,59 @@ export const languageNameKey = (code: TranslatorLanguage): string => `translator
 /** A source language: `auto` lets the translator detect it. */
 export type SourceLanguage = TranslatorLanguage | 'auto';
 
+/** The UI languages the app speaks; the preferred target defaults to the other one. */
+export type UiLanguage = 'de' | 'en';
+
+/** A language without its regional variant: British and American English are both `en`. */
+export const baseLanguage = (code: TranslatorLanguage): string => code.split('-')[0]!;
+
 /**
- * The target that replaces one equal to the source: German, or British English for German, as
- * the translator picks it for its German-speaking users.
+ * Whether two languages are the same language, regional variants included. Source and target
+ * of a translation never are.
  */
-export function alternativeTarget(collision: TranslatorLanguage): TranslatorLanguage {
-  return collision === 'de' ? 'en-gb' : 'de';
+export function sameLanguage(a: TranslatorLanguage, b: TranslatorLanguage): boolean {
+  return baseLanguage(a) === baseLanguage(b);
 }
 
-/** The language users start with: the admin's default while it is one the translator offers. */
-export function defaultTarget(config: Pick<TranslatorConfig, 'defaultTargetLanguage'> | null): TranslatorLanguage {
-  const value = config?.defaultTargetLanguage;
-  return isTranslatorLanguage(value) ? value : 'en-gb';
+/** The translator language of a UI language: English is British English. */
+const uiTarget = (ui: UiLanguage): TranslatorLanguage => (ui === 'de' ? 'de' : 'en-gb');
+
+/**
+ * The preferred target before the user starred one: the language opposite the UI language,
+ * British English for a German UI and German for an English one.
+ */
+export function systemPreferredTarget(ui: UiLanguage): TranslatorLanguage {
+  return ui === 'de' ? 'en-gb' : 'de';
+}
+
+/**
+ * The target that replaces one in the same language as the source: the UI language, or, for a
+ * text in the UI language itself, German for English and British English for anything else.
+ */
+export function alternativeTarget(collision: TranslatorLanguage, ui: UiLanguage = 'de'): TranslatorLanguage {
+  const own = uiTarget(ui);
+  if (!sameLanguage(own, collision)) return own;
+  return baseLanguage(collision) === 'en' ? 'de' : 'en-gb';
+}
+
+/**
+ * The target for a text in `source` (`null` while it is not known): the preferred target, or the
+ * alternative when the text is already in that language.
+ */
+export function automaticTarget(
+  source: TranslatorLanguage | null,
+  preferred: TranslatorLanguage,
+  ui: UiLanguage,
+): TranslatorLanguage {
+  return source && sameLanguage(source, preferred) ? alternativeTarget(source, ui) : preferred;
+}
+
+/** The stored preferred target: `system` follows the UI language (`systemPreferredTarget`). */
+export type PreferredTargetChoice = TranslatorLanguage | 'system';
+
+/** The preferred target a stored choice stands for. */
+export function resolvePreferredTarget(choice: PreferredTargetChoice, ui: UiLanguage): TranslatorLanguage {
+  return choice === 'system' ? systemPreferredTarget(ui) : choice;
 }
 
 /** How long a failed request's message shows before the output is empty again. */

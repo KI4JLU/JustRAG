@@ -167,6 +167,39 @@ func SystemPrompt(ctx context.Context, q pgxutil.Querier, kbID, chatID string) (
 	return &prompt, nil
 }
 
+// RoleRequiresReasoning reports whether the role an answer in chatID uses
+// (resolved as SystemPrompt resolves it: the chat's role, else the KB's
+// active role) requires reasoning (RequiresReasoning). False for a KB that
+// does not exist and for one whose behavior is NULL or unreadable (the
+// legacy role, which never required it).
+func RoleRequiresReasoning(ctx context.Context, q pgxutil.Querier, kbID, chatID string) (bool, error) {
+	var (
+		raw    []byte
+		roleID *string
+	)
+	err := q.QueryRow(ctx, `
+		SELECT kb.behavior,
+		       (SELECT c.role_id FROM chats c WHERE c.id = NULLIF($2, '')::uuid AND c.kb_id = kb.id)
+		FROM knowledge_bases kb WHERE kb.id = $1`, kbID, chatID,
+	).Scan(&raw, &roleID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("kbbehavior role requires reasoning: %w", err)
+	}
+	stored := decode(ctx, kbID, raw)
+	if stored == nil {
+		return false, nil
+	}
+	rid := ""
+	if roleID != nil {
+		rid = *roleID
+	}
+	// The language only fills display texts; the flag does not depend on it.
+	return RequiresReasoning(Effective(stored, nil, "de"), rid), nil
+}
+
 // HasRole reports whether the KB can answer in roleID (a catalog template or
 // one of its own roles). False for a KB that does not exist.
 func HasRole(ctx context.Context, q pgxutil.Querier, kbID, roleID string) (bool, error) {

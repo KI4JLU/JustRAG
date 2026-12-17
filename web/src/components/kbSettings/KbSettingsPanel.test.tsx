@@ -114,6 +114,30 @@ describe('KbSettingsPanel', () => {
     expect(showConfirm).not.toHaveBeenCalled();
   });
 
+  it('shows the agent mode a topic inherits and lets the topic switch it off', async () => {
+    // ORACLE: internal/kbconfig GetSettings — without an override `effective` is the global value;
+    // the PUT stores what the admin changed as the topic's own value.
+    const fetchMock = vi.fn(async (_url: string, opts?: RequestInit) => ({
+      ok: true,
+      json: async () => (opts?.method === 'PUT' ? { success: true } : {
+        registry: [{ key: 'chat_topic_agent_enabled', type: 'bool', group: 'Orchestrator', label: 'Agentenmodus', help: 'h' }],
+        values: { chat_topic_agent_enabled: { override: null, global: 'true', effective: 'true' } },
+      }),
+    }) as Response);
+    global.fetch = fetchMock as unknown as typeof fetch;
+    render(<KbSettingsPanel kbId="kb1" />);
+    const box = await screen.findByTestId<HTMLInputElement>('field-chat_topic_agent_enabled');
+    expect(box.checked).toBe(true);
+    expect(screen.queryByTestId('override-badge-chat_topic_agent_enabled')).toBeNull();
+
+    fireEvent.click(box);
+    fireEvent.click(screen.getByText(translations.save.de));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(([, opts]) => opts?.method === 'PUT');
+      expect(JSON.parse(String(put?.[1]?.body))).toEqual({ configs: { chat_topic_agent_enabled: 'false' } });
+    });
+  });
+
   it('does not call /reembed or showAlert when user cancels the re-ingest prompt', async () => {
     showConfirm.mockResolvedValueOnce(false);
     render(<KbSettingsPanel kbId="kb1" />);

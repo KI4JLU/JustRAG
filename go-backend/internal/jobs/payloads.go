@@ -41,7 +41,7 @@ type RSSPollPayload struct {
 	FeedID string `json:"feedId"`
 }
 
-// ResearchExecutionPayload is the payload of a research-execution task: one
+// ResearchExecutionPayload is the payload of a research-run task: one
 // research run (research_runs, migration 0133). The run row holds the rest
 // (goal, mode, language, steps, the report it replaces).
 type ResearchExecutionPayload struct {

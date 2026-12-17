@@ -49,6 +49,7 @@ type agentChatHooks struct {
 	// resume claimed its pause (may be nil).
 	historyChanged func(ctx context.Context, userID, chatID string)
 	retriever      *AgentRetriever
+	model          string
 
 	// newThread: ResolveThread minted the id; TurnStarted creates the chat
 	// (Ruling P2-R9 — no chat exists for a request that never starts).
@@ -194,6 +195,10 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 		sources = h.retriever.Sources()
 	}
 	steps = append(steps, workedStep(h.started))
+	var diagnostics *answerDiagnostics
+	if !h.started.IsZero() {
+		diagnostics = &answerDiagnostics{Model: h.model, DurationMS: time.Since(h.started).Milliseconds()}
+	}
 	msg, err := h.store.AddMessage(ctx, AddMessageParams{
 		ChatID:          threadID,
 		Role:            "ai",
@@ -202,6 +207,7 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 		Reasoning:       reasoning,
 		ParentMessageID: parent,
 		Trajectory:      steps,
+		Diagnostics:     diagnostics,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agentchat: store answer: %w", err)

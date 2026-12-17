@@ -88,6 +88,37 @@ function statusKeyOf(type: string): string | null {
   }
 }
 
+/** How often waitForRunEnd asks a run's status. */
+const RUN_END_POLL_MS = 15_000;
+
+/**
+ * Resolves true once run id ended (any status but running), false when it
+ * cannot be followed (gone, not ours, or signal aborted). For a view that
+ * started a run without showing it (the library's "run again").
+ */
+export async function waitForRunEnd(id: string, signal: AbortSignal): Promise<boolean> {
+  while (!signal.aborted) {
+    await new Promise<void>(resolve => {
+      // One listener per wait, removed when the timer fires: a long run
+      // would otherwise pile one up on the signal every tick.
+      const onAbort = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, RUN_END_POLL_MS);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    if (signal.aborted) return false;
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/research/${id}/status`, { signal });
+      if (res.status === 403 || res.status === 404) return false;
+      if (!res.ok) continue;
+      const run = await res.json() as ResearchRun;
+      if (run.status !== 'running') return true;
+    } catch {
+      // A failed read is tried again at the next tick.
+    }
+  }
+  return false;
+}
+
 /** The HTTP status of a failed request; undefined for a network failure. */
 function statusOf(err: unknown): number | undefined {
   return err instanceof HttpError ? err.info.status : undefined;
@@ -408,23 +439,31 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
   }, [currentKb, language, attach]);
 
   /**
-   * The cancel button: the server stops the run; its stream reports the end.
-   * Without a stream (progress lost) the run's status is asked instead.
+   * The cancel button: the server ends the run at once and answers its
+   * status, which ends it here too (also when its stream was lost). Too
+   * late once the report is being stored (409 research_storing).
    */
   const cancel = useCallback(async () => {
-    if (!runId) return;
-    const before = status;
+    if (!runId || !kbId) return;
     const kb = kbId;
+    const gen = genRef.current;
+    const before = status;
     setStatus(latest.current.t('researchCancelling'));
     try {
       const res = await authFetch(`${API_BASE_URL}/api/research/${runId}/abort`, { method: 'POST' });
       if (!res.ok) throw await httpErrorFrom(res);
-      if (kb && runIdRef.current === runId && !streamRef.current) reconcileRef.current(runId, kb, 0);
+      const body = await res.json().catch(() => ({})) as { status?: ResearchRun['status'] };
+      if (genRef.current !== gen || runIdRef.current !== runId) return;
+      if (body.status && body.status !== 'running') {
+        finishWith({ id: runId, goal: '', status: body.status }, kb);
+      } else if (!streamRef.current) {
+        reconcileRef.current(runId, kb, 0);
+      }
     } catch (err) {
       if (runIdRef.current === runId) setStatus(before);
       latest.current.onError(userErrorMessage(err, latest.current.t, { fallbackKey: 'webResearchCancelFailed' }));
     }
-  }, [runId, status, kbId]);
+  }, [runId, status, kbId, finishWith]);
 
   return { running, status, progress, start, cancel, canCancel: runId !== null };
 }

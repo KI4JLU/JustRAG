@@ -17,6 +17,8 @@ vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string
 // Role drives the actions column; each test sets it before rendering.
 let mockRole = 'superadmin';
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'op-1', role: mockRole } }) }));
+// The settings window itself has its own tests; here it only has to open for the right topic.
+vi.mock('./AdminKbSettingsDialog', () => ({ AdminKbSettingsDialog: ({ kbId }: { kbId: string }) => <div data-testid="admin-kb-settings">{kbId}</div> }));
 
 /** Opens a row's ⋯ menu (named after its KB; `t` is the identity here) and returns the item labels. */
 async function rowMenu(kbName: string) {
@@ -58,33 +60,34 @@ describe('KBOverviewDashboard superadmin actions', () => {
     });
 
     // ORACLE: the rules of the old icon buttons, now the items of the row's ⋯ menu: delete for every
-    // row, transfer and publish only for a personal (still private) KB, delete last.
+    // row, transfer and publish only for a personal (still private) KB, delete last; a global topic
+    // also offers its settings („Bearbeiten", #333).
     it('offers delete for every row and transfer only for personal KBs', async () => {
         render(<KBOverviewDashboard />);
         await waitFor(() => expect(screen.getByText('Alpha KB')).toBeTruthy());
         expect(await rowMenu('Alpha KB')).toEqual(['kbActionPublish', 'kbActionTransfer', 'kbActionDelete']);
         await userEvent.keyboard('{Escape}');
-        expect(await rowMenu('Global KB')).toEqual(['kbActionDelete']);
+        expect(await rowMenu('Global KB')).toEqual(['edit', 'kbActionDelete']);
     });
 
     // Delete und Transfer bleiben superadmin-only; Veroeffentlichen nicht — der
-    // Endpunkt haengt an adminChain. Ein einfacher Systemadmin sieht also die
-    // Aktionsspalte, aber nur diese eine Aktion darin.
-    it('gives a non-superadmin admin the publish action and nothing else', async () => {
+    // Endpunkt haengt an adminChain. Ein einfacher Systemadmin sieht also
+    // Veroeffentlichen auf einem privaten Thema und „Bearbeiten" auf einem globalen.
+    it('gives a non-superadmin admin publish on a private topic and „Bearbeiten" on a global one', async () => {
         mockRole = 'admin';
         render(<KBOverviewDashboard />);
         await waitFor(() => expect(screen.getByText('Alpha KB')).toBeTruthy());
         expect(await rowMenu('Alpha KB')).toEqual(['kbActionPublish']);
         await userEvent.keyboard('{Escape}');
-        // Nothing to offer on a public KB, so it has no menu at all.
-        expect(screen.queryByRole('button', { name: 'kbActions: Global KB' })).toBeNull();
+        expect(await rowMenu('Global KB')).toEqual(['edit']);
     });
 });
 
 /* ORACLE: developer rulings 2026-11-05 — a topic's RAG configuration is
    reachable only here, as „RAG-Settings" in the row's ⋯ menu, for system
    admins, on shared or public topics and their own (somebody else's topic
-   nobody shares stays private). It leads the menu: it leaves the console. */
+   nobody shares stays private). „Bearbeiten" (the topic's settings over the
+   console, #333) leads on the same topics, „RAG-Settings" follows. */
 describe('KBOverviewDashboard „RAG-Settings"', () => {
     const withShared = {
         ...overview,
@@ -98,15 +101,26 @@ describe('KBOverviewDashboard „RAG-Settings"', () => {
         mockedAxios.get = vi.fn().mockResolvedValue({ data: withShared });
     });
 
-    it.each(['admin', 'superadmin'])('offers a %s „RAG-Settings" first on shared, public and own topics, not on others\' unshared ones', async (role) => {
+    it.each(['admin', 'superadmin'])('offers a %s „Bearbeiten" and „RAG-Settings" first on shared, public and own topics, not on others\' unshared ones', async (role) => {
         mockRole = role;
         render(<KBOverviewDashboard onOpenRagSettings={vi.fn()} />);
         await waitFor(() => expect(screen.getByText('Shared KB')).toBeTruthy());
         for (const name of ['Shared KB', 'Global KB', 'Own KB']) {
-            expect((await rowMenu(name))[0]).toBe('kbAdvancedSettings');
+            expect((await rowMenu(name)).slice(0, 2)).toEqual(['edit', 'kbAdvancedSettings']);
             await userEvent.keyboard('{Escape}');
         }
-        expect(await rowMenu('Alpha KB')).not.toContain('kbAdvancedSettings');
+        const others = await rowMenu('Alpha KB');
+        expect(others).not.toContain('kbAdvancedSettings');
+        expect(others).not.toContain('edit');
+    });
+
+    it('opens the settings of a shared topic over the console', async () => {
+        mockRole = 'admin';
+        render(<KBOverviewDashboard />);
+        await waitFor(() => expect(screen.getByText('Shared KB')).toBeTruthy());
+        await rowMenu('Shared KB');
+        await userEvent.click(screen.getByRole('menuitem', { name: 'edit' }));
+        expect(await screen.findByTestId('admin-kb-settings')).toHaveTextContent('kb-3');
     });
 
     it('opens the RAG page of the row\'s topic', async () => {
@@ -223,21 +237,24 @@ function renderDashboard() {
 // Pins the payoff of the whole usage_events plan: Aktivität sums web + API
 // turns (previously only messages.created_at, blind to openaicompat/mcp
 // traffic), and Letzte Aktivität follows the newer of upload/turn timestamps.
-describe('KBOverviewDashboard Aktivität column', () => {
+describe('KBOverviewDashboard Nutzung column', () => {
     beforeEach(() => {
         mockRole = 'superadmin';
     });
 
     // ORACLE: the fixture (webTurns 12, apiTurns 5) and the developer's ruling of 2026-10-26: no hover, both
     // numbers in the cell itself, web then API, the two words said once in the header and not on every row.
-    it('shows the web and the API turns in the Aktivität cell, with no tooltip', async () => {
+    it('shows the web and the API turns in the Nutzung cell, with no tooltip', async () => {
         installMemoryStorage();
         renderDashboard();
 
-        const cell = (await screen.findByText('12 · 5')).closest('td')!;
+        const pair = await screen.findByRole('group', { name: 'kbUsageLabel' });
+        expect(pair.textContent).toBe('125');
+        const cell = pair.closest('td')!;
         expect(cell).not.toHaveAttribute('title');
+        expect(pair).not.toHaveAttribute('title');
         expect(cell.textContent).not.toMatch(/Web|API/);
-        expect(screen.getByRole('columnheader', { name: /colActivity/ })).toHaveTextContent('Web · API');
+        expect(screen.getByRole('columnheader', { name: /kbColUsage/ })).toHaveTextContent('WebAPI');
     });
 
     // ORACLE: the fixture (upload 2026-08-01, newest turn 2026-08-17) against a clock held at 2026-08-20, and
@@ -263,7 +280,7 @@ describe('KBOverviewDashboard Aktivität column', () => {
 
 // Spec-mandated: "sorting orders by the sum" (webTurns + apiTurns), not by
 // either turn count alone.
-describe('KBOverviewDashboard Aktivität sort', () => {
+describe('KBOverviewDashboard Nutzung sort', () => {
     // webTurns-only, apiTurns-only and (webTurns+apiTurns) sort orders are
     // all made to disagree, so this only stays green if the sort is truly
     // keyed on the sum:
@@ -296,7 +313,7 @@ describe('KBOverviewDashboard Aktivität sort', () => {
         mockRole = 'superadmin';
     });
 
-    it('clicking the Aktivität header sorts rows by webTurns + apiTurns', async () => {
+    it('clicking the Nutzung header sorts rows by webTurns + apiTurns, most used first', async () => {
         installMemoryStorage();
         mockedAxios.get = vi.fn().mockResolvedValue({ data: sortOverview });
         mockedAxios.delete = vi.fn().mockResolvedValue({});
@@ -318,12 +335,15 @@ describe('KBOverviewDashboard Aktivität sort', () => {
         // Default sort is by name ascending: Alpha, Beta, Gamma.
         expect(rowNames()).toEqual(['Alpha', 'Beta', 'Gamma']);
 
-        await userEvent.click(screen.getByRole('button', { name: /colActivity/ }));
+        await userEvent.click(within(screen.getByRole('columnheader', { name: /kbColUsage/ })).getByRole('button'));
 
-        // Ascending by webTurns + apiTurns: Gamma(3), Beta(8), Alpha(10).
+        // A count column starts descending: Alpha(10), Beta(8), Gamma(3).
         // The fixture above is chosen so a sort keyed on webTurns alone
-        // (Beta, Gamma, Alpha) or apiTurns alone (Alpha, Gamma, Beta) would
+        // (Alpha, Gamma, Beta) or apiTurns alone (Beta, Gamma, Alpha) would
         // both produce a different order, so this only passes for the sum.
+        expect(rowNames()).toEqual(['Alpha', 'Beta', 'Gamma']);
+
+        await userEvent.click(within(screen.getByRole('columnheader', { name: /kbColUsage/ })).getByRole('button'));
         expect(rowNames()).toEqual(['Gamma', 'Beta', 'Alpha']);
     });
 });
@@ -337,7 +357,7 @@ describe('KBOverviewDashboard badges', () => {
         failedFileCount: 0, processingFileCount: 0, webTurns: 0, apiTurns: 0, chatCount: 0, createdAt: '2026-01-01T00:00:00Z', ...over,
     });
 
-    it('shows Global and Veröffentlicht on a live public KB, Global and Nicht live on a staged one, neither on a private KB', async () => {
+    it('shows the owner and a private icon on a private KB, Global on a live public KB, Nicht live on a staged one', async () => {
         mockRole = 'superadmin';
         installMemoryStorage();
         mockedAxios.get = vi.fn().mockResolvedValue({ data: {
@@ -352,16 +372,16 @@ describe('KBOverviewDashboard badges', () => {
         const cellOf = async (name: string) => (await screen.findByText(name)).closest('td')!;
 
         const priv = await cellOf('Private KB');
-        expect(priv).not.toHaveTextContent('globalBadge');
-        expect(priv).not.toHaveTextContent('published');
+        expect(priv).toHaveTextContent('Ada');
+        expect(within(priv).getByRole('img', { name: 'kbVisibilityPrivate' })).toBeInTheDocument();
+        expect(priv).not.toHaveTextContent('kbStagedBadge');
 
         const live = await cellOf('Live KB');
-        expect(live).toHaveTextContent('globalBadge');
-        expect(live).toHaveTextContent('published');
+        expect(within(live).getByRole('img', { name: 'kbVisibilityGlobal' })).toBeInTheDocument();
+        expect(live).not.toHaveTextContent('kbStagedBadge');
 
         const staged = await cellOf('Staged KB');
-        expect(staged).toHaveTextContent('globalBadge');
+        expect(within(staged).getByRole('img', { name: 'kbVisibilityGlobal' })).toBeInTheDocument();
         expect(staged).toHaveTextContent('kbStagedBadge');
-        expect(staged).not.toHaveTextContent(/^.*\bpublished\b/);
     });
 });

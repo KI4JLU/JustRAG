@@ -3060,3 +3060,57 @@ func ObserveCodeExecSeconds(seconds float64) { codeExecSeconds.Observe(seconds) 
 
 // CodeExecRunsTotalForTest exposes the run counter to other test packages.
 func CodeExecRunsTotalForTest() *prometheus.CounterVec { return codeExecRunsTotal }
+
+// --- Topic agent number check -----------------------------------------------
+
+var topicAgentNumberCheckTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "rag_topic_agent_number_check_total",
+		Help: "Topic agent answers by number-check outcome: pass (every amount came from code " +
+			"output or a source), flagged (the note was appended), cut_off (an amount looks like " +
+			"the tail of a longer one in a document; a note was appended), no_amounts.",
+		ConstLabels: commonLabels,
+	},
+	[]string{"outcome"},
+)
+
+// RecordTopicAgentNumberCheck counts one number check; outcome is pass,
+// flagged or no_amounts.
+func RecordTopicAgentNumberCheck(outcome string) {
+	topicAgentNumberCheckTotal.WithLabelValues(outcome).Inc()
+}
+
+// --- Topic agent turns ------------------------------------------------------
+
+var topicAgentTurnsTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "rag_topic_agent_turns_total",
+		Help: "Topic chat turns answered in agent mode (chat_topic_agent_enabled) by outcome: " +
+			"answered, fallback (the agent could not be built; the standard path answered) " +
+			"or error (the turn failed after the agent had started).",
+		ConstLabels: commonLabels,
+	},
+	[]string{"outcome"},
+)
+
+var topicAgentToolCallsTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name:        "rag_topic_agent_tool_calls_total",
+		Help:        "Tool calls the topic agent made, by tool (its allowlist only).",
+		ConstLabels: commonLabels,
+	},
+	[]string{"tool"},
+)
+
+// RecordTopicAgentTurn counts one agent-mode turn; outcome is answered,
+// fallback or error.
+func RecordTopicAgentTurn(outcome string) { topicAgentTurnsTotal.WithLabelValues(outcome).Inc() }
+
+// RecordTopicAgentToolCall counts one tool call of the topic agent.
+func RecordTopicAgentToolCall(tool string) { topicAgentToolCallsTotal.WithLabelValues(tool).Inc() }
+
+// TopicAgentTurnsTotalForTest exposes the turn counter to other test packages.
+func TopicAgentTurnsTotalForTest() *prometheus.CounterVec { return topicAgentTurnsTotal }
+
+// TopicAgentNumberCheckTotalForTest is the same for the number check.
+func TopicAgentNumberCheckTotalForTest() *prometheus.CounterVec { return topicAgentNumberCheckTotal }

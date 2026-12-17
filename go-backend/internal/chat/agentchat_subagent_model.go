@@ -114,7 +114,7 @@ func (e *cutOffError) Unwrap() error { return e.error }
 // visible text of those when the call broke off.
 func (m *retryModel) complete(ctx context.Context, req *model.LLMRequest, stream bool) (out []*model.LLMResponse, partial string, err error) {
 	var text strings.Builder
-	for r, err := range m.LLM.GenerateContent(ai.WithCompleteStream(ctx), req, stream) {
+	for r, err := range m.LLM.GenerateContent(ctx, req, stream) {
 		if err != nil {
 			return out, text.String(), err
 		}

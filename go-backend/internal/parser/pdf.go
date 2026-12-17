@@ -1,7 +1,9 @@
 package parser
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,13 +25,10 @@ func (p *PDFParser) CanParse(mimeType, fileName string) bool {
 	return mimeType == "application/pdf" || strings.HasSuffix(fileName, ".pdf")
 }
 
-// Parse extracts text from the PDF at pctx.FilePath using pdftotext.
-// Only the first PDFMaxPages pages are processed. The result is truncated to
-// TextMaxChars if necessary.
-//
-// Instead of buffering the full pdftotext output, we stream from stdout and
-// stop reading once TextMaxChars is reached.
-func (p *PDFParser) Parse(ctx context.Context, pctx ParseContext) (*ParseResult, error) {
+// runPDFToText returns the output of pdftotext -layout for the first maxPages
+// pages of the PDF at path, at most maxBytes of it. Pages end with \f. The
+// process is killed when ctx ends.
+func runPDFToText(ctx context.Context, path string, maxPages, maxBytes int) ([]byte, error) {
 	if _, err := exec.LookPath("pdftotext"); err != nil {
 		return nil, fmt.Errorf("pdftotext not found: install poppler-utils")
 	}
@@ -37,8 +36,8 @@ func (p *PDFParser) Parse(ctx context.Context, pctx ParseContext) (*ParseResult,
 	args := []string{
 		"-layout",
 		"-enc", "UTF-8",
-		"-l", strconv.Itoa(PDFMaxPages), // -l = last page to extract
-		pctx.FilePath,
+		"-l", strconv.Itoa(maxPages), // -l = last page to extract
+		path,
 		"-", // write to stdout
 	}
 
@@ -52,8 +51,8 @@ func (p *PDFParser) Parse(ctx context.Context, pctx ParseContext) (*ParseResult,
 		return nil, fmt.Errorf("pdftotext start: %w", err)
 	}
 
-	// Read up to TextMaxChars from stdout to avoid buffering the entire output.
-	limited := io.LimitReader(stdout, int64(TextMaxChars))
+	// Read up to maxBytes from stdout to avoid buffering the entire output.
+	limited := io.LimitReader(stdout, int64(maxBytes))
 	buf, err := io.ReadAll(limited)
 	if err != nil {
 		_ = cmd.Process.Kill()
@@ -66,6 +65,42 @@ func (p *PDFParser) Parse(ctx context.Context, pctx ParseContext) (*ParseResult,
 
 	if err := cmd.Wait(); err != nil {
 		return nil, fmt.Errorf("pdftotext failed: %w", err)
+	}
+	return buf, nil
+}
+
+// ErrLayoutTextTooLong means the PDF is over PDFMaxPages or its text over
+// TextMaxChars.
+var ErrLayoutTextTooLong = errors.New("pdf is too long for its layout text")
+
+// PDFLayoutText returns the text of the PDF at path as pdftotext lays it out:
+// every line and its leading spaces kept, a page break as a blank line. Unlike
+// Parse it never returns part of a document (ErrLayoutTextTooLong) and runs no
+// OCR: a scan without a text layer gives "".
+func PDFLayoutText(ctx context.Context, path string) (string, error) {
+	buf, err := runPDFToText(ctx, path, PDFMaxPages+1, TextMaxChars+1)
+	if err != nil {
+		return "", err
+	}
+	if len(buf) > TextMaxChars || bytes.Count(buf, []byte("\f")) > PDFMaxPages {
+		return "", ErrLayoutTextTooLong
+	}
+	if len(bytes.TrimSpace(buf)) == 0 {
+		return "", nil
+	}
+	return strings.ToValidUTF8(strings.ReplaceAll(string(buf), "\f", "\n"), "\uFFFD"), nil
+}
+
+// Parse extracts text from the PDF at pctx.FilePath using pdftotext.
+// Only the first PDFMaxPages pages are processed. The result is truncated to
+// TextMaxChars if necessary.
+//
+// Instead of buffering the full pdftotext output, we stream from stdout and
+// stop reading once TextMaxChars is reached.
+func (p *PDFParser) Parse(ctx context.Context, pctx ParseContext) (*ParseResult, error) {
+	buf, err := runPDFToText(ctx, pctx.FilePath, PDFMaxPages, TextMaxChars)
+	if err != nil {
+		return nil, err
 	}
 
 	// pdftotext -layout inserts form-feed characters (\f) between pages.
