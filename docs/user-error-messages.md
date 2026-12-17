@@ -421,6 +421,8 @@ AG-UI refusals use the protocol’s `error` field. For `invalid_kb_id` (400) ask
 
 For manual context compaction, `context_busy` (409) means “Warte, bis der laufende Vorgang abgeschlossen ist.” / “Wait for the current operation to finish.” For `context_nothing_to_compact` (409) show “Es gibt noch keine älteren Nachrichten zum Zusammenfassen.” / “There are no older messages to summarize yet.” For `context_compaction_disabled` (409) show “Das Zusammenfassen ist deaktiviert.” / “Summarization is disabled.” For `context_summary_failed` (502) show “Die Zusammenfassung ist gerade nicht verfügbar. Versuche es später erneut.” / “Summarization is unavailable right now. Try again later.” The agent endpoints return these identifiers in `error`. [Context contract](api-contracts/agent-context.md).
 
+For a question of the agent, `invalid_answer` (400) means “Die Antwort passt nicht zur Frage. Lade den Chat neu und antworte noch einmal.” / “The answer does not match the question. Reload the chat and answer again.” The question stays open.
+
 For Python approvals, `bad_resume` (400) asks for a valid decision and scope. On `chat_approval_disabled` (403), hide “In diesem Chat erlauben” and let the user answer once. For `invalid_attachments` (400) or `attachment_not_found` (404), ask them to reselect their files. For `code_exec_unavailable` (409), explain that Python execution is unavailable. For `step_limit_reached` (409), show “Schrittlimit erreicht”, keep the transcript readable, and offer “Neuen Chat starten”.
 
 ### Admin Agenten and Agent-Protokoll
@@ -445,5 +447,6 @@ Both routes use the agent chat JSON `error` field for pre-stream refusals.
 | 422 | `agent_plugin_repository_not_found` | Repository oder Zweig nicht gefunden. | Repository or branch could not be found. |
 | Last sync | `agent_plugin_queue_unavailable` | Die Synchronisierung konnte nicht eingeplant werden. | The sync could not be queued. |
 | 422 | `agent_plugin_fetch_failed` | Der Zweig konnte nicht geladen werden. | The branch could not be fetched. |
-| 422 | `agent_plugin_invalid_snapshot` | Prüfe die Dateien im Plugin-Repository. | Check the files in the plugin repository. |
+| 422 | `agent_plugin_invalid_snapshot` | Prüfe die Plugin-Dateien (Repository oder ZIP). | Check the plugin files (repository or zip). |
+| 413 | `agent_plugin_upload_too_large` | Die ZIP-Datei ist größer als 8 MB. | The zip file is larger than 8 MB. |
 | 503 | `agent_plugin_secret_unavailable` | Der Zugangsschlüssel konnte nicht verschlüsselt werden. | The credential could not be encrypted. |

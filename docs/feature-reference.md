@@ -34,7 +34,7 @@ visibility and source permissions: `docs/kb-access.md`.
   | `chat_async_turns_enabled` | `false` | `true`, `false` |
   | `chat_turn_max_concurrent_per_user` | 5 | 1–10 running turns |
   | `chat_turn_max_runtime_seconds` | 300 | 30–1800 seconds for RAG |
-  | `chat_turn_max_runtime_agent_seconds` | 1200 | 60–3600 seconds for multi-step and agent turns; also the limit of a synchronous turn of the topic agent (`chat_topic_agent_enabled`) |
+  | `chat_turn_max_runtime_agent_seconds` | 3600 | 60–3600 seconds for agent turns; a topic chat's multi-step turn gets at most 1200 of it, also a synchronous turn of the topic agent (`chat_topic_agent_enabled`) |
 
   One running turn per chat is enforced independently of the per-user cap.
   A send over the cap is queued and starts in admission order when a slot

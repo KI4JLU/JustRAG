@@ -25,6 +25,7 @@
 package pgxutil
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -337,4 +338,39 @@ func withLimitOne(sql string) string {
 		return sql
 	}
 	return sql + " LIMIT 1"
+}
+
+// JSONB makes encoded JSON storable in a jsonb column: Postgres rejects the
+// escape \u0000 (SQLSTATE 22P05), which a NUL in any string produces — text
+// from a web page or a file can carry one. Each such escape becomes U+FFFD;
+// escaped backslashes are skipped as pairs, so a literal `\\u0000` in a
+// string stays as it is. Input without the escape is returned unchanged.
+func JSONB(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`\u0000`)) {
+		return body
+	}
+	out := make([]byte, 0, len(body))
+	for i := 0; i < len(body); i++ {
+		if body[i] != '\\' || i+1 >= len(body) {
+			out = append(out, body[i])
+			continue
+		}
+		if body[i+1] == 'u' && i+6 <= len(body) && string(body[i+2:i+6]) == "0000" {
+			out = append(out, `�`...)
+			i += 5
+			continue
+		}
+		out = append(out, body[i], body[i+1])
+		i++
+	}
+	return out
+}
+
+// Text makes a string storable in a text column and in jsonb: NUL bytes,
+// which Postgres rejects in both, are dropped and invalid UTF-8 becomes U+FFFD.
+func Text(s string) string {
+	if strings.IndexByte(s, 0) >= 0 {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
+	return strings.ToValidUTF8(s, "�")
 }

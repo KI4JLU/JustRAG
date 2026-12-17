@@ -19,8 +19,12 @@ const (
 type Approval string
 
 const (
-	ApprovalNever  Approval = "never"
+	ApprovalNever Approval = "never"
+	// ApprovalAlways asks before a call unless the user allowed the tool
+	// for the chat (Scope.ChatApproval).
 	ApprovalAlways Approval = "always"
+	// ApprovalEach asks before every call; a chat allowance is ignored.
+	ApprovalEach Approval = "each"
 )
 
 // RoleNone is the explicit RequiresRole of a tool that needs no topic (KB)
@@ -76,8 +80,11 @@ var builtinPolicies = map[string]ToolPolicy{
 	"sql_query":    readOnly, // privileged; gated separately
 	// code_exec touches no KB; the sandbox is isolated, so it needs no topic
 	// role and no AllowPrivileged (see privilegedInBridge).
-	"code_exec":         {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalAlways},
-	"web_search":        {SideEffect: SideEffectExternalRead, RequiresRole: kbaccess.RoleView, Approval: ApprovalAlways},
+	"code_exec": {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalAlways},
+	// The web tools touch no KB, so they need no topic role: an agent chat
+	// without a topic offers them too.
+	"web_search":        {SideEffect: SideEffectExternalRead, RequiresRole: RoleNone, Approval: ApprovalAlways},
+	"web_fetch":         {SideEffect: SideEffectExternalRead, RequiresRole: RoleNone, Approval: ApprovalAlways},
 	"confluence_import": kbWrite,
 	"library_add_to_kb": kbWrite,
 }

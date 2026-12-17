@@ -165,7 +165,7 @@ func (h *AgentChatHandler) agentResource(ctx context.Context, userID, agentID st
 
 func (p *agentChatProps) readMessageAnchor(in *types.RunAgentInput) error {
 	fp, _ := in.ForwardedProps.(map[string]any)
-	for key, dst := range map[string]*string{"parentId": &p.parentID, "regenerateOfMessageId": &p.regenerateID} {
+	for key, dst := range map[string]*string{"parentId": &p.parentID, "regenerateOfMessageId": &p.regenerateID, "retryOfMessageId": &p.retryID} {
 		value, ok := fp[key]
 		if !ok {
 			continue
@@ -176,6 +176,9 @@ func (p *agentChatProps) readMessageAnchor(in *types.RunAgentInput) error {
 			return &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_message_anchor"}
 		}
 		*dst = id.String()
+	}
+	if p.retryID != "" && (p.parentID != "" || p.regenerateID != "" || len(in.Messages) != 0 || fp["attachmentIds"] != nil) {
+		return &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_message_anchor"}
 	}
 	if p.regenerateID != "" && (p.parentID != "" || len(in.Messages) != 0 || fp["attachmentIds"] != nil) {
 		return &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_message_anchor"}

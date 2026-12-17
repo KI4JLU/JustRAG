@@ -169,6 +169,15 @@ func TestPluginAutomation(t *testing.T) {
 	rotated := call("POST", path+"/webhook-secret", "", 200)["secret"].(string)
 	require.NotEqual(t, secret, rotated)
 	run()
+	// The job queued before the rotation is stale and changes nothing.
+	require.Equal(t, "agent_plugin_invalid_snapshot", get()["last_sync_error"])
+	// The refused revision parses now (files fixed at the same SHA, as after a
+	// parser upgrade): its error clears, but it waits for review even with
+	// automatic activation on.
+	call("POST", path+"/sync", "", 200)
+	require.Nil(t, get()["last_sync_error"])
+	require.Equal(t, live, get()["live_commit"])
+	require.Equal(t, 0, f.count(t, `SELECT count(*) FROM harness_plugin_snapshots WHERE plugin_id=$1 AND commit=$2 AND validation_error IS NOT NULL`, id, commit))
 	push(id, "github", secret, "main")
 	require.Empty(t, q.tasks)
 	push(id, "gitlab", rotated, "main")

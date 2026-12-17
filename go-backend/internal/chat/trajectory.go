@@ -120,6 +120,27 @@ type TrajectoryEvent struct {
 	// text in Query. Redacted with the chunks for a reader without
 	// citations: tool arguments can name files and chunks.
 	Args string `json:"args,omitempty"`
+	// ToolCallID is an agent chat tool call's id, on its agent_tool_call
+	// event and the result event after it (answerSteps): the step list puts
+	// the call's approval on its row by this id.
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	// ParentCallID is the Agent or delegate_ call a step of a sub-agent
+	// belongs to; ToolCallID is then unique only within that call.
+	ParentCallID string `json:"parent_call_id,omitempty"`
+	// Text is the agent's thinking on a reasoning event of an agent chat
+	// answer (answerSteps): one event per stretch of thinking, between the
+	// tool calls it led to. Other answers keep their reasoning in
+	// messages.reasoning, and their reasoning event carries no text.
+	Text string `json:"text,omitempty"`
+	// Todos is the agent's task list on the agent_tool_call event of a
+	// TodoWrite call (answerSteps): the whole list as that call set it.
+	// Absent for an empty or invalid list.
+	Todos []AgentTodo `json:"todos,omitempty"`
+	// Questions are the questions of an AskUserQuestion call, on its
+	// agent_tool_call event; Answers the user's answer per question, on the
+	// result event after it. A result without answers was skipped.
+	Questions []string          `json:"questions,omitempty"`
+	Answers   map[string]string `json:"answers,omitempty"`
 	// Output is what the program of a topic agent's code_exec call printed
 	// to stdout, or the calculator's result (on the agent_tool_call_result
 	// event, Reason code_exec or calculator),

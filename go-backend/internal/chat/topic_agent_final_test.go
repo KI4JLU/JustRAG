@@ -193,7 +193,11 @@ func TestTopicAgentLinksCodeFilesToAnswer(t *testing.T) {
 	if !slices.Equal(ans.AttachmentIDs, []string{"o1", "o2"}) {
 		t.Errorf("linked files = %v, want o1 and o2 once", ans.AttachmentIDs)
 	}
-	last := ans.Trajectory[len(ans.Trajectory)-1]
+	// The files step comes before the closing agent_worked step.
+	if n := len(ans.Trajectory); n < 2 || ans.Trajectory[n-1].Stage != AgentWorkedStage {
+		t.Fatalf("steps = %+v", ans.Trajectory)
+	}
+	last := ans.Trajectory[len(ans.Trajectory)-2]
 	if last.Stage != "decision" || last.Decision != "agent_tool_call" || last.Args != "summen.xlsx, plot.png, kopie.xlsx" || last.Output != "" {
 		t.Errorf("files step = %+v", last)
 	}

@@ -32,6 +32,8 @@ type Model struct {
 	// (gemma-4 needs chat_template_kwargs.enable_thinking; see
 	// ai.ThinkingChatTemplateKwargs). A request's ThinkingConfig overrides it.
 	reasoningEffort string
+	// silence is how long a stream may send nothing (ModelSilence).
+	silence time.Duration
 	// answer, when set, routes the model's thinking through the answer
 	// contract of the ai package: kwargs from AnswerThinkingKwargs (a
 	// reasoning-flagged model gets enable_thinking=false while effort is
@@ -51,6 +53,9 @@ type Option func(*Model)
 // WithReasoning turns thinking on for every call at the given effort.
 func WithReasoning(effort string) Option { return func(m *Model) { m.reasoningEffort = effort } }
 
+// WithSilence replaces ModelSilence.
+func WithSilence(d time.Duration) Option { return func(m *Model) { m.silence = d } }
+
 // WithAnswerThinking applies the answer-generation thinking contract of cfg's
 // endpoint (see Model.answer). The streaming calls then go to cfg's endpoint
 // through ai.StreamAnswer instead of the model's client.
@@ -67,7 +72,7 @@ func (m *Model) StreamIdleLimit(first, idle time.Duration) *Model {
 
 // NewModel returns an ADK model backed by client, calling modelName.
 func NewModel(client ChatClient, modelName string, opts ...Option) *Model {
-	m := &Model{client: client, name: modelName}
+	m := &Model{client: client, name: modelName, silence: ModelSilence}
 	for _, o := range opts {
 		o(m)
 	}
@@ -116,8 +121,10 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 
 func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*model.LLMResponse, error) bool) {
 	// Stopping early (yield false) must release the producer goroutine.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	silence := time.AfterFunc(m.silence, func() { cancel(ErrModelSilent) })
+	defer silence.Stop()
 	if m.idle > 0 {
 		ctx = ai.WithStreamIdleLimit(ctx, m.firstByte, m.idle)
 	}
@@ -129,6 +136,9 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 		ch, err = m.client.StreamChatCompletion(ctx, chatReq)
 	}
 	if err != nil {
+		if errors.Is(context.Cause(ctx), ErrModelSilent) {
+			err = ErrModelSilent
+		}
 		yield(nil, err)
 		return
 	}
@@ -139,7 +149,23 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 		filter        ai.ThinkTagFilter
 		usage         *ai.ChatUsage
 	)
-	for chunk := range ch {
+	for first := true; ; first = false {
+		// Only the wait for the model counts, not the consumer's time. The
+		// response's headers are no output: until the first chunk the time runs
+		// from the request.
+		if !first {
+			silence.Reset(m.silence)
+		}
+		chunk, open := <-ch
+		// A timer that has fired cancels the call, also when a chunk came in
+		// just then; only a finished answer still counts.
+		if fired := !silence.Stop(); fired && (!open || chunk.Err != nil || !chunk.Done) {
+			yield(nil, ErrModelSilent)
+			return
+		}
+		if !open {
+			break
+		}
 		if chunk.Err != nil {
 			yield(nil, fmt.Errorf("adkbridge: stream aborted: %w", chunk.Err))
 			return
@@ -271,14 +297,17 @@ func assembleContent(thought, text string, calls []ai.ToolCall) *genai.Content {
 	if text != "" {
 		c.Parts = append(c.Parts, &genai.Part{Text: text})
 	}
+	seen := make(map[string]bool, len(calls))
 	for _, tc := range calls {
 		id := tc.ID
-		if id == "" {
+		// Two calls under one id cannot be told apart either.
+		if id == "" || seen[id] {
 			// vLLM's gemma parser has been seen to omit ids; ADK pairs the
 			// response by id and AG-UI needs toolCallIds unique across the
 			// run, so mint a random one (a per-turn index would repeat).
 			id = "call_" + uuid.NewString()
 		}
+		seen[id] = true
 		c.Parts = append(c.Parts, &genai.Part{FunctionCall: &genai.FunctionCall{
 			ID:   id,
 			Name: tc.Function.Name,

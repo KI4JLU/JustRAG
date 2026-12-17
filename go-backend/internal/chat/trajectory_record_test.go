@@ -7,12 +7,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
-// The recorder keeps agentTrajectory frames in wire order, marks the first
-// reasoning frame once, and ignores every other frame. Oracle: the list of
-// events written, with the marker at the position of the first reasoning
-// frame.
+// The recorder keeps agentTrajectory frames in wire order, records each
+// stretch of reasoning frames as one reasoning step with its text where it
+// happened, and ignores every other frame. Oracle: the list of events
+// written, with one reasoning step per run of reasoning frames.
 func TestTrajectoryRecorder_ObserveOrder(t *testing.T) {
 	r := &trajectoryRecorder{}
 	plan := TrajectoryEvent{Stage: "plan", Queries: []string{"a", "b"}}
@@ -25,20 +27,63 @@ func TestTrajectoryRecorder_ObserveOrder(t *testing.T) {
 	r.observe(map[string]any{"sources": []ChatSource{}})               // not a step
 	r.observe(map[string]any{"agentTrajectory": answer})
 	r.observe(map[string]string{"reasoning": "Ich prüfe"})
-	r.observe(map[string]string{"reasoning": " die Frist."}) // second chunk: no second marker
-	r.observe(map[string]string{"content": "Antwort"})
+	r.observe(map[string]string{"reasoning": " die Frist."}) // same stretch
+	r.observe(map[string]string{"content": "Antwort"})       // text does not end a stretch
+	r.observe(map[string]string{"reasoning": " Und den Ort."})
 	r.observe(map[string]any{"agentTrajectory": (*TrajectoryEvent)(nil)})
+	r.observe(map[string]any{"agentTrajectory": hop})
+	r.observe(map[string]string{"reasoning": "Danach"}) // after a step: a new stretch
 
-	want := []TrajectoryEvent{plan, hop, answer, {Stage: trajectoryStageReasoning}}
+	want := []TrajectoryEvent{plan, hop, answer,
+		{Stage: trajectoryStageReasoning, Text: "Ich prüfe die Frist. Und den Ort."}, hop,
+		{Stage: trajectoryStageReasoning, Text: "Danach"}}
 	if got := r.stored(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("stored:\n got %+v\nwant %+v", got, want)
 	}
-	if r.count() != 4 {
-		t.Errorf("count = %d, want 4", r.count())
+	if r.count() != 6 {
+		t.Errorf("count = %d, want 6", r.count())
 	}
 }
 
-// Only the reasoning marker, or nothing: nothing worth storing.
+// The thinking kept over all stretches is bounded: the stretch that crosses
+// the bound ends in an ellipsis, a later stretch keeps its row with only one.
+func TestTrajectoryRecorder_ThinkingCapped(t *testing.T) {
+	r := &trajectoryRecorder{}
+	r.observe(map[string]string{"reasoning": strings.Repeat("ä", maxThinkingRunes-2)})
+	r.observe(map[string]string{"reasoning": "abcd"})
+	r.observe(map[string]string{"reasoning": "more"})
+	r.observe(map[string]any{"agentTrajectory": TrajectoryEvent{Stage: "hop"}})
+	r.observe(map[string]string{"reasoning": "later"})
+	got := r.stored()
+	if len(got) != 3 {
+		t.Fatalf("stored %d events, want 3", len(got))
+	}
+	if !strings.HasSuffix(got[0].Text, "ab…") || utf8.RuneCountInString(got[0].Text) != maxThinkingRunes+1 {
+		t.Errorf("first stretch ends %q (%d runes), want the cut at the bound plus an ellipsis",
+			got[0].Text[len(got[0].Text)-6:], utf8.RuneCountInString(got[0].Text))
+	}
+	if got[2].Stage != trajectoryStageReasoning || got[2].Text != "…" {
+		t.Errorf("stretch past the bound = %+v, want a reasoning step with only an ellipsis", got[2])
+	}
+}
+
+// The agent_worked step measures from the recorder's start, is recorded
+// once, and makes an answer with only thinking worth storing (its header
+// needs the time). Oracle: the start set 1.5 s in the past.
+func TestTrajectoryRecorder_RecordWorked(t *testing.T) {
+	r := &trajectoryRecorder{started: time.Now().Add(-1500 * time.Millisecond)}
+	r.observe(map[string]string{"reasoning": "x"})
+	r.recordWorked()
+	r.recordWorked()
+	got := r.stored()
+	if len(got) != 2 || got[1].Stage != AgentWorkedStage || got[1].DurationMs < 1500 || got[1].DurationMs > 60_000 {
+		t.Fatalf("stored = %+v, want the thinking and one agent_worked step of about 1500 ms", got)
+	}
+	var nilRec *trajectoryRecorder
+	nilRec.recordWorked() // no-op, no panic
+}
+
+// Only thinking, or nothing: nothing worth storing.
 func TestTrajectoryRecorder_StoredNilWithoutSteps(t *testing.T) {
 	r := &trajectoryRecorder{}
 	if r.stored() != nil {
@@ -46,7 +91,7 @@ func TestTrajectoryRecorder_StoredNilWithoutSteps(t *testing.T) {
 	}
 	r.observe(map[string]string{"reasoning": "x"})
 	if r.stored() != nil {
-		t.Error("a lone reasoning marker must store nil")
+		t.Error("thinking alone must store nil")
 	}
 	var nilRec *trajectoryRecorder
 	nilRec.observe(map[string]any{"agentTrajectory": TrajectoryEvent{Stage: "plan"}})
@@ -93,8 +138,17 @@ func TestTrajectoryRecorder_Concurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if r.count() != 8*50+1 {
-		t.Fatalf("count = %d, want %d (every hop plus one marker)", r.count(), 8*50+1)
+	// The recorder's own events: stored() caps them.
+	hops, thinking := 0, 0
+	for _, e := range r.events {
+		if e.Stage == "hop" {
+			hops++
+		} else {
+			thinking += len(e.Text)
+		}
+	}
+	if hops != 8*50 || thinking != 8*50 {
+		t.Fatalf("stored %d hops and %d bytes of thinking, want %d of each", hops, thinking, 8*50)
 	}
 }
 

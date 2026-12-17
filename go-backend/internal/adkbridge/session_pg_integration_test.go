@@ -58,3 +58,35 @@ func TestPGSessionCompactionRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected replay: %s, want %s", have, want)
 	}
 }
+
+// Oracle: the failure seen with a web page that carried a NUL — jsonb
+// refuses \u0000 (SQLSTATE 22P05) and the turn failed. The event is saved,
+// with U+FFFD in place of the NUL, in the tool result and in the state.
+func TestPGSessionStoresNULInToolResults(t *testing.T) {
+	ctx := t.Context()
+	svc := NewPGSessionService(isolatedPool(t, "0082_adk_sessions.sql"))
+	created, err := svc.Create(ctx, &session.CreateRequest{AppName: "agentchat", UserID: "owner", SessionID: "thread"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := session.NewEvent(ctx, "run")
+	ev.Content = genai.NewContentFromFunctionResponse("web_search", map[string]any{"result": "Wetter\x00Gießen"}, genai.RoleUser)
+	ev.Actions.StateDelta = map[string]any{"page": "a\x00b"}
+	if err := svc.AppendEvent(ctx, created.Session, ev); err != nil {
+		t.Fatalf("append event with a NUL: %v", err)
+	}
+	got, err := svc.Get(ctx, &session.GetRequest{AppName: "agentchat", UserID: "owner", SessionID: "thread"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := got.Session.Events().Len(); n != 1 {
+		t.Fatalf("events = %d, want 1", n)
+	}
+	result := got.Session.Events().At(0).Content.Parts[0].FunctionResponse.Response["result"]
+	if result != "Wetter�Gießen" {
+		t.Fatalf("result = %q", result)
+	}
+	if page, _ := got.Session.State().Get("page"); page != "a�b" {
+		t.Fatalf("state page = %q", page)
+	}
+}

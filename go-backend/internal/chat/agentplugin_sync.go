@@ -21,9 +21,10 @@ import (
 
 type pluginSyncResult struct{ commit, status, code string }
 type pluginSyncSource struct {
-	src, branch, secret, schedule, webhookVersion string
-	webhook, automatic                            bool
-	live                                          *string
+	src, branch                      *string
+	secret, schedule, webhookVersion string
+	webhook, automatic               bool
+	live                             *string
 }
 
 func changedPermissions(live, next agentplugin.Snapshot) bool {
@@ -32,7 +33,7 @@ func changedPermissions(live, next agentplugin.Snapshot) bool {
 		for _, a := range s.Agents {
 			tools := a.Tools
 			if tools == nil {
-				tools = []string{"load_skill"}
+				tools = agentplugin.DefaultSubagentTools
 			}
 			for _, tool := range tools {
 				set[[2]string{a.Name, tool}] = true
@@ -53,6 +54,13 @@ func (h *AgentChatHandler) syncPlugin(ctx context.Context, id, trigger, version,
    FROM harness_plugins WHERE id=$1 FOR UPDATE`, id).Scan(&src.src, &src.branch, &src.secret, &src.schedule, &src.webhookVersion, &src.webhook, &src.automatic, &src.live)
 		if err != nil {
 			return err
+		}
+		if src.src == nil || src.branch == nil {
+			// An uploaded plugin has nothing to fetch; only a new upload changes it.
+			if trigger == "manual" {
+				return errPluginInput
+			}
+			return nil
 		}
 		if trigger != "manual" {
 			var enabled bool
@@ -88,7 +96,9 @@ func (h *AgentChatHandler) syncPlugin(ctx context.Context, id, trigger, version,
 }
 
 func (h *AgentChatHandler) fetchSnapshot(ctx context.Context, tx pgx.Tx, id, trigger string, src pluginSyncSource) (result pluginSyncResult, err error) {
-	if err := checkPluginSource(ctx, tx, src.src); err != nil {
+	// syncPlugin returned before this for an uploaded plugin.
+	repo, branch := *src.src, *src.branch
+	if err := checkPluginSource(ctx, tx, repo); err != nil {
 		return result, err
 	}
 	var cred *gitrepo.PluginCredential
@@ -104,8 +114,8 @@ func (h *AgentChatHandler) fetchSnapshot(ctx context.Context, tx pgx.Tx, id, tri
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	commit, files, err := fetch(fetchCtx, src.src, src.branch, cred)
-	if err != nil || !pluginCommit.MatchString(commit) {
+	commit, files, err := fetch(fetchCtx, repo, branch, cred)
+	if err != nil || !gitCommit.MatchString(commit) {
 		code := "agent_plugin_fetch_failed"
 		if errors.Is(err, gitrepo.ErrPluginAuth) {
 			code = "agent_plugin_auth_failed"
@@ -128,15 +138,20 @@ func (h *AgentChatHandler) fetchSnapshot(ctx context.Context, tx pgx.Tx, id, tri
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO harness_plugin_snapshots(plugin_id,commit,content,repository_url,validation_error)
  VALUES($1,$2,$3,$4,NULLIF($5,''))
- ON CONFLICT(plugin_id,commit) DO NOTHING`, id, commit, snap, src.src, result.code)
+ ON CONFLICT(plugin_id,commit) DO NOTHING`, id, commit, snap, repo, result.code)
 	if err != nil {
 		return result, err
 	}
 	if tag.RowsAffected() == 0 {
 		// A fork can share a SHA with the prior source. Keep its immutable content
 		// and require review even when the new source enables automatic activation.
+		// A revision refused before (an older parser) that parses now takes the
+		// new content: it was never activated, and it still needs review.
 		var invalid *string
-		if err := tx.QueryRow(ctx, `UPDATE harness_plugin_snapshots SET repository_url=$3 WHERE plugin_id=$1 AND commit=$2 RETURNING validation_error`, id, commit, src.src).Scan(&invalid); err != nil {
+		if err := tx.QueryRow(ctx, `UPDATE harness_plugin_snapshots SET repository_url=$3,
+ content=CASE WHEN validation_error IS NOT NULL AND $4='' THEN $5 ELSE content END,
+ validation_error=CASE WHEN $4='' THEN NULL ELSE validation_error END
+ WHERE plugin_id=$1 AND commit=$2 RETURNING validation_error`, id, commit, repo, result.code, snap).Scan(&invalid); err != nil {
 			return result, err
 		}
 		if invalid != nil {

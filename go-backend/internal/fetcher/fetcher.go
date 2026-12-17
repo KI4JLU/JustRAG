@@ -19,6 +19,7 @@ type Fetcher struct {
 	ctx     context.Context
 	cfg     Config
 	reqC    *req.Client  // tier 1 client; nil until tier1Once fires
+	reqBare *req.Client  // tier 1 client without a cookie jar (Options.Stateless)
 	rl      *hostLimiter // per-host rate limiter for tier 1
 	browser *browserPool //nolint:unused // used by the chromium build-tag variant (lint runs without the tag)
 

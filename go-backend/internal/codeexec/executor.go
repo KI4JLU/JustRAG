@@ -308,7 +308,7 @@ func (e *Executor) saveOutputs(ctx context.Context, t *Turn, inputs []input, out
 			logctx.From(ctx).Warn("codeexec.output_not_saved", "bytes", o.size, "error", err)
 			rep.notSaved = append(rep.notSaved, name)
 		default:
-			t.addOutput(saved)
+			t.AddOutput(saved)
 			rep.saved = append(rep.saved, "/work/in/"+name)
 			// An unchanged copy has the id of the file it was made from.
 			if id, ok := older[name]; ok && id != saved.ID {

@@ -213,6 +213,10 @@ func storedShape(added []AddMessageParams) string {
 	rows := slices.Clone(added)
 	for i := range rows {
 		rows[i].Diagnostics = nil
+		rows[i].Trajectory = slices.Clone(rows[i].Trajectory)
+		for j := range rows[i].Trajectory {
+			rows[i].Trajectory[j].DurationMs = 0
+		}
 	}
 	raw, _ := json.Marshal(rows)
 	return string(raw)

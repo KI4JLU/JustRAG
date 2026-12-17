@@ -12,9 +12,11 @@ import (
 func TestPluginActivationComparesEffectivePermissions(t *testing.T) {
 	old := agentplugin.Snapshot{Connectors: map[string]agentplugin.Connector{"docs": {Type: "http", URL: "https://a"}}, Agents: []agentplugin.Agent{{Name: "helper"}}}
 	next := old
-	next.Agents = []agentplugin.Agent{{Name: "helper", Tools: []string{"load_skill", "load_skill"}}}
+	// Omitted tools grant reading the plugin's own skills; order and repeats do not matter.
+	next.Agents = []agentplugin.Agent{{Name: "helper", Tools: []string{"Grep", "load_skill", "Read", "Glob", "load_skill"}}}
 	require.False(t, changedPermissions(old, next))
-	for _, agents := range [][]agentplugin.Agent{nil, {{Name: "other"}}, {{Name: "helper", Tools: []string{}}}, {{Name: "helper", Tools: []string{"load_skill", "kb_search"}}}} {
+	for _, agents := range [][]agentplugin.Agent{nil, {{Name: "other"}}, {{Name: "helper", Tools: []string{}}}, {{Name: "helper", Tools: []string{"load_skill"}}},
+		{{Name: "helper", Tools: []string{"load_skill", "Read", "Glob", "Grep", "kb_search"}}}} {
 		next.Agents = agents
 		require.True(t, changedPermissions(old, next))
 	}

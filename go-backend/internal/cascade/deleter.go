@@ -730,6 +730,15 @@ ON CONFLICT (glossary_id, user_id) DO UPDATE SET role = 'owner'`
 	attachmentsOfKBsChats = `DELETE FROM message_attachments WHERE message_id IN (SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.kb_id = ANY($1::uuid[]))`
 )
 
+// The agent workspaces (migration 0151) of chats about to be deleted. The
+// subquery locks the chats first: an agent writing a file holds its chat's row
+// and then the file's, and the other order could deadlock with it.
+const (
+	workspacesOfKBChats   = `DELETE FROM harness_workspace_files WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1 FOR UPDATE)`
+	workspacesOfKBsChats  = `DELETE FROM harness_workspace_files WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]) FOR UPDATE)`
+	workspacesOfUserChats = `DELETE FROM harness_workspace_files WHERE chat_id IN (SELECT id FROM chats WHERE user_id = $1 FOR UPDATE)`
+)
+
 // reviewsOfDeletedUser deletes the user's expert reviews and moves every
 // proposal waiting for reviews whose last open review was one of them back
 // to "in review", as kbpublication's reopenWhenReviewsEnded does when a
@@ -788,6 +797,7 @@ func kbDeleteSteps(kbID string) []txStep {
 		{adkSessionsOfKBChats, []any{kbID}},
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
+		{workspacesOfKBChats, []any{kbID}},
 		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
@@ -850,6 +860,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{adkSessionsOfKBsChats, []any{kbIDs}},
 			txStep{agentRunsOfKBsChats, []any{kbIDs}},
 			txStep{attachmentsOfKBsChats, []any{kbIDs}},
+			txStep{workspacesOfKBsChats, []any{kbIDs}},
 			txStep{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
 			txStep{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
 			txStep{`DELETE FROM chats WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
@@ -921,6 +932,8 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// from adk_sessions via FK, agent_runs cascade via their users FK.
 		// adk_app_states is app-wide and untouched.
 		txStep{`DELETE FROM adk_sessions WHERE user_id = $1`, []any{userID}},
+		// Locks the user's chats, so after the sessions, as a chat delete does.
+		txStep{workspacesOfUserChats, []any{userID}},
 		txStep{`DELETE FROM adk_user_states WHERE user_id = $1`, []any{userID}},
 		// Password setup links (migration 0111) go with the users row through
 		// ON DELETE CASCADE, deliberately without a step of their own: every
@@ -978,6 +991,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{adkSessionsOfKBChats, []any{kbID}},
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
+		{workspacesOfKBChats, []any{kbID}},
 		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},

@@ -284,7 +284,7 @@ type allChatsDBRow struct {
 const historySelection = `
 	SELECT c.id, c.kb_id, c.user_id, c.title, c.type, c.created_at, c.updated_at,
 	       c.branched_from_chat_id, c.role_id, c.preview_role, c.harness_agent_id, c.harness_steps,
-	       c.harness_paused_limit, c.pinned_at, c.pin_position, c.section_id, `
+	       c.harness_paused_limit, c.turn_revision_floor, c.pinned_at, c.pin_position, c.section_id, `
 
 func visibleChatHistory(includeAgentChats bool) string {
 	sql := historySelection + `v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role,
@@ -707,7 +707,8 @@ func (s *PGStore) SetPinnedOrder(ctx context.Context, userID string, sectionID *
 // are re-linked (not copied: the files are the user's, and the chat that
 // reads them is what changes). One transaction: no half-copied chat on error.
 //
-// Independent agent chats also carry the selected runs' session history.
+// Independent agent chats also carry the selected runs' session history and
+// the agent's workspace files as they are now, not as they were at messageID.
 // Legacy KB agent, library and research chats each have a different history model.
 //
 // An empty messageID copies no message: the branch before the first
@@ -753,6 +754,7 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 			}
 			oldIDs = ids
 		}
+		workspaceOmitted := false
 		newIDs := make([]string, len(oldIDs))
 		for i := range oldIDs {
 			newIDs[i] = uuid.NewString()
@@ -774,14 +776,23 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO messages (id, chat_id, parent_message_id, role, content, sources, is_enhanced, enhanced_query,
 			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, answer_diagnostics, turn_status, turn_reason, created_at)
-			SELECT map.new_id, $3, parent.new_id, m.role, m.content, m.sources, m.is_enhanced, m.enhanced_query,
+			SELECT map.new_id, $3, parent.new_id, m.role,
+			       -- An agent answer resumed after a pause shows the paused runs' text before its own
+			       -- (AgentChatView); the branch keeps no siblings, so the copy carries it in its content.
+			       CASE WHEN $4 AND m.role = 'ai' AND m.parent_message_id IS NOT NULL THEN concat_ws(E'\n\n',
+			           (SELECT string_agg(btrim(p.content), E'\n\n' ORDER BY p.created_at) FROM messages p
+			            WHERE p.chat_id = m.chat_id AND p.parent_message_id = m.parent_message_id AND p.role = 'ai'
+			              AND p.created_at < m.created_at AND p.turn_status = 'finished' AND btrim(p.content) <> ''),
+			           NULLIF(m.content, ''))
+			       ELSE m.content END,
+			       m.sources, m.is_enhanced, m.enhanced_query,
 			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.answer_diagnostics,
 			       CASE WHEN m.turn_status = 'running' THEN 'failed' ELSE m.turn_status END,
 			       CASE WHEN m.turn_status = 'running' THEN 'interrupted' ELSE m.turn_reason END, m.created_at
 			FROM unnest($1::uuid[], $2::uuid[]) AS map(old_id, new_id)
 			JOIN messages m ON m.id = map.old_id
 			LEFT JOIN unnest($1::uuid[], $2::uuid[]) AS parent(old_id, new_id) ON parent.old_id = m.parent_message_id`,
-			oldIDs, newIDs, row.ID); err != nil {
+			oldIDs, newIDs, row.ID, kind == "agent"); err != nil {
 			return fmt.Errorf("copy messages: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `
@@ -796,8 +807,13 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 			if err := copyAgentSession(ctx, tx, userID, chatID, row.ID, oldIDs, newIDs); err != nil {
 				return err
 			}
+			copied, err := copyAgentWorkspace(ctx, tx, userID, chatID, row.ID)
+			if err != nil {
+				return err
+			}
+			workspaceOmitted = !copied
 		}
-		out = &BranchResult{ChatRow: toChatRow(*row)}
+		out = &BranchResult{ChatRow: toChatRow(*row), WorkspaceOmitted: workspaceOmitted}
 		if len(newIDs) > 0 {
 			out.CopiedMessageID = newIDs[0]
 		}

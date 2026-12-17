@@ -394,6 +394,21 @@ func TestAsyncKBChatCancelAndRegenerate(t *testing.T) {
 	require.Equal(t, "stopped", *rows[1].TurnStatus)
 	require.Equal(t, "finished", *rows[2].TurnStatus)
 	require.Equal(t, stoppedHistoryMarker+"This answer stopped.", answerHistoryFromMessages(rows[:2], 4, 500)[1].Content)
+
+	// A failed answer is retried in place: the new one replaces it.
+	_, err = f.pool.Exec(t.Context(), `WITH t AS (UPDATE chat_turns SET status='failed', reason='error' WHERE answer_message_id=$1)
+		UPDATE messages SET turn_status='failed' WHERE id=$1`, rows[2].ID)
+	require.NoError(t, err)
+	retry := f.send(t, srv, sendMessageRequest{Message: "x", ChatID: f.chatID, RegenerateOfMessageID: rows[2].ID}, "retry", false)
+	require.Contains(t, readAsyncHTTP(t, retry), "The regenerated answer.")
+	resp, err = srv.Client().Get(srv.URL + "/api/chats/" + f.chatID + "/messages")
+	require.NoError(t, err)
+	var after []MessageRow
+	require.NoError(t, json.Unmarshal([]byte(readAsyncHTTP(t, resp)), &after))
+	require.Len(t, after, 3)
+	require.Equal(t, rows[1].ID, after[1].ID)
+	require.NotEqual(t, rows[2].ID, after[2].ID)
+	require.Equal(t, "finished", *after[2].TurnStatus)
 }
 
 func TestAsyncKBChatExecutionScenarios(t *testing.T) {

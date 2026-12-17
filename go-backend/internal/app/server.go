@@ -35,7 +35,11 @@ func isUploadExempt(r *http.Request) bool {
 		"/api/library/files",                        // user library upload, 500 MiB (uploadcheck.MaxUploadSize)
 		"/api/glossaries/import",                    // glossary CSV import, 5 MiB + form framing (translator.Import)
 		"/owui/api/v1/files/", "/owui/api/v1/files", // ILIAS plugin upload, 500 MiB (owuicompat → uploadcheck.MaxUploadSize)
-		"/owui/api/chat/completions": // ILIAS plugin chat, 4 MiB (owuicompat.maxChatBodyBytes)
+		"/owui/api/chat/completions",      // ILIAS plugin chat, 4 MiB (owuicompat.maxChatBodyBytes)
+		"/api/admin/agent-plugins/upload": // Atlas plugin zip, 8 MiB + form framing (chat.AdminPluginUpload)
+		return true
+	}
+	if isPluginRevisionUpload(r.URL.Path) {
 		return true
 	}
 	// The {id} segment sits mid-path, so match the shape explicitly. Deeper

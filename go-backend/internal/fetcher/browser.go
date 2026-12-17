@@ -282,7 +282,18 @@ func (f *Fetcher) fetchTier2(ctx context.Context, rawURL string, opts Options) (
 	}
 	defer f.browser.release(ticket)
 
-	page, err := ticket.browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
+	host := ticket.browser
+	if opts.Stateless {
+		// A browser context of its own, disposed after the page: no cookie,
+		// storage, cache or service worker passes between callers.
+		fresh, err := ticket.browser.Incognito()
+		if err != nil {
+			return nil, fmt.Errorf("tier2: stateless context: %w", err)
+		}
+		defer func() { logBrowserCleanup("dispose stateless context", fresh.Close()) }()
+		host = fresh
+	}
+	page, err := host.Page(proto.TargetCreateTarget{URL: "about:blank"})
 	if err != nil {
 		return nil, fmt.Errorf("tier2: page: %w", err)
 	}

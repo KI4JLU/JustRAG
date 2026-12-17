@@ -2,16 +2,23 @@ package chat
 
 import (
 	"context"
+	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/logctx"
 )
 
-// trajectoryStageReasoning marks, in a stored trajectory, where the answer
-// model's reasoning began: the recorder appends it when the turn's first
-// `{"reasoning": …}` frame goes out. It carries no text — the reasoning
-// itself is messages.reasoning — so a client can place the thinking among
-// the steps where it happened. Never emitted as an agentTrajectory frame.
+// trajectoryStageReasoning is one stretch of the answer model's thinking in
+// a stored trajectory, with its text: the recorder starts one when a
+// `{"reasoning": …}` frame follows a step (or opens the turn) and adds the
+// following frames' text to it, so a client shows each stretch where it
+// happened among the steps — the same shape an agent chat answer stores
+// (answerSteps). messages.reasoning keeps the whole reasoning as before.
+// Never emitted as an agentTrajectory frame. An answer stored before
+// stretches existed has one such event without text: the marker where the
+// reasoning began.
 const trajectoryStageReasoning = "reasoning"
 
 // maxStoredTrajectoryEvents bounds the steps stored with one answer. The
@@ -34,16 +41,38 @@ const maxStoredTrajectoryEvents = 100
 // Safe for concurrent use: the post-response tasks (follow-ups and
 // factcheck) emit from parallel goroutines.
 type trajectoryRecorder struct {
-	mu        sync.Mutex
-	events    []TrajectoryEvent
-	reasoning bool
+	mu     sync.Mutex
+	events []TrajectoryEvent
+	// thinking counts the runes of thinking text kept so far, over all stretches.
+	thinking int
+	// started is when the turn began: the agent_worked step measures from it.
+	started time.Time
 }
 
 type trajectoryRecorderKey struct{}
 
-// withTrajectoryRecorder attaches a fresh recorder for one chat turn.
+// withTrajectoryRecorder attaches a fresh recorder for one chat turn, which
+// begins now.
 func withTrajectoryRecorder(ctx context.Context) context.Context {
-	return context.WithValue(ctx, trajectoryRecorderKey{}, &trajectoryRecorder{})
+	return context.WithValue(ctx, trajectoryRecorderKey{}, &trajectoryRecorder{started: time.Now()})
+}
+
+// recordWorked adds the turn's agent_worked step — how long it took from its
+// start until now — once, when the answer is complete. It is stored, never
+// emitted: the live step header counts on the client's clock, as in the
+// agent chat, and the legacy stream stays byte-identical.
+func (r *trajectoryRecorder) recordWorked() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.events {
+		if e.Stage == AgentWorkedStage {
+			return
+		}
+	}
+	r.events = append(r.events, workedStep(r.started))
 }
 
 // trajectoryRecorderFrom returns the turn's recorder, or nil (every method
@@ -53,21 +82,18 @@ func trajectoryRecorderFrom(ctx context.Context) *trajectoryRecorder {
 	return r
 }
 
-// observe records data when it is an agentTrajectory frame, or the turn's
-// first reasoning frame (as a trajectoryStageReasoning marker). Every other
-// frame is ignored.
+// observe records data when it is an agentTrajectory frame or a reasoning
+// frame (as thinking text, see trajectoryStageReasoning). Every other frame
+// is ignored.
 func (r *trajectoryRecorder) observe(data any) {
 	if r == nil {
 		return
 	}
 	switch m := data.(type) {
 	case map[string]string:
-		if _, ok := m["reasoning"]; ok {
+		if text, ok := m["reasoning"]; ok {
 			r.mu.Lock()
-			if !r.reasoning {
-				r.reasoning = true
-				r.events = append(r.events, TrajectoryEvent{Stage: trajectoryStageReasoning})
-			}
+			r.think(text)
 			r.mu.Unlock()
 		}
 	case map[string]any:
@@ -89,6 +115,36 @@ func (r *trajectoryRecorder) observe(data any) {
 	}
 }
 
+// think adds thinking text to the stretch it continues, or starts a new one
+// after a step. The text over all stretches is bounded by maxThinkingRunes;
+// past it, the stretch ends in an ellipsis. The caller holds r.mu.
+func (r *trajectoryRecorder) think(text string) {
+	last := len(r.events) - 1
+	continues := last >= 0 && r.events[last].Stage == trajectoryStageReasoning
+	// A new stretch starts with text: whitespace between steps is none (withThinking does the same live).
+	if text == "" || (!continues && strings.TrimSpace(text) == "") {
+		return
+	}
+	if r.thinking >= maxThinkingRunes {
+		if !continues {
+			// Still mark where the stretch happened, without more text.
+			r.events = append(r.events, TrajectoryEvent{Stage: trajectoryStageReasoning, Text: "…"})
+		}
+		return
+	}
+	if n := utf8.RuneCountInString(text); r.thinking+n > maxThinkingRunes {
+		text = string([]rune(text)[:maxThinkingRunes-r.thinking]) + "…"
+		r.thinking = maxThinkingRunes
+	} else {
+		r.thinking += n
+	}
+	if continues {
+		r.events[last].Text += text
+		return
+	}
+	r.events = append(r.events, TrajectoryEvent{Stage: trajectoryStageReasoning, Text: text})
+}
+
 // count returns how many events were recorded so far.
 func (r *trajectoryRecorder) count() int {
 	if r == nil {
@@ -100,8 +156,8 @@ func (r *trajectoryRecorder) count() int {
 }
 
 // stored returns the recorded steps in the shape messages.trajectory keeps,
-// or nil when there is nothing worth storing: no events, or only the
-// reasoning marker (the reasoning alone needs no position).
+// or nil when there is nothing worth storing: no events, or only thinking
+// (messages.reasoning holds it, and it needs no position).
 //
 // RefinedText is dropped: it is the full corrected answer, which the
 // message's content already holds once the refine is persisted — keeping it

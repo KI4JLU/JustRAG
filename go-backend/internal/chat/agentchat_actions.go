@@ -30,6 +30,7 @@ type agentTexts struct {
 	deadEndNoEvidence, deadEndNoFiles, suggestSuffix string
 
 	actCancelled, actRefused, actFailed string
+	noAnswer                            string // the agent had to stop and wrote nothing
 
 	libraryAdded, libraryDuplicate, libraryNotAdded, libraryNothingChosen string
 	libraryPartialFormat                                                  string // added, total
@@ -53,6 +54,7 @@ var agentTextsDE = agentTexts{
 
 	actCancelled: "Okay, ich habe nichts unternommen.",
 	actRefused:   "Diese Aktion kann ich hier leider nicht ausführen.",
+	noAnswer:     "Ich musste hier aufhören und habe noch keine fertige Antwort. Schreib mir, wenn ich weitermachen soll.",
 	actFailed:    "Das hat leider nicht geklappt. Bitte versuche es später noch einmal.",
 
 	libraryAdded:                 "Datei hinzugefügt – sie wird gerade verarbeitet. Frag gleich noch einmal.",
@@ -80,6 +82,7 @@ var agentTextsEN = agentTexts{
 
 	actCancelled: "Okay, I haven't done anything.",
 	actRefused:   "Sorry, I can't run this action here.",
+	noAnswer:     "I had to stop here and do not have a finished answer yet. Write to me if I should go on.",
 	actFailed:    "Sorry, that didn't work. Please try again later.",
 
 	libraryAdded:                 "File added – it is being processed. Ask again in a moment.",

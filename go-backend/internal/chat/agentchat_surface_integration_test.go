@@ -79,7 +79,7 @@ func TestIndependentAgentThread(t *testing.T) {
 	require.NotEmpty(t, first.Header.Get("X-Chat-Turn-Id"))
 	require.Contains(t, wire, "Hello!")
 	require.Contains(t, wire, "RUN_FINISHED")
-	require.Empty(t, client.requests()[0].Tools)
+	require.Empty(t, withoutTodoWrite(client.requests()[0].Tools))
 	require.Zero(t, searches.Load())
 	_, history := surfaceRequest(t, f.server, list, f.userID, nil)
 	require.Contains(t, history, id)

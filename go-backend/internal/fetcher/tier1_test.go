@@ -3,6 +3,7 @@ package fetcher
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -86,5 +87,42 @@ func TestTier1MaxBytes(t *testing.T) {
 	}
 	if len(res.HTML) > 1024 {
 		t.Errorf("body not capped: len=%d", len(res.HTML))
+	}
+}
+
+// Stateless requests neither send nor keep cookies; the shared client does.
+func TestTier1StatelessSendsNoCookies(t *testing.T) {
+	t.Parallel()
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Cookie"))
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "user-a", Path: "/"})
+		_, _ = w.Write([]byte("<html><body>ok</body></html>"))
+	}))
+	defer srv.Close()
+	f := newTestFetcher(t)
+	for _, stateless := range []bool{false, false, true} {
+		if _, err := f.fetchTier1(context.Background(), srv.URL, Options{SkipExtraction: true, Stateless: stateless}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if seen[1] != "session=user-a" || seen[2] != "" {
+		t.Fatalf("cookies sent = %q", seen)
+	}
+}
+
+// The URL policy refuses the first request and every redirect hop before
+// any DNS lookup or connection.
+func TestURLPolicyRefusesRequestAndRedirect(t *testing.T) {
+	t.Parallel()
+	ctx := WithURLPolicy(context.Background(), func(u string) bool { return !strings.Contains(u, "blocked.example") })
+	f := newTestFetcher(t)
+	if _, err := f.fetchTier1(ctx, "https://blocked.example/", Options{}); !errors.Is(err, ErrURLRefused) {
+		t.Fatalf("first request: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://blocked.example/next", nil).WithContext(ctx)
+	prev := httptest.NewRequest(http.MethodGet, "https://ok.example/", nil)
+	if err := newCheckRedirect(DefaultConfig())(req, []*http.Request{prev}); !errors.Is(err, ErrURLRefused) {
+		t.Fatalf("redirect: %v", err)
 	}
 }
