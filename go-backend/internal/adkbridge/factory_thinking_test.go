@@ -140,3 +140,38 @@ func TestFactoryModelUnaryRetriesWithoutRejectedKwargs(t *testing.T) {
 		t.Fatal("retry still carries kwargs")
 	}
 }
+
+// A request with a thinking budget of 0 switches thinking off for a flagged
+// model whatever the turn's toggle says, and adds no field for any other.
+func TestZeroThinkingBudget(t *testing.T) {
+	for name, c := range map[string]struct {
+		reasoning []string
+		want      string
+	}{
+		"flagged":   {[]string{"qwen-z"}, `{"enable_thinking":false}`},
+		"unflagged": {nil, "null"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url, bodies := thinkingServer(t, false)
+			cfg := &ai.ResolvedConfig{BaseURL: url, APIKey: "k", ChatModel: "qwen-z", ChatModels: []string{"qwen-z"}, ReasoningModels: c.reasoning}
+			m, err := NewModelFactory(&stubResolver{cfg: cfg}).For(context.Background(), "kb", "", "medium")
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("hi", genai.RoleUser)},
+				Config: &genai.GenerateContentConfig{ThinkingConfig: &genai.ThinkingConfig{ThinkingBudget: genai.Ptr(int32(0))}}}
+			for _, err := range m.GenerateContent(context.Background(), req, true) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			body := bodies()[0]
+			if kw, _ := json.Marshal(body["chat_template_kwargs"]); string(kw) != c.want {
+				t.Errorf("chat_template_kwargs = %s, want %s", kw, c.want)
+			}
+			if _, has := body["reasoning_effort"]; has || len(bodies()) != 1 {
+				t.Errorf("%d requests, body = %v", len(bodies()), body)
+			}
+		})
+	}
+}

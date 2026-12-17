@@ -3061,7 +3061,7 @@ func RecordTopicAgentNumberCheck(outcome string) {
 var topicAgentTurnsTotal = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "rag_topic_agent_turns_total",
-		Help: "Topic chat turns answered in agent mode (chat_topic_agent_enabled) by outcome: " +
+		Help: "Topic chat turns answered in agent mode (chat_topic_agent_enabled, chat_topic_agent_questions_enabled) by outcome: " +
 			"answered, fallback (the agent could not be built; the standard path answered) " +
 			"or error (the turn failed after the agent had started).",
 		ConstLabels: commonLabels,

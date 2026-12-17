@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"google.golang.org/adk/v2/agent"
@@ -30,16 +32,25 @@ import (
 	"github.com/justrag/go-backend/internal/prompts"
 )
 
-// TopicAgentDeps are what a topic in agent mode (chat_topic_agent_enabled)
-// needs to answer with tools: the tool registry and the model factory.
+// TopicAgentDeps are what a topic in agent mode (chat_topic_agent_enabled,
+// chat_topic_agent_questions_enabled) needs to answer with tools: the tool
+// registry and the model factory.
 type TopicAgentDeps struct {
 	Registry *mcp.Registry
 	Models   *adkbridge.ModelFactory
 	// These replace topicAgentFirstByteLimit, topicAgentIdleLimit and the time
 	// limit of a synchronous turn in tests.
 	firstByteLimit, idleLimit, totalLimit time.Duration
+	// noTextLimit replaces topicAgentNoTextLimit in tests.
+	noTextLimit time.Duration
 	// modelFor replaces Models in tests.
 	modelFor func(ctx context.Context, kbID, reasoning string) (*adkbridge.Model, error)
+}
+
+// silenceLimits are the limits on the wait for a model's first byte and on its
+// silence after that.
+func (d TopicAgentDeps) silenceLimits() (first, idle time.Duration) {
+	return cmp.Or(d.firstByteLimit, topicAgentFirstByteLimit), cmp.Or(d.idleLimit, topicAgentIdleLimit)
 }
 
 // WithTopicAgent wires the topic agent's dependencies.
@@ -51,9 +62,15 @@ func WithTopicAgent(d TopicAgentDeps) HandlerOption {
 type topicAgentParams struct {
 	KbID, ChatID, UserID, Reasoning string
 	// Instruction is the compiled topic prompt with the date line and the
-	// inlined rules; runTopicAgent appends prompts.TopicAgentBlock and
-	// Manifest.
+	// inlined rules or, with Questions, the search results; runTopicAgent
+	// appends the agent block and Manifest.
 	Instruction string
+	// Questions: the turn has no attached document and was searched before;
+	// the block is prompts.TopicAgentQuestionsBlock, else TopicAgentBlock.
+	Questions bool
+	// FirstQuery is the query that search used; the model is told not to repeat
+	// it. Read with Questions only.
+	FirstQuery string
 	// Manifest lists the files the sandbox mounts (codeTurnFor); empty
 	// without a code turn.
 	Manifest string
@@ -68,12 +85,24 @@ type topicAgentParams struct {
 	// EarlierOutputs are the outputs of earlier answers on the turn's branch
 	// (earlierCodeOutputs), for the number check.
 	EarlierOutputs []string
+	// EarlierSources are the source texts of those answers
+	// (earlierSourceTexts), for the number check of a question turn; nil with
+	// a document.
+	EarlierSources []string
+	// EarlierQuestions are the user's messages before this one
+	// (earlierQuestionTexts) and RolePrompt is the topic prompt of the chat's
+	// role, for the same check: an amount they name needs no calculation.
+	EarlierQuestions []string
+	RolePrompt       string
 	// Files, when set, are the only files of the topic the agent may read.
 	Files *topicFileScope
 	// SourceBase is the number of sources the turn already has (inlined
-	// rules, attachments); chunks kb_search or chunk_read return are
-	// numbered after them.
+	// rules, attachments, search results); chunks kb_search or chunk_read
+	// return are numbered after them.
 	SourceBase int
+	// FirstSources are those sources on a question turn: a chunk found again
+	// keeps its number (topicAgentRun.knownSource). nil with a document.
+	FirstSources []ChatSource
 	// OnSources, when set, gets every source the run numbered so far each
 	// time a tool result adds new ones, before the model reads that result.
 	OnSources func([]ChatSource)
@@ -113,12 +142,24 @@ const (
 	// topicAgentMaxToolCalls caps the tool calls of a turn: one response can
 	// ask for any number.
 	topicAgentMaxToolCalls = 24
+	// topicAgentQuestionMaxSteps and topicAgentQuestionMaxToolCalls take their
+	// place on a question turn: it starts from a full search, and turns that
+	// kept searching took minutes.
+	topicAgentQuestionMaxSteps     = 6
+	topicAgentQuestionMaxToolCalls = 8
 	// topicAgentFirstByteLimit ends a model call that gets no first byte: the
 	// request may be queued, and a long prompt takes its time.
 	topicAgentFirstByteLimit = 300 * time.Second
 	// topicAgentIdleLimit ends a model call in which the provider sends
 	// nothing for that long after that. Thinking streams, so it is no limit on that.
 	topicAgentIdleLimit = 120 * time.Second
+	// topicAgentNoTextLimit ends a model call of a question turn that shows no
+	// answer text for that long, whatever else it sends: one reply sent
+	// something invisible until the turn's time was up.
+	topicAgentNoTextLimit = 180 * time.Second
+	// topicAgentMaxToolArgBytes ends a model call of a question turn whose tool
+	// arguments grow past it.
+	topicAgentMaxToolArgBytes = 64 << 10
 	// topicAgentCodeFirstCalls caps the calls limited to code_exec (see
 	// topicAgentRun.codeFirst), so a turn cannot get stuck in them.
 	topicAgentCodeFirstCalls = 2
@@ -131,8 +172,18 @@ const (
 	topicAgentResultCap   = 16 << 10
 	topicAgentResultFrame = 512
 	topicAgentChunkFrame  = 64
-	topicAgentApp         = "topic_agent"
-	topicAgentName        = "topic_agent"
+	// topicAgentPreambleLimit is how many runes of a question turn's response
+	// (counted from its first non-space rune) are held back before they
+	// stream. A model writes notes ("I check the sources first") before a tool
+	// call in the same response; held text that a call follows is dropped, so
+	// the notes never reach the answer. 400 runes are several sentences: a
+	// real answer passes them in a moment and streams from there on, or ends
+	// without a call. A higher value catches longer notes but delays the first
+	// visible word of every answer by that much; a lower one lets notes of a
+	// few sentences through.
+	topicAgentPreambleLimit = 400
+	topicAgentApp           = "topic_agent"
+	topicAgentName          = "topic_agent"
 	// topicAgentStepsSpentText is the result of a tool call past the budget of
 	// steps or calls (the tool does not run).
 	topicAgentStepsSpentText = "Step budget spent: answer now with what you have."
@@ -151,6 +202,11 @@ var errTopicAgentNoAnswer = errors.New("chat: topic agent produced no answer")
 // errTopicAgentNoAnswer.
 var errTopicAgentNotStarted = errors.New("chat: topic agent not started")
 
+// errTopicAgentEmpty: the agent ran on a question turn, but the model gave no
+// answer, because a call failed or it stayed empty when asked once more; at
+// most a preamble was written. The turn may still be answered as a normal one.
+var errTopicAgentEmpty = errors.New("chat: topic agent got no answer from the model")
+
 var errTopicAgentStepLimit = errors.New("chat: topic agent step limit reached")
 
 // runTopicAgent answers one turn with the topic agent on ADK. Answer text
@@ -158,23 +214,34 @@ var errTopicAgentStepLimit = errors.New("chat: topic agent step limit reached")
 // call and its result. It returns errTopicAgentNoAnswer when it fails
 // without having written any text, and also errTopicAgentNotStarted
 // when it fails before the run starts (OnStart not called).
+// errTopicAgentEmpty says that a normal answer may follow.
 func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content func(string), step trajectoryEmit) (topicAgentResult, error) {
 	var res topicAgentResult
 	m, err := h.topicAgentModel(ctx, p.KbID, p.Reasoning)
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
-	m = m.StreamIdleLimit(cmp.Or(h.topicAgent.firstByteLimit, topicAgentFirstByteLimit), cmp.Or(h.topicAgent.idleLimit, topicAgentIdleLimit))
+	m = m.StreamIdleLimit(h.topicAgent.silenceLimits())
 	tools, err := h.topicAgentToolset(ctx, p.KbID, p.CodeTurn != nil, p.Files)
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
-	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources, offered: map[string]bool{}}
+	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources, questions: p.Questions, firstSources: p.FirstSources, offered: map[string]bool{}}
 	for _, t := range tools {
 		run.offered[t.Name()] = true
 	}
 	run.codeFirst = run.offered["code_exec"] && p.CodeTurn != nil && len(p.CodeTurn.Mounts()) > 0
 	instruction := topicAgentInstruction(p)
+	var genConfig *genai.GenerateContentConfig
+	if p.Questions {
+		// As the normal answer; finalRetry sends the same config again.
+		genConfig = &genai.GenerateContentConfig{Temperature: genai.Ptr(float32(ChatAnswerTemperature(ctx, h.siteConfigReader)))}
+		m = m.WatchStreams(adkbridge.StreamWatch{
+			NoTextLimit:     cmp.Or(h.topicAgent.noTextLimit, topicAgentNoTextLimit),
+			MaxToolArgBytes: topicAgentMaxToolArgBytes,
+			OnEnd:           func(s adkbridge.StreamStats) { logEmptyResponse(ctx, p, s) },
+		})
+	}
 	a, err := llmagent.New(llmagent.Config{
 		Name:        topicAgentName,
 		Description: "Answers a topic question step by step with tools.",
@@ -182,11 +249,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		// A provider, not Instruction: the topic prompt and the attachment
 		// names may hold braces, which Instruction would treat as state
 		// placeholders.
-		InstructionProvider:  func(agent.ReadonlyContext) (string, error) { return instruction, nil },
-		Tools:                tools,
-		BeforeModelCallbacks: []llmagent.BeforeModelCallback{run.beforeModel},
-		BeforeToolCallbacks:  []llmagent.BeforeToolCallback{run.beforeTool},
-		AfterToolCallbacks:   []llmagent.AfterToolCallback{run.afterTool},
+		InstructionProvider:   func(agent.ReadonlyContext) (string, error) { return instruction, nil },
+		GenerateContentConfig: genConfig,
+		Tools:                 tools,
+		BeforeModelCallbacks:  []llmagent.BeforeModelCallback{run.beforeModel},
+		BeforeToolCallbacks:   []llmagent.BeforeToolCallback{run.beforeTool},
+		AfterToolCallbacks:    []llmagent.AfterToolCallback{run.afterTool},
 	})
 	if err != nil {
 		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
@@ -217,6 +285,13 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	respReal := false // the current model response wrote more than whitespace
 	separate := false // a blank line is owed before the next text
 	write := func(text string) {
+		if p.Questions && !respReal {
+			// Nothing shows before the first word of a reply, so one that is
+			// only whitespace stays empty for the caller, too.
+			if text = strings.TrimLeftFunc(text, unicode.IsSpace); text == "" {
+				return
+			}
+		}
 		if separate {
 			content("\n\n")
 			separate = false
@@ -227,19 +302,61 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		content(text)
 	}
+	// A question turn holds the start of each response back (see
+	// topicAgentPreambleLimit). A document turn writes at once.
+	var held strings.Builder
+	heldRunes := 0
+	released := false // the current response passed the limit and streams
+	endHold := func(keep bool) {
+		text := held.String()
+		held.Reset()
+		n := heldRunes
+		heldRunes, released = 0, false
+		if keep && text != "" {
+			write(text)
+		} else if text != "" {
+			logctx.From(ctx).Info("chat.topic_agent.note_dropped", "chat_id", p.ChatID, "kb_id", p.KbID, "runes", n)
+		}
+	}
+	emit := func(text string) {
+		// The final retry writes at once: its calls are ignored, so its text
+		// is the answer.
+		if !p.Questions || released || retrying {
+			write(text)
+			return
+		}
+		if heldRunes == 0 {
+			// The limit counts from the first word, not from blank lines.
+			if text = strings.TrimLeftFunc(text, unicode.IsSpace); text == "" {
+				return
+			}
+		}
+		held.WriteString(text)
+		if heldRunes += utf8.RuneCountInString(text); heldRunes > topicAgentPreambleLimit {
+			text = held.String()
+			held.Reset()
+			released = true
+			write(text)
+		}
+	}
 	show := func(c *genai.Content, partial bool) {
 		text := answerText(c)
 		if partial {
 			if text != "" {
 				streamed = true
-				write(text)
+				emit(text)
 			}
 			return
 		}
 		// The final response repeats what its partials streamed; only a
 		// response without partials is shown from it.
 		if !streamed && text != "" {
-			write(text)
+			emit(text)
+		}
+		if p.Questions && !retrying {
+			// Held text that a call follows is a preamble: dropped, it counts
+			// as never written.
+			endHold(!hasFunctionCall(c))
 		}
 		// Text written next to tool calls (a preamble) is set off from the
 		// next response's text by a blank line, emitted only before more
@@ -263,13 +380,32 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		show(ev.Content, ev.Partial)
 	}
-	// The run ended without an answer (an empty last response, or one that
-	// still called a tool past the budget): ask once more, without tools. The
-	// model is called directly, so this can neither run a tool nor loop.
-	if !answered && (runErr == nil || errors.Is(runErr, errTopicAgentStepLimit)) {
-		if req := run.finalRetry(ctx); req != nil {
+	// Held text of a response that did not end was never shown and is dropped:
+	// a preamble before a call that never came whole, or the start of a reply
+	// cut in its answer. The latter is asked again like a cut in a call, as no
+	// half answer is on the screen. A reply cut after it streamed fails.
+	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && held.Len() > 0
+	endHold(runErr == nil)
+	// Only on a question turn. A reply cut in its answer once that was shown is
+	// not asked for again: a second answer would follow half of the first.
+	cut := errors.Is(runErr, adkbridge.ErrStreamCut) && !errors.Is(runErr, adkbridge.ErrAnswerCut) || heldCut
+	if cut {
+		// The cut reply had no final response to close what it wrote.
+		separate = separate || respReal
+		answered, streamed, respText, respReal = false, false, false, false
+	}
+	// The run ended without an answer (an empty last response, one that still
+	// called a tool past the budget, or one that was cut): ask once more,
+	// without tools. The model is called directly, so this can neither run a
+	// tool nor loop.
+	if !answered && (runErr == nil || cut || errors.Is(runErr, errTopicAgentStepLimit)) {
+		req := run.finalRetry(ctx)
+		if req != nil && p.Questions {
+			req = run.plainRetry(ctx, p, instruction, genConfig)
+		}
+		if req != nil {
 			logctx.From(ctx).Warn("chat.topic_agent.no_answer_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
-				"steps", run.result().Steps, "step_limit", runErr != nil, "preamble", wrote)
+				"steps", run.result().Steps, "step_limit", errors.Is(runErr, errTopicAgentStepLimit), "cut", cut, "preamble", wrote)
 			retrying = true
 			var retryErr error
 			for resp, err := range m.GenerateContent(runCtx, req, true) {
@@ -281,6 +417,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 					show(resp.Content, resp.Partial)
 				}
 			}
+			if errors.Is(retryErr, adkbridge.ErrStreamCut) && !errors.Is(retryErr, adkbridge.ErrAnswerCut) {
+				// Without text it counts as empty. With text it was cut in a
+				// tool call, which does not count here.
+				answered, retryErr = respReal, nil
+			}
 			if retryErr != nil || answered {
 				runErr = retryErr
 			}
@@ -291,6 +432,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		runErr = errors.New("empty answer")
 	}
 	if runErr != nil {
+		// respReal: the failed response already showed text, so a second
+		// answer would follow half of the first.
+		if p.Questions && !answered && !respReal && ctx.Err() == nil {
+			runErr = fmt.Errorf("%w: %w", errTopicAgentEmpty, runErr)
+		}
 		if !wrote {
 			return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, runErr)
 		}
@@ -334,13 +480,19 @@ func (h *Handler) topicAgentToolset(ctx context.Context, kbID string, withCode b
 	return tools, nil
 }
 
-// topicAgentInstruction is the caller's instruction, then the agent block,
-// then the sandbox manifest.
+// topicAgentInstruction is the caller's instruction, then the agent block (on
+// a question turn after the query that was searched), then the sandbox
+// manifest.
 func topicAgentInstruction(p topicAgentParams) string {
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(p.Instruction, "\n"))
 	b.WriteString("\n\n")
-	b.WriteString(prompts.TopicAgentBlock)
+	if p.Questions {
+		b.WriteString(firstSearchLine(p.FirstQuery))
+		b.WriteString(prompts.TopicAgentQuestionsBlock)
+	} else {
+		b.WriteString(prompts.TopicAgentBlock)
+	}
 	if m := strings.TrimSpace(p.Manifest); m != "" {
 		b.WriteString("\n\n")
 		b.WriteString(m)
@@ -395,6 +547,13 @@ type topicAgentRun struct {
 	sourceBase int
 	onSources  func([]ChatSource)
 	offered    map[string]bool // names of the agent's tools
+	// questions (topicAgentParams.Questions) adds each retrieved chunk's file
+	// id to what the model reads, gives a repeated hit the number of the source
+	// that holds its text (knownSource) and picks the final block. With a
+	// document all three stay as they were.
+	questions bool
+	// firstSources are topicAgentParams.FirstSources.
+	firstSources []ChatSource
 	// codeFirst limits the first model calls to code_exec, until a program
 	// ran, for topicAgentCodeFirstCalls at most: with a document to check,
 	// models have announced the check and stopped, or computed something
@@ -411,10 +570,11 @@ type topicAgentRun struct {
 	toolCalls   int
 	toolCounts  map[string]int
 	codeOutputs []string
-	codeRuns    int  // code_exec runs that ended without an error
-	refused     bool // see firstCallRefused
+	computed    []string // each computation with its result, for plainRetry; only with questions
+	codeRuns    int      // code_exec runs that ended without an error
+	refused     bool     // see firstCallRefused
 	sources     []ChatSource
-	sourceNum   map[string]int             // chunk key → source number
+	sourceNum   map[string]int             // chunkKey → source number; only with a document
 	stdout      map[string][]codeRunOutput // function call id → see keepStdout
 }
 
@@ -446,9 +606,9 @@ func (r *topicAgentRun) result() topicAgentResult {
 	}
 }
 
-// numberChunks gives every chunk a source number (the same chunk keeps its
-// number across calls) and returns the chunks as the model sees them, with
-// that number. When the call added a source, onSources gets all of them;
+// numberChunks gives every chunk a source number (a chunk seen before keeps
+// its number, see knownSource) and returns the chunks as the model sees them,
+// with that number. When the call added a source, onSources gets all of them;
 // emitMu spans both steps, so a shorter list never follows a longer one.
 func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any {
 	r.emitMu.Lock()
@@ -465,25 +625,28 @@ func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any 
 func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string]any, all []ChatSource) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	before := len(r.sources)
-	if r.sourceNum == nil {
+	if r.sourceNum == nil && !r.questions {
 		r.sourceNum = map[string]int{}
 	}
+	before := len(r.sources)
 	out := make([]map[string]any, 0, len(chunks))
 	for _, c := range chunks {
-		key := c.ID
-		if key == "" {
-			key = c.FileID + "\x00" + c.Content
-		}
-		n, ok := r.sourceNum[key]
+		n, ok := r.knownSource(c)
 		if !ok {
 			n = r.sourceBase + len(r.sources) + 1
-			r.sourceNum[key] = n
+			if !r.questions {
+				r.sourceNum[chunkKey(c)] = n
+			}
 			r.sources = append(r.sources, ChatSource{
 				Index: n, FileName: c.FileName, FileID: c.FileID, Content: c.Content, Score: c.Score, ChunkID: c.ID,
+				Pages: c.Pages, NodeKind: c.NodeKind, TreeLevel: c.TreeLevel,
 			})
 		}
-		out = append(out, map[string]any{"source": n, "id": c.ID, "file_name": c.FileName, "content": c.Content})
+		chunk := map[string]any{"source": n, "id": c.ID, "file_name": c.FileName, "content": c.Content}
+		if r.questions && c.FileID != "" {
+			chunk["file_id"] = c.FileID
+		}
+		out = append(out, chunk)
 	}
 	if len(r.sources) > before {
 		all = append([]ChatSource(nil), r.sources...)
@@ -491,13 +654,55 @@ func (r *topicAgentRun) addSources(chunks []mcp.ResultChunk) (shown []map[string
 	return out, all
 }
 
+func chunkKey(c mcp.ResultChunk) string {
+	if c.ID == "" {
+		return c.FileID + "\x00" + c.Content
+	}
+	return c.ID
+}
+
+// knownSource is the number of the source that already holds chunk c. With a
+// document that is the source of the same chunk. On a question turn it must
+// also contain c's text, whitespace aside (a source holds what is cited from
+// it: the first search may have shortened a chunk), and the first search's
+// sources count, too. r.mu is held.
+func (r *topicAgentRun) knownSource(c mcp.ResultChunk) (int, bool) {
+	if !r.questions {
+		n, ok := r.sourceNum[chunkKey(c)]
+		return n, ok
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	text := flat(c.Content)
+	for _, sources := range [][]ChatSource{r.firstSources, r.sources} {
+		for _, s := range sources {
+			same := s.ChunkID == c.ID
+			if c.ID == "" {
+				same = same && s.FileID == c.FileID && s.FileName == c.FileName
+			}
+			if same && strings.Contains(flat(s.Content), text) {
+				return s.Index, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// limits are the model calls that may use tools and the tool calls of the turn.
+func (r *topicAgentRun) limits() (steps, calls int) {
+	if r.questions {
+		return topicAgentQuestionMaxSteps, topicAgentQuestionMaxToolCalls
+	}
+	return topicAgentMaxSteps, topicAgentMaxToolCalls
+}
+
 // reserveCall takes a tool call out of the budget; false when the steps or
 // the calls are spent. One lock for both: ADK may run the tools of one
 // response concurrently.
 func (r *topicAgentRun) reserveCall() bool {
+	maxSteps, maxCalls := r.limits()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.modelCalls > topicAgentMaxSteps || r.toolCalls >= topicAgentMaxToolCalls {
+	if r.modelCalls > maxSteps || r.toolCalls >= maxCalls {
 		return false
 	}
 	r.toolCalls++
@@ -512,10 +717,18 @@ func (r *topicAgentRun) firstCallRefused() {
 	r.refused = true
 }
 
+// finalBlock tells the model that its tools are gone.
+func (r *topicAgentRun) finalBlock() string {
+	if r.questions {
+		return prompts.TopicAgentQuestionsFinalBlock
+	}
+	return prompts.TopicAgentFinalBlock
+}
+
 // withoutTools is cfg for a call that has to answer: no tools, and the system
-// instruction says so. cfg itself is not changed. The instruction exists in
-// this request only, never in the conversation.
-func withoutTools(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig {
+// instruction says so with finalBlock. cfg itself is not changed. The
+// instruction exists in this request only, never in the conversation.
+func withoutTools(cfg *genai.GenerateContentConfig, finalBlock string) *genai.GenerateContentConfig {
 	var out genai.GenerateContentConfig
 	if cfg != nil {
 		out = *cfg
@@ -526,7 +739,7 @@ func withoutTools(cfg *genai.GenerateContentConfig) *genai.GenerateContentConfig
 		sys.Role = out.SystemInstruction.Role
 		sys.Parts = slices.Clone(out.SystemInstruction.Parts)
 	}
-	sys.Parts = append(sys.Parts, genai.NewPartFromText("\n"+prompts.TopicAgentFinalBlock))
+	sys.Parts = append(sys.Parts, genai.NewPartFromText("\n"+finalBlock))
 	out.SystemInstruction = sys
 	return &out
 }
@@ -570,33 +783,34 @@ func (r *topicAgentRun) finalRetry(ctx context.Context) *model.LLMRequest {
 	}
 	r.modelCalls++
 	req := *r.lastReq
-	req.Config = withoutTools(req.Config)
+	req.Config = withoutTools(req.Config, r.finalBlock())
 	return &req
 }
 
 // beforeModel counts the call and, with codeFirst, limits the first ones to
-// code_exec. Past topicAgentMaxSteps, or with topicAgentMaxToolCalls spent,
-// the call goes without tools and with prompts.TopicAgentFinalBlock; a call
-// after step topicAgentMaxSteps+1 ends the run.
+// code_exec. Once the steps or the tool calls of limits are spent, the call
+// goes without tools and with finalBlock; only one call past the steps is made,
+// the next ends the run.
 func (r *topicAgentRun) beforeModel(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+	maxSteps, maxCalls := r.limits()
 	r.mu.Lock()
 	r.modelCalls++
 	n := r.modelCalls
-	callsSpent := r.toolCalls >= topicAgentMaxToolCalls
+	callsSpent := r.toolCalls >= maxCalls
 	codeFirst := r.codeFirst && r.codeRuns == 0 && n <= topicAgentCodeFirstCalls
-	if n <= topicAgentMaxSteps+1 {
+	if n <= maxSteps+1 {
 		last := *req // before the config is replaced below
 		r.lastReq = &last
 	}
 	r.mu.Unlock()
 	switch {
-	case n > topicAgentMaxSteps+1:
+	case n > maxSteps+1:
 		r.mu.Lock()
 		r.modelCalls-- // not made
 		r.mu.Unlock()
 		return nil, errTopicAgentStepLimit
-	case n > topicAgentMaxSteps || callsSpent:
-		req.Config = withoutTools(req.Config)
+	case n > maxSteps || callsSpent:
+		req.Config = withoutTools(req.Config, r.finalBlock())
 	case codeFirst:
 		req.Config = onlyCodeExec(req.Config)
 	}
@@ -669,6 +883,9 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 		r.codeOutputs = append(r.codeOutputs, computed)
 		if name == "code_exec" {
 			r.codeRuns++
+		}
+		if r.questions {
+			r.computed = append(r.computed, computedText(name, args, computed))
 		}
 	}
 	r.mu.Unlock()
@@ -756,7 +973,7 @@ func (r *topicAgentRun) modelResult(result map[string]any, target string) (shown
 		if id, err := uuid.Parse(target); err == nil {
 			at = max(0, slices.IndexFunc(chunks, func(c mcp.ResultChunk) bool { return c.ID == id.String() }))
 		}
-		kept, used, less := fitChunks(chunks, at, left)
+		kept, used, less := fitChunks(chunks, at, left, r.questions)
 		left -= used
 		cut = cut || less
 		found = len(kept)
@@ -787,10 +1004,14 @@ func (r *topicAgentRun) modelResult(result map[string]any, target string) (shown
 // fitChunks returns chunks[at] with as many of its neighbours, the closest
 // first and without a gap, as fit room, the bytes they take and whether
 // anything is missing. chunks[at] is always kept, with its text cut if it is
-// too large alone.
-func fitChunks(chunks []mcp.ResultChunk, at, room int) (kept []mcp.ResultChunk, used int, cut bool) {
+// too large alone. fileIDs: the model also gets each chunk's file id.
+func fitChunks(chunks []mcp.ResultChunk, at, room int, fileIDs bool) (kept []mcp.ResultChunk, used int, cut bool) {
 	label := func(c mcp.ResultChunk) int {
-		return mcp.JSONSize(c.ID) + mcp.JSONSize(c.FileName) + topicAgentChunkFrame
+		size := mcp.JSONSize(c.ID) + mcp.JSONSize(c.FileName) + topicAgentChunkFrame
+		if fileIDs && c.FileID != "" {
+			size += mcp.JSONSize(c.FileID) + len(`"file_id":,`)
+		}
+		return size
 	}
 	fits := func(i int) bool {
 		if i < 0 || i >= len(chunks) {

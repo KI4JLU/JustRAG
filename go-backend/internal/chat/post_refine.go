@@ -57,10 +57,15 @@ func (h *Handler) runRefineGate(
 			"mode", string(mode), "triggering", len(triggering))
 		return "", nil, v1Claims
 	}
-	if strings.TrimSpace(refined) == strings.TrimSpace(aiResponse) {
-		// Identical text: skip persist + v2 verifier (would re-spend
-		// the same LLM call on the same input). Still emit complete
-		// with an empty diff so the frontend can clear its
+	rejected := answerChecksFrom(ctx).rejects(refined)
+	if rejected {
+		logctx.From(ctx).Warn("factuality refine: unsupported amount in the rewrite; keeping original answer",
+			"mode", string(mode), "triggering", len(triggering), "messageId", aiMsgID)
+	}
+	if rejected || strings.TrimSpace(refined) == strings.TrimSpace(aiResponse) {
+		// The original stays: skip persist + v2 verifier (on identical text
+		// it would re-spend the same LLM call on the same input). Still emit
+		// complete with an empty diff so the frontend can clear its
 		// "korrigiert" indicator instead of leaving it spinning.
 		status := &RefineStatus{
 			Mode:         string(mode),

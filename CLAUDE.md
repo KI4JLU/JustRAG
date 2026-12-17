@@ -40,9 +40,10 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `chat_answer_tools_by_route` (global-only, `{}`) — per-route answer-tool allowlists, enforced at catalog AND dispatch; an unclassified turn gets no tools once any route is configured.
 - `chat_web_search_enabled` (global-only, off) — per-turn `webSearch` opt-in.
 - `chat_sql_query_enabled` (global-only, off) — `sql_query` tool; **not a security boundary** (see Local dev setup).
-- `chat_code_exec_enabled` (global-only, off) — `code_exec` tool: Python in a one-run gVisor pod without network; needs `SANDBOX_URL` + `SANDBOX_TOKEN` and a chat that attaches a `codeexec.Turn` (topic chats in agent mode with an attached document do, `chat_topic_agent_enabled`; other topic chats and planners do not). Contract `docs/api-contracts/code-exec.md`, runbook `docs/runbooks/code-exec-sandbox.md`. `internal/codeexec`, `internal/sandbox`.
+- `chat_code_exec_enabled` (global-only, off) — `code_exec` tool: Python in a one-run gVisor pod without network; needs `SANDBOX_URL` + `SANDBOX_TOKEN` and a chat that attaches a `codeexec.Turn` (topic chats in agent mode do, `chat_topic_agent_enabled` with an attached document and `chat_topic_agent_questions_enabled` without; other topic chats and planners do not). Contract `docs/api-contracts/code-exec.md`, runbook `docs/runbooks/code-exec-sandbox.md`. `internal/codeexec`, `internal/sandbox`.
 - `chat_answer_degenerate_run_limit` (global-only, 400 runes, `0` = off) — guard against degenerate repeated output on every answer surface. `internal/chat/degenerate_guard.go`.
 - `chat_topic_agent_enabled` (off, global with per-KB override) + `chat_topic_agent_inline_kb_tokens` (global-only, 24000, `0` = never inline) — document-check agent mode: streaming topic turns of a conversation with an attached document (no document = exactly the standard path) are answered by an ADK agent that computes numbers in the sandbox (falls back to the standard path only when the agent cannot be built; steps stream live from a start step); small topics are inlined whole as rules; amounts no code printed get a note. `internal/chat/topic_agent*.go`, `topic_rules.go`, `number_check.go`; mechanism `docs/agent-orchestration.md` § Topic agent mode.
+- `chat_topic_agent_questions_enabled` (off, global with per-KB override, independent of `chat_topic_agent_enabled`) — agent mode for questions without an attached document: the topic is always searched first, then an ADK agent may search again, read on and compute; replaces Supervisor, Plan-and-Execute and Agentic. Comparison, reformat follow-ups, policy-fixed routes, `webSearch: true` and non-streaming turns stay on the normal chat, DRIFT, long-context and the overview table keep the turns they take today; the normal chat's answer tools are not available to it. `internal/chat/topic_agent_questions.go`; mechanism `docs/agent-orchestration.md` § Topic agent mode.
 - `chat_compare_*` (off) — in-chat single-file comparison (`internal/chatattach`).
 - `chat_condense_keep_raw_enabled` (off — stays off, measured no gain).
 - `chat_tabular_*`, `tabular_*` — spreadsheet Q&A: typed SQL tables + hybrid text, tabular router (`chat_tabular_router_enabled` **on**), AST SQL validator. Needs `JUSTRAG_DB_URL_READONLY` grants. Runbook `docs/runbooks/spreadsheet-ingest-ops.md`.
@@ -198,12 +199,13 @@ Streaming `complex_reasoning` turns dispatch through the first orchestrator whos
 |---|---|---|
 | 0 | DRIFT (global-synthesis) | `chat_drift_enabled` |
 | 1 | Long-context (global-synthesis) | `chat_longcontext_enabled` |
-| 2 | Supervisor | `chat_supervisor_enabled` |
-| 3 | Plan-and-Execute | `chat_plan_execute_enabled` (+ `_dag`, `_dag_iterative`, `_tool_aware`) |
-| 4 | Agentic | `chat_agentic_enabled` |
-| 5 | Standard `PrepareChatContext` | always-on fallback |
+| 2 | Topic agent (questions, no document) | `chat_topic_agent_questions_enabled` |
+| 3 | Supervisor | `chat_supervisor_enabled` |
+| 4 | Plan-and-Execute | `chat_plan_execute_enabled` (+ `_dag`, `_dag_iterative`, `_tool_aware`) |
+| 5 | Agentic | `chat_agentic_enabled` |
+| 6 | Standard `PrepareChatContext` | always-on fallback |
 
-`internal/eval.SelectOrchestrator` mirrors this ladder — keep them in sync, and every orchestrator must set `FinalChunks`.
+`internal/eval.SelectOrchestrator` mirrors this ladder — keep them in sync (except row 2: the eval has no topic agent and never returns it), and every orchestrator must set `FinalChunks`.
 
 ## Model tier resolution
 

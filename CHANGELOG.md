@@ -25,6 +25,10 @@ one-step rollback** (`cmd/migrate` is up-only).
   - Tell the owners of topics with a Git source before the deploy. To see which are affected: `SELECT kb_id, repo_url, sync_schedule FROM git_repo_sources;`
 - **Usage-policy notice** (#347, #348): users who accepted an earlier version are now told that the documents changed. When you raise `policy_acceptance_version`, also set the new optional `policy_acceptance_change_note` (Admin → Einstellungen, at most 1000 characters), and replace or clear it with every further version.
 - **Translator start language** (#357): `translator_default_target_lang` no longer has an effect in the web app, and the admin setting is gone. Each user starts with the language opposite their interface language (German → English, English → German) or with a target they starred, remembered in their browser.
+- **Agent mode for document checks** (#364, `chat_topic_agent_enabled`, default off): in a topic chat with an attached document an agent reads the document, computes with code and marks amounts no code produced. It needs `chat_code_exec_enabled`, `SANDBOX_URL` and `SANDBOX_TOKEN`. The chat turn budget does not apply to it: a turn stops after 1200 s (`chat_turn_max_runtime_agent_seconds`).
+  - Do not set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`, or `ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN` to `1` or `otel_semconv_1_36`: they can export document content.
+  - The AG-UI agent chat (`chat_agent_chat_enabled`) now sends `enable_thinking=false` to models flagged as reasoning when the reasoning toggle is off.
+- **Agent mode for questions** (`chat_topic_agent_questions_enabled`, default off, global or per topic): after the normal topic search an agent may search again, read on and calculate before it answers. No migration. It takes the place of Supervisor, Plan-and-Execute and Agentic on these turns and makes more model calls per question, so answers take longer; try it on single topics first.
 
 ## v26.12.1 — 2026-12-11
 

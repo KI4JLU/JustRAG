@@ -122,6 +122,10 @@ func kbSearchHandler(svc SearchService) mcp.ToolHandlerFunc {
 				FileName: c.FileName,
 				Content:  c.Content,
 				Score:    c.Score,
+
+				Pages:     vector.PagesFromMetadata(c.Metadata),
+				NodeKind:  c.NodeKind,
+				TreeLevel: c.TreeLevel,
 			})
 		}
 		return out, nil

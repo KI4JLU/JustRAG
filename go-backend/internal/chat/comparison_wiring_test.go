@@ -239,7 +239,7 @@ func TestTryDeepChat_ComparisonPlainPath_IgnoresKbSystemPrompt(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	handled, err := h.tryDeepChat(ctx, &chatStream{w: w}, "chat1", "kb1", "de", "", "Bitte vergleichen", "", "",
-		sentinel, "", wiringBody(attID), turnAnchor{}, GraphTraversalDecision{}, nil, nil, nil, turnPolicy{gate: chatpolicy.Decision{RuleIndex: -1}})
+		sentinel, "", wiringBody(attID), turnAnchor{}, GraphTraversalDecision{}, nil, nil, nil, turnPolicy{gate: chatpolicy.Decision{RuleIndex: -1}}, false)
 	if err != nil || !handled {
 		t.Fatalf("tryDeepChat did not handle the comparison turn; body: %s", w.Body.String())
 	}

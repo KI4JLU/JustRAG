@@ -151,9 +151,9 @@ func (h *Handler) runPostResponseTasks(
 	// RAGAS): the answer may rest on the user's documents, which that context
 	// does not contain, so those checks would flag correct answers. The
 	// citation validator still runs — it reads every source, documents
-	// included. A topic-agent turn skips them for the same reason: its
-	// answer rests on code output and on chunks the agent searched, which
-	// the KB context does not hold (R14).
+	// included. A topic-agent turn about a document skips them for the same
+	// reason (R14). One without a document runs them: contextText is then
+	// answerEvidence, which holds what the agent found and computed.
 	attTurn := attachmentTurn(ctx) || isTopicAgentTurn(ctx)
 
 	if FactcheckEnabled(ctx, h.siteConfigReader) && !attTurn {
@@ -240,7 +240,7 @@ func (h *Handler) runPostResponseTasks(
 	validatorEnabled := CitationValidationEnabled(ctx, h.siteConfigReader)
 	verifierEnabled := ChatFactualityVerifierEnabled(ctx, h.siteConfigReader) && !attTurn
 	verifierAlwaysRun := ChatFactualityVerifierAlwaysRun(ctx, h.siteConfigReader)
-	gateEnabled := ChatFactualityGateEnabled(ctx, h.siteConfigReader) && !attTurn
+	gateEnabled := ChatFactualityGateEnabled(ctx, h.siteConfigReader) && !attTurn && !answerChecksFrom(ctx).keepsAnswer()
 	gateMaxRefines := ChatFactualityGateMaxRefines(ctx, h.siteConfigReader)
 	// AP-D2: when chat_self_rag_enabled is on, Self-RAG REPLACES the
 	// legacy factuality verifier in the goroutine below. Mutually
