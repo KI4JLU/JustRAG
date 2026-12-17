@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -31,6 +32,10 @@ const (
 
 // writeGrace is the time left to tell the client that maxRequest has passed.
 const writeGrace = 5 * time.Second
+
+// lostAfter is how long a runner may leave the manager's TCP packets
+// unanswered, about.
+const lostAfter = 20 * time.Second
 
 type handler struct {
 	pool          *Pool
@@ -56,8 +61,18 @@ func newHandler(p *Pool, token string, maxRequest time.Duration) *handler {
 		maxRequest:    maxRequest,
 		uploadTimeout: 30 * time.Second, // as in the runner
 		transport: &http.Transport{
-			Proxy:       nil, // pods are reached directly
-			DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			Proxy: nil, // pods are reached directly
+			DialContext: (&net.Dialer{
+				Timeout: 5 * time.Second,
+				// Out of memory, the kernel kills a gVisor sandbox together
+				// with its network stack, so nobody closes the connection.
+				// This notices after lostAfter; Go's default takes longer than
+				// maxRequest.
+				Control: limitUnacked,
+				KeepAliveConfig: net.KeepAliveConfig{
+					Enable: true, Idle: lostAfter / 4, Interval: lostAfter / 4, Count: 3,
+				},
+			}).DialContext,
 			// Never reuse a connection. DisableKeepAlives would also send
 			// "Connection: close", and then a runner that refuses a request
 			// early resets the connection before its answer is read.
@@ -238,6 +253,10 @@ func errorClass(err error) string {
 	switch {
 	case isOp && opErr.Op == "dial":
 		return "dial"
+	case errors.Is(err, syscall.ETIMEDOUT):
+		// The keep-alive probes failed. Before the next case: this error calls
+		// itself a timeout too, but maxRequest has not passed.
+		return "lost"
 	case errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
 	case isOp, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
