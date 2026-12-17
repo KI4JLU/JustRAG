@@ -1,8 +1,9 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useKbCore } from '../../contexts/KbCoreContext';
 import { useKbData } from '../../contexts/KbDataContext';
 import { useKbSourceRights } from '../../hooks/useKbSourceRights';
+import { singlePageOf, websiteSync } from '../sources/sourceDetails';
 
 const TextSourceViewer = lazy(() => import('../sidebar/TextSourceModal').then(module => ({ default: module.TextSourceViewer })));
 const PdfPreviewModal = lazy(() => import('../preview/PdfPreviewModal').then(module => ({ default: module.PdfPreviewModal })));
@@ -12,16 +13,30 @@ const WebResultsEditor = lazy(() => import('../sources/WebResultsEditor').then(m
 
 export function TopicModals() {
   const { currentKb } = useKbCore();
-  const { fileMgmt, webTools } = useKbData();
+  const { fileMgmt, webTools, webSources, syncingWebSourceIds, syncWebSourceNow } = useKbData();
   // The previews read a KB file with previewSources; their download action
   // needs downloadSources of the file's own topic. A preview outlives a topic
   // switch, so the open topic's right counts only for a file in its list;
   // anything else (a stale preview, a list not loaded yet) offers no
   // download. A library file (a chat attachment) is the caller's own: always
   // downloadable.
-  const { downloadSources } = useKbSourceRights();
+  const { downloadSources, manageSources } = useKbSourceRights();
   const mayDownload = (fileId: string | undefined) =>
     downloadSources && fileId != null && fileMgmt.files.some(f => f.id === fileId);
+
+  // A single website's preview follows its source: the sync state as it is
+  // now, and the page's new copy once a changed page is indexed.
+  const { previewPage, showPreviewModal, refreshWebsitePreview } = webTools;
+  const website = previewPage?.websiteId ? webSources.find(s => s.id === previewPage.websiteId) : undefined;
+  const websitePage = website && singlePageOf({ kind: 'web', source: website }, fileMgmt.files.filter(f => f.webSourceId === website.id));
+  const shownId = previewPage?.fileId;
+  const newCopy = showPreviewModal && shownId && websitePage && websitePage.id !== shownId ? websitePage : undefined;
+  const newCopyId = newCopy?.id;
+  useEffect(() => {
+    if (newCopy && shownId) void refreshWebsitePreview(shownId, newCopy);
+    // The list is polled: only another copy is read, not the same one in a new list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newCopyId, shownId, refreshWebsitePreview]);
 
   return (
     <>
@@ -31,6 +46,7 @@ export function TopicModals() {
         {webTools.showPreviewModal && webTools.previewPage && <TextSourceViewer
           show={webTools.showPreviewModal}
           onClose={() => webTools.setShowPreviewModal(false)}
+          fileId={webTools.previewPage.fileId}
           fileName={webTools.previewPage.title}
           content={webTools.previewPage.content}
           format={webTools.previewPage.format ?? 'markdown'}
@@ -38,6 +54,7 @@ export function TopicModals() {
           origin={webTools.previewPage.origin}
           canDownload={webTools.previewPage.ownFile === true || mayDownload(webTools.previewPage.fileId)}
           downloadPath={webTools.previewPage.downloadPath}
+          websiteSync={website && websiteSync(website, syncingWebSourceIds.has(website.id), manageSources ? () => syncWebSourceNow(website.id) : undefined)}
           back={webTools.previewPage.back && {
             trail: webTools.previewPage.back.trail,
             onBack: () => { webTools.setShowPreviewModal(false); webTools.previewPage?.back?.onBack(); },
@@ -48,8 +65,7 @@ export function TopicModals() {
       {webTools.showWebResults && currentKb && (
         <Suspense fallback={<div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/50"><Loader2 className="animate-spin text-white" /></div>}>
           <WebResultsEditor
-            type={webTools.toolTab === 'websearch' ? 'websearch' : 'crawl'}
-            results={(webTools.toolTab === 'websearch' ? webTools.searchResults.map(r => ({ ...r, content: r.content ?? '' })) : webTools.crawlResults)}
+            results={webTools.searchResults.map(r => ({ ...r, content: r.content ?? '' }))}
             selectedUrls={webTools.selectedPages}
             onToggleSelection={(url) => {
               const next = new Set(webTools.selectedPages);
@@ -58,7 +74,7 @@ export function TopicModals() {
               webTools.setSelectedPages(next);
             }}
             onToggleSelectAll={() => {
-              const list = webTools.toolTab === 'websearch' ? webTools.searchResults : webTools.crawlResults;
+              const list = webTools.searchResults;
               if (webTools.selectedPages.size === list.length) {
                 webTools.setSelectedPages(new Set());
               } else {

@@ -3,13 +3,30 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { userErrorMessage } from '../../utils/userErrors';
 import type { LibraryFile, LibrarySource } from '../../hooks/useLibraryFiles';
-import type { KbFileRef } from './useLibraryPreview';
+import type { OpenKbFile, WebsitePreview } from './useLibraryPreview';
 import type { PreviewBack } from '../preview/PreviewHeader';
 import { SourcePreviewDialogs, type SourcePreviewTarget } from './SourcePreviewDialogs';
 import { canManageSources, loadSyncedSource } from './syncedSourceApi';
-import { syncKey, useLibrarySourceSyncs, type SyncRead, type SyncRef } from './useLibrarySourceSyncs';
-import type { SourceDetailsTarget } from '../sources/sourceDetails';
+import { isGone, syncKey, useLibrarySourceSyncs, type SyncRead, type SyncRef } from './useLibrarySourceSyncs';
+import { singlePageOf, websiteSync, type SourceDetailsTarget } from '../sources/sourceDetails';
 import type { FileEntry } from '../../types';
+
+/** How often a website's new copy is looked for while it is indexed. */
+const REPLACEMENT_POLL_MS = 5000;
+/** Ten minutes: the new copy of a large page takes a while, but not forever. */
+const REPLACEMENT_POLLS_MAX = 120;
+
+/** The single-page website whose page is open in the library preview. */
+interface OpenWebsite {
+    /** The opening it belongs to (`generation`). */
+    run: number;
+    ref: SyncRef;
+    canSync: boolean;
+    shownId: string;
+    read: { target: SourceDetailsTarget; files: FileEntry[] };
+    /** Reads so far for the new copy. */
+    polls: number;
+}
 
 type Synced = Extract<SourcePreviewTarget, { kind: 'synced' }>;
 const refOf = (o: Synced): SyncRef => ({ kbId: o.kbId, kind: o.target.kind, sourceId: o.target.source.id });
@@ -27,19 +44,22 @@ export interface SourcePreviewOptions {
     /** Opens a library file's preview (a crawled page); focus returns to `returnFocus`, `back` leads to the crawl. */
     openPreview: (file: LibraryFile, returnFocus?: HTMLElement | null, back?: PreviewBack) => void;
     /** Opens a topic file's preview (a feed, space or repository entry); `back` leads to the source. */
-    openKbFile: (file: KbFileRef, returnFocus?: HTMLElement | null, back?: PreviewBack) => void;
+    openKbFile: OpenKbFile;
+    /** Keeps the open page of a single-page website up to date. */
+    websitePreview?: WebsitePreview;
 }
 
 /**
  * The preview of a synced source in the library, as the sources list opens
  * it: a feed, space or repository opens its details dialog (read through the
  * topic's own routes, from the first subscribing topic), with its entries,
- * as does a web source (a crawl, a fetched page). Pages crawled before
+ * as does a crawl of several pages; a website of one page opens as that
+ * page. Pages crawled before
  * crawls were recorded (no source in a topic) list from the library. An
  * entry opens its own preview. Whoever may manage the topic's sources can
  * sync the source from here, as in the topic.
  */
-export function useSourcePreview({ files, openPreview, openKbFile }: SourcePreviewOptions): {
+export function useSourcePreview({ files, openPreview, openKbFile, websitePreview }: SourcePreviewOptions): {
     /** `returnFocus`: the control focus goes back to when the preview closes (else the focused one). */
     openSource: (source: LibrarySource, name: string, returnFocus?: HTMLElement | null) => void;
     /** Drops the open preview and any load in flight, without moving focus (another preview opens). */
@@ -54,7 +74,10 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
     // Focus goes back to the control that opened the preview, also through an entry's preview.
     const opener = useRef<HTMLElement | null>(null);
     useEffect(() => () => { generation.current += 1; }, []);
-    const cancel = useCallback(() => { generation.current += 1; opener.current = null; setOpen(null); }, []);
+    // Its page shows in the library preview, which is handed every fresh read
+    // of the source until it closes.
+    const [website, setWebsite] = useState<OpenWebsite | null>(null);
+    const cancel = useCallback(() => { generation.current += 1; opener.current = null; setOpen(null); setWebsite(null); }, []);
     const close = useCallback(() => {
         const back = opener.current;
         cancel();
@@ -76,6 +99,7 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
     const onRead = useCallback((ref: SyncRef, loaded: SyncRead) => {
         if (session.current?.key === syncKey(ref)) session.current.read = { ...session.current.read, ...loaded };
         setOpen(prev => (prev?.kind === 'synced' && syncKey(refOf(prev)) === syncKey(ref) ? { ...prev, ...loaded } : prev));
+        setWebsite(prev => (prev && syncKey(prev.ref) === syncKey(ref) ? { ...prev, read: { ...prev.read, ...loaded }, polls: 0 } : prev));
     }, []);
     const openRef = useRef(open);
     useEffect(() => { openRef.current = open; });
@@ -88,6 +112,14 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
         }
     }, [close, t, toast]);
     const { sync, follow, isSyncing } = useLibrarySourceSyncs({ onRead, onGone });
+    const requestSync = useCallback(async (ref: SyncRef, { kind, source }: SourceDetailsTarget) => {
+        try {
+            await sync(ref, source);
+            toast.success(t(SYNC_TOAST[kind].ok));
+        } catch (err: unknown) {
+            toast.error(userErrorMessage(err, t, { fallbackKey: SYNC_TOAST[kind].fail }));
+        }
+    }, [sync, t, toast]);
     const openSource = useCallback((source: LibrarySource, name: string, returnFocus?: HTMLElement | null) => {
         const run = ++generation.current;
         opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -118,22 +150,51 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
             const ref = { kbId, kind, sourceId };
             session.current = { key: syncKey(ref), read: loaded, gone: false };
             if (loaded.target.source.status === 'syncing') follow(ref, loaded.target.source);
+            const page = singlePageOf(loaded.target, loaded.files);
+            if (page) {
+                openKbFile({ id: page.id, name: page.name, mime: page.type, kbId, origin: page.origin }, handOff(), undefined,
+                    () => setWebsite(prev => (prev?.run === run ? null : prev)));
+                setWebsite({ run, ref, canSync, shownId: page.id, read: loaded, polls: 0 });
+                return;
+            }
             setOpen({ kind: 'synced', name, source, target: loaded.target, files: loaded.files, kbId, canSync });
         }).catch((err) => { if (run === generation.current) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
-    }, [files, follow, t, toast]);
+    }, [files, follow, handOff, openKbFile, t, toast]);
 
+    const requestRef = useRef(requestSync);
+    useEffect(() => { requestRef.current = requestSync; });
+    useEffect(() => {
+        if (!website || !websitePreview) return;
+        const { ref, canSync, shownId, read: { target, files: entries }, polls } = website;
+        if (target.kind !== 'web') return;
+        websitePreview.setSync(shownId, websiteSync(target.source, isSyncing(ref), canSync ? () => requestRef.current(ref, target) : undefined));
+        // Dropped when the website changed or closed meanwhile.
+        const change = (fn: (w: OpenWebsite) => OpenWebsite | null) => setWebsite(prev => (prev === website ? fn(prev) : prev));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let stopped = false;
+        const later = (fn: () => void) => { if (!stopped && polls < REPLACEMENT_POLLS_MAX) timer = setTimeout(fn, REPLACEMENT_POLL_MS); };
+        const page = singlePageOf(target, entries);
+        if (page && page.id !== shownId) {
+            void websitePreview.replace(shownId, { id: page.id, name: page.name, mime: page.type, kbId: ref.kbId, origin: page.origin }).then(shown => {
+                if (shown) change(w => ({ ...w, shownId: page.id, polls: 0 }));
+                else later(() => change(w => ({ ...w, polls: w.polls + 1 })));
+            });
+        } else if (entries.some(f => f.id !== shownId && f.status !== 'error')) {
+            // A changed page: its new copy takes over once it is fully
+            // indexed, which is some time after it reads "completed".
+            later(() => {
+                loadSyncedSource(ref.kbId, ref.kind, ref.sourceId)
+                    .then(last => change(w => (last ? { ...w, read: last, polls: w.polls + 1 } : null)))
+                    .catch((err: unknown) => change(w => (isGone(err) ? null : { ...w, polls: w.polls + 1 })));
+            });
+        }
+        return () => { stopped = true; clearTimeout(timer); };
+    }, [website, isSyncing, websitePreview]);
 
     const startSync = useCallback(async () => {
         const o = openRef.current;
-        if (o?.kind !== 'synced') return;
-        const kind = o.target.kind;
-        try {
-            await sync(refOf(o), o.target.source);
-            toast.success(t(SYNC_TOAST[kind].ok));
-        } catch (err: unknown) {
-            toast.error(userErrorMessage(err, t, { fallbackKey: SYNC_TOAST[kind].fail }));
-        }
-    }, [sync, t, toast]);
+        if (o?.kind === 'synced') await requestSync(refOf(o), o.target);
+    }, [requestSync]);
 
     // While a started sync is awaited, the source shows as syncing, without
     // the previous run's counters (the worker sets "syncing" only once it

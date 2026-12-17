@@ -49,7 +49,7 @@ function landed(p: Pending, s: Source): boolean {
     return p.kind === 'web' && s.status === 'error' && (p.seen || p.status !== 'error');
 }
 
-const isGone = (err: unknown) => axios.isAxiosError(err) && (err.response?.status === 403 || err.response?.status === 404);
+export const isGone = (err: unknown) => axios.isAxiosError(err) && (err.response?.status === 403 || err.response?.status === 404);
 
 /** A fresh read: the source, and its entries when they were read too. */
 export interface SyncRead { target: SourceDetailsTarget; files?: FileEntry[] }
