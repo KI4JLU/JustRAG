@@ -43,6 +43,7 @@ e2e/.auth/
 !/docs/api-contracts/translator.md
 !/docs/api-contracts/notifications.md
 !/docs/api-contracts/code-exec.md
+!/docs/api-contracts/role-requires-reasoning.md
 !/docs/runbooks/
 /docs/runbooks/*
 !/docs/runbooks/hnsw-reindex.md

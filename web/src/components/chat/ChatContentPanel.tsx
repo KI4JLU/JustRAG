@@ -51,7 +51,7 @@ interface ChatContentPanelProps {
   files?: FileEntry[];
   filesPanel: ReactNode;
   seeCitations: boolean;
-  sourceProps: Pick<ComponentProps<typeof SourcePanel>, 'canPreview' | 'canDownload' | 'onPdfOpen' | 'onPreviewSource' | 'onPreviewUserFile'>;
+  sourceProps: Pick<ComponentProps<typeof SourcePanel>, 'canPreview' | 'canDownload' | 'onPdfOpen' | 'onPreviewSource' | 'onPreviewUserFile' | 'onAskAbout'>;
 }
 
 export function ChatContentPanel({ children, messages, transcriptKey, files, filesPanel, seeCitations, sourceProps, extraEntries, answering = false }: ChatContentPanelProps) {

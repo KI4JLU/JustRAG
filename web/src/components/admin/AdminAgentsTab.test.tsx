@@ -181,7 +181,8 @@ it('keeps the gated endpoint idle until enabled, and saves only the two edited f
     expect(approval()).toBeChecked();
     await userEvent.click(gate());
     await userEvent.click(approval());
-    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(axios.get).not.toHaveBeenCalledWith(expect.stringMatching(/\/admin\/agents$/), expect.anything());
+    expect(axios.get).not.toHaveBeenCalledWith(expect.stringMatching(/\/admin\/agents$/));
     expect(axios.post).not.toHaveBeenCalled();
     await userEvent.click(save());
     expect(await screen.findByText('Kein aktiver Anbieter')).toBeVisible();

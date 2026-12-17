@@ -14,7 +14,7 @@
 // than a 500.
 //
 // Require a live main Postgres; skipped when DB_* env is unset. Pool/skip
-// pattern follows internal/kbsubs/store_pg_integration_test.go.
+// pattern follows internal/kbcatalog/store_pg_integration_test.go.
 
 package kbfilters_test
 

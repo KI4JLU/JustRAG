@@ -31,6 +31,10 @@ type mockStore struct {
 	// chats GetChatSystemPrompt was asked for.
 	roles         map[string]bool
 	promptChatIDs []string
+	// requiresReasoning is what ChatRoleRequiresReasoning answers; reasoningErr
+	// makes it fail.
+	requiresReasoning bool
+	reasoningErr      error
 }
 
 func newMockStore() *mockStore {
@@ -86,7 +90,7 @@ func (m *mockStore) AddMessage(_ context.Context, p AddMessageParams) (*MessageR
 	return msg, nil
 }
 
-func (m *mockStore) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ *string, _ *string) error {
+func (m *mockStore) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ FeedbackInput) error {
 	return nil
 }
 
@@ -118,6 +122,10 @@ func (m *mockStore) GetKBSystemPrompt(_ context.Context, _ string) (*string, err
 func (m *mockStore) GetChatSystemPrompt(_ context.Context, _, chatID string) (*string, error) {
 	m.promptChatIDs = append(m.promptChatIDs, chatID)
 	return nil, nil
+}
+
+func (m *mockStore) ChatRoleRequiresReasoning(_ context.Context, _, _ string) (bool, error) {
+	return m.requiresReasoning, m.reasoningErr
 }
 
 func (m *mockStore) KBHasRole(_ context.Context, _, roleID string) (bool, error) {

@@ -141,6 +141,12 @@ type TrajectoryEvent struct {
 	// result event after it. A result without answers was skipped.
 	Questions []string          `json:"questions,omitempty"`
 	Answers   map[string]string `json:"answers,omitempty"`
+	// Output is what the program of a topic agent's code_exec call printed
+	// to stdout, or the calculator's result (on the agent_tool_call_result
+	// event, Reason code_exec or calculator),
+	// capped at 16 KiB on a rune boundary. Redacted with Args for a reader
+	// without citations.
+	Output string `json:"output,omitempty"`
 }
 
 // TrajChunkRef is the per-step chunk preview surfaced to the trajectory

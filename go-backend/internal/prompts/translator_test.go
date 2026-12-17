@@ -110,3 +110,72 @@ func TestTranslatorClosedSets(t *testing.T) {
 		t.Error("formality set")
 	}
 }
+
+// Code and markup are English by their keywords and tag names: every prompt
+// that names a language judges it by the prose.
+func TestTranslatorPromptsJudgeLanguageByProse(t *testing.T) {
+	for name, got := range map[string]string{
+		"detect":    TranslatorDetectSystem(),
+		"translate": TranslatorTranslateSystem("", "de", Adjustments{}, false),
+		"rephrase":  TranslatorRephraseSystem("", Adjustments{}, false),
+	} {
+		if !strings.Contains(got, "human-readable prose") || !strings.Contains(got, "programming keywords") || !strings.Contains(got, "most of the prose") {
+			t.Errorf("%s prompt does not judge the language by the prose: %s", name, got)
+		}
+	}
+}
+
+// HTML or code comes back as the same code with only its text changed, never
+// as Markdown.
+func TestTranslatorPromptsKeepMarkup(t *testing.T) {
+	for name, got := range map[string]string{
+		"translate": TranslatorTranslateSystem("de", "en-gb", Adjustments{}, false),
+		"rephrase":  TranslatorRephraseSystem("de", Adjustments{}, false),
+	} {
+		if !strings.Contains(got, "change only its human-readable text") || !strings.Contains(got, "Never convert it to Markdown") {
+			t.Errorf("%s prompt does not keep markup: %s", name, got)
+		}
+	}
+}
+
+// Each format names what may change in it; prose and an unnamed format add
+// nothing, so a plain text's prompt stays as it was.
+func TestTranslatorPromptsNameTheFormat(t *testing.T) {
+	tests := []struct {
+		a    Adjustments
+		want string
+	}{
+		{Adjustments{Format: "markdown"}, "The text is Markdown."},
+		{Adjustments{Format: "html"}, "The text is HTML."},
+		{Adjustments{Format: "xml"}, "The text is XML."},
+		{Adjustments{Format: "latex"}, "The text is LaTeX."},
+		{Adjustments{Format: "code", CodeLanguage: "go"}, "The text is Go source code."},
+		{Adjustments{Format: "code"}, "The text is source code."},
+	}
+	for _, tc := range tests {
+		for name, got := range map[string]string{
+			"translate": TranslatorTranslateSystem("de", "en-gb", tc.a, false),
+			"rephrase":  TranslatorRephraseSystem("de", tc.a, false),
+		} {
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("%s %+v: prompt lacks %q", name, tc.a, tc.want)
+			}
+			// The general rule translates comments, LaTeX keeps them: the format decides.
+			if general, wins := strings.Index(got, translatorMarkupRule), strings.Index(got, translatorFormatWins); general < 0 || wins < general {
+				t.Errorf("%s %+v: the format's rule does not win over the general one", name, tc.a)
+			}
+		}
+	}
+	plain := TranslatorTranslateSystem("de", "en-gb", Adjustments{Format: "plain"}, false)
+	if plain != TranslatorTranslateSystem("de", "en-gb", Adjustments{}, false) || strings.Contains(plain, "The text is ") {
+		t.Errorf("a plain text's prompt changed: %s", plain)
+	}
+	for _, f := range []string{"plain", "markdown", "html", "xml", "latex", "code"} {
+		if !IsTranslatorFormat(f) {
+			t.Errorf("IsTranslatorFormat(%q) = false", f)
+		}
+	}
+	if IsTranslatorFormat("docx") || IsTranslatorCodeLanguage("cobol") || !IsTranslatorCodeLanguage("python") {
+		t.Error("format or code language sets are wrong")
+	}
+}

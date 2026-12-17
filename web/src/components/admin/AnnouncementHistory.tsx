@@ -174,6 +174,7 @@ function HistoryRow({ item, appName, language, t, actions }: {
         { id: item.id, type: item.type, category: 'announcements', createdAt: item.createdAt, data: item.data },
         t,
         appName,
+        language,
     );
     const tone = SYSTEM_NOTICE_TONES.find((x): x is SystemNoticeTone => x === item.data.tone);
     const meta = [

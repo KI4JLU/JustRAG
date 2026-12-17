@@ -25,7 +25,7 @@ func namedTool(name string, a adkbridge.Approval) tool.Tool {
 		})
 }
 
-func toolNames(tools []tool.Tool) []string {
+func agentToolNames(tools []tool.Tool) []string {
 	var out []string
 	for _, t := range tools {
 		out = append(out, t.Name())
@@ -44,8 +44,8 @@ func TestSubagentToolSelection(t *testing.T) {
 	}
 	got, instruction := (&AgentChatHandler{}).subagentTools(&agentChatProps{agent: &def}, "atlas/"+generalPurposeType, offered)
 	want := []string{"kb_search", "web_search", todoWriteToolName, "mcp_wiki_lookup"}
-	if !reflect.DeepEqual(toolNames(got), want) || instruction != "" {
-		t.Fatalf("got %v %q, want %v", toolNames(got), instruction, want)
+	if !reflect.DeepEqual(agentToolNames(got), want) || instruction != "" {
+		t.Fatalf("got %v %q, want %v", agentToolNames(got), instruction, want)
 	}
 }
 
@@ -253,8 +253,8 @@ func TestSubagentDropsUnavailableWebTools(t *testing.T) {
 	h := &AgentChatHandler{}
 	web := h.newWebTurn(&def, agentChatProps{})
 	got := h.ownWebTools(t.Context(), &agentChatProps{agent: &def}, web, "p", []tool.Tool{namedTool("web_search", adkbridge.ApprovalNever), namedTool("kb_search", adkbridge.ApprovalNever), namedTool(webFetchToolName, adkbridge.ApprovalNever)})
-	if !reflect.DeepEqual(toolNames(got), []string{"kb_search"}) {
-		t.Fatalf("got %v", toolNames(got))
+	if !reflect.DeepEqual(agentToolNames(got), []string{"kb_search"}) {
+		t.Fatalf("got %v", agentToolNames(got))
 	}
 }
 

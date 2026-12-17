@@ -36,15 +36,18 @@ vi.mock('./AuthenticatedApp', async () => {
   const { useToast } = await import('../contexts/ToastContext');
   const { useAuth } = await import('../contexts/AuthContext');
   const { Button } = await import('@ki4jlu/design-system');
+  const { useNavigate } = await import('@tanstack/react-router');
   return {
     default: function SignedInApp() {
       const toast = useToast();
+      const navigate = useNavigate();
       const { logout } = useAuth();
       reportError = toast.error;
       return (
         <>
           <Button>signed-in app</Button>
           <Button onClick={() => void logout()}>log out</Button>
+          <Button onClick={() => void navigate({ to: '/privacy' })}>to privacy</Button>
         </>
       );
     },
@@ -157,6 +160,32 @@ describe('App — the translator’s text when the session ends', () => {
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
   });
 
+  it('does not send an SSO reader of a legal page away on a late 401', async () => {
+    // The legal pages are public: the session ends, the document stays.
+    signIn('oidc');
+    window.history.replaceState(null, '', '/privacy');
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: translations.privacyPolicyTitle.en });
+
+    expire();
+
+    expect(goToSsoLogin).not.toHaveBeenCalled();
+    expect(localStorage.getItem('token')).toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: translations.privacyPolicyTitle.en })).toBeInTheDocument();
+  });
+
+  it('reads the address bar, not the last render: a 401 during Back to a legal page', async () => {
+    // The URL is already /privacy while the signed-in app is still on screen.
+    signIn('oidc');
+    render(<App />);
+    await screen.findByText('signed-in app');
+    window.history.pushState(null, '', '/privacy');
+
+    expire();
+
+    expect(goToSsoLogin).not.toHaveBeenCalled();
+  });
+
   it('stays when a late 401 for an earlier session is ignored', async () => {
     localStorage.setItem('token', 'new-token');
     localStorage.setItem('user', JSON.stringify({ id: 'u1', username: 'alice', role: 'user', authMethod: 'local' }));
@@ -178,6 +207,19 @@ function typeIntoComposer(userId = 'u1') {
 describe('App — the composer’s unsent text when the session ends', () => {
   let unregister: () => void;
   afterEach(() => { unregister?.(); });
+
+  it('is parked when the tab leaves the app for a legal page, for the app to take back', async () => {
+    // The legal pages render outside the signed-in app, so it unmounts.
+    signIn('local');
+    render(<App />);
+    await screen.findByText('signed-in app');
+    unregister = typeIntoComposer();
+
+    await userEvent.click(screen.getByRole('button', { name: 'to privacy' }));
+    await screen.findByRole('heading', { level: 1, name: translations.privacyPolicyTitle.en });
+
+    expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'unsent text' });
+  });
 
   it('is parked when a 401 ends the session, for a password user', async () => {
     signIn('local');

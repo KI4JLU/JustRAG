@@ -137,6 +137,10 @@ func (f *kbFake) GetKBRole(context.Context, string, string) (string, error) {
 	return f.role, nil
 }
 
+func (*kbFake) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func turnRequest(t *testing.T, method, target, user string) *http.Request {
 	t.Helper()
 	ctx := auth.WithUser(t.Context(), &auth.Claims{ID: user, Role: "user"})

@@ -411,6 +411,10 @@ func (s *fakeKBAccessStore) GetKBRole(_ context.Context, _, _ string) (string, e
 	return s.role, nil
 }
 
+func (s *fakeKBAccessStore) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 // A stored message is stripped at READ time for the current reader and the
 // KB's current flags: the same row reads stripped while viewer_see_citations
 // is off and complete once it is on.

@@ -462,8 +462,10 @@ func redactFlaggedClaims(in []FlaggedClaimStatus, keep map[int]bool) []FlaggedCl
 func redactTrajectory(e TrajectoryEvent, keep map[int]bool) TrajectoryEvent {
 	e.Chunks = nil
 	e.Args = ""
+	e.Output = ""
 	// A tool call's query is the model's argument, which can name a source.
-	if e.Decision == "agent_tool_call" {
+	switch e.Decision {
+	case "agent_tool_call", "agent_tool_call_result", "agent_tool_call_failed":
 		e.Query = ""
 	}
 	e.RefinedText = stripCitationMarkersExcept(e.RefinedText, keep)

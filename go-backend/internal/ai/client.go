@@ -202,7 +202,8 @@ type ChatRequest struct {
 	// request bytes for legacy call sites.
 	Tools []ChatTool `json:"tools,omitempty"`
 	// ToolChoice controls when the model may call tools. Accepts "auto" (default
-	// when Tools is set), "none" (force a content-only completion), or a
+	// when Tools is set), "none" (force a content-only completion), "required"
+	// (some tool must be called; StreamAnswer retries without it), or a
 	// structured forced choice `{type:"function",function:{name}}`. Typed as
 	// `any` so the OpenAI variants round-trip without a sum-type stand-in.
 	ToolChoice any `json:"tool_choice,omitempty"`
@@ -222,6 +223,12 @@ type ChatRequest struct {
 	// enable_thinking, so the switch must be sent explicitly. nil → dropped via
 	// omitempty (non-reasoning calls keep their original request bytes).
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+	// ContinueFinalMessage and AddGenerationPrompt are vLLM extensions: with
+	// continue_final_message=true and add_generation_prompt=false the model
+	// continues the last (assistant) message instead of starting a new turn.
+	// Only the thinking-budget continuation sets them (thinking_budget.go).
+	ContinueFinalMessage bool  `json:"continue_final_message,omitempty"`
+	AddGenerationPrompt  *bool `json:"add_generation_prompt,omitempty"`
 }
 
 // ThinkingChatTemplateKwargs returns the chat_template_kwargs that switch a
@@ -507,7 +514,7 @@ func (e *APIError) Error() string {
 
 // ChatCompletion calls the chat/completions endpoint with a 120s timeout.
 func (c *Client) ChatCompletion(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, unaryCompletionTimeout)
 	defer cancel()
 
 	var resp ChatResponse
@@ -597,7 +604,7 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 		// pool's doc comment).
 		defer streamScannerBufPool.Put(bufPtr)
 		scanner.Buffer((*bufPtr)[:0], 1024*1024)
-		finished := false // the provider gave a finish reason
+		finished := false // a finish_reason arrived
 		for scanner.Scan() {
 			// Every send to ch must select on ctx.Done() — otherwise a
 			// downstream consumer that exits (e.g. HTTP client disconnect)
@@ -660,7 +667,9 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 			delta := sr.Choices[0].Delta
 			hasTools := len(delta.ToolCalls) > 0
 			finishReason := sr.Choices[0].FinishReason
-			finished = finished || finishReason != ""
+			if finishReason != "" {
+				finished = true
+			}
 			if delta.Content == "" && delta.ReasoningContent == "" && delta.Reasoning == "" && !hasTools && finishReason == "" {
 				continue
 			}
@@ -736,12 +745,16 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 			return
 		}
 
-		if !finished && requiresCompleteStream(ctx) {
-			terminal = StreamChunk{Done: true, Err: errStreamCutOff}
+		// EOF without [DONE]: complete only if the provider sent a
+		// finish_reason. Otherwise it (or a proxy) closed the connection
+		// mid-answer, and the text so far must not pass for a whole answer.
+		last := terminal
+		if !finished && ctx.Err() == nil {
+			last.Err = errStreamIncomplete
+			logctx.From(ctx).Warn("stream ended without a completion marker — content truncated")
 		}
-		// Scanner exhausted without [DONE] — send Done anyway.
 		select {
-		case ch <- terminal:
+		case ch <- last:
 		case <-ctx.Done():
 		}
 	}(req.Model)
@@ -768,7 +781,7 @@ func (c *Client) openChatStream(ctx context.Context, body streamChatRequest) (*h
 		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.doStream(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("ai: do stream request: %w", err)
 	}
@@ -780,6 +793,9 @@ func (c *Client) openChatStream(ctx context.Context, body streamChatRequest) (*h
 	}
 	return resp, nil
 }
+
+// errStreamIncomplete is a stream closed without [DONE] or a finish_reason.
+var errStreamIncomplete = errors.New("ai: stream ended before the answer was complete")
 
 // endStreamOnContext ends a stream the reader stopped because ctx is done.
 // The terminal chunk carries ctx.Err(), so the content delivered so far is
