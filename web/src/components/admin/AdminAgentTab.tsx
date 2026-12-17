@@ -5,7 +5,6 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { CheckboxFieldRow, FieldRow, SelectFieldRow, TextareaFieldRow } from '../form/SettingsFieldRow';
 import { isChatWebSearchAvailable } from '../../utils/chatWebSearch';
 import AdminAgentMetricsCard from './AdminAgentMetricsCard';
-import AdminMCPSection from './AdminMCPSection';
 import { FooterActions } from './FooterActions';
 import { SECTION_CONFIGS, type SectionId } from './agentSections';
 import { validatePolicyJSON, validateToolsByRouteJSON, previewPolicy, type PolicyEnabledMap } from './policyPreview';
@@ -1933,18 +1932,6 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                         step={1}
                         value={siteConfigs.publication_review_days ?? '14'}
                         onChange={e => setSiteConfigs(prev => ({ ...prev, publication_review_days: e.target.value }))}
-                    />
-                </Section>
-
-                <Section title={t('agentSectionTools')} {...sectionState('tools')}>
-                    <AdminMCPSection siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} />
-
-                    <CheckboxFieldRow
-                        label={t('chatCodeExecEnabled')}
-                        help={t('chatCodeExecEnabledHelp')}
-                        width="wide"
-                        checked={siteConfigs.chat_code_exec_enabled === 'true' || siteConfigs.chat_code_exec_enabled === '1'}
-                        onCheckedChange={checked => setSiteConfigs(prev => ({ ...prev, chat_code_exec_enabled: checked ? 'true' : 'false' }))}
                     />
                 </Section>
 
