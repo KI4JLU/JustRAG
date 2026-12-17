@@ -12,6 +12,7 @@ import (
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
+	"google.golang.org/adk/v2/tool/toolconfirmation"
 	"google.golang.org/genai"
 )
 
@@ -19,8 +20,8 @@ type contextCounts struct {
 	Messages int `json:"messages"`
 	Files    int `json:"files"`
 	Sources  int `json:"sources"`
-	// Estimated size of the summarised events and of their summary, at the
-	// four characters per token the context ring uses. Zero on older cards.
+	// Estimated size of the summarised events and of their summary, at four
+	// characters per token. Zero on older cards.
 	TokensBefore int `json:"tokensBefore,omitempty"`
 	TokensAfter  int `json:"tokensAfter,omitempty"`
 }
@@ -123,6 +124,21 @@ func eventRunes(e *session.Event) int {
 	return n
 }
 
+// isApprovalEvent reports ADK's own approval requests and replies. They repeat
+// the arguments of the pending call, and ADK leaves them out of the prompt.
+func isApprovalEvent(e *session.Event) bool {
+	return slices.ContainsFunc(e.Content.Parts, func(p *genai.Part) bool {
+		return p != nil && (p.FunctionCall != nil && p.FunctionCall.Name == toolconfirmation.FunctionCallName ||
+			p.FunctionResponse != nil && p.FunctionResponse.Name == toolconfirmation.FunctionCallName)
+	})
+}
+
+// reportsPrompt tells whether the event's prompt count measures the
+// conversation. A web answer's prompt leaves the earlier messages out.
+func reportsPrompt(e *session.Event) bool {
+	return e.UsageMetadata != nil && e.UsageMetadata.PromptTokenCount > 0 && e.Author != webAnswerAgent
+}
+
 func runeTokens(runes int) int { return (runes + 3) / 4 }
 
 func contextFileKey(s ChatSource) string {
@@ -177,19 +193,32 @@ func buildContextView(s contextSnapshot, settings contextSettings, instruction s
 	for _, r := range s.latest {
 		weights[1] += utf8.RuneCountInString(contentTextOf(r.CompactedContent))
 	}
+	var compacted time.Time
 	for _, card := range s.cards {
+		if card.At.After(compacted) {
+			compacted = card.At
+		}
 		if !showSources {
 			card.Summary = ""
 			card.Counts.Files, card.Counts.Sources = 0, 0
 		}
 		view.Compactions = append(view.Compactions, card)
 	}
+	// Like ADK's trigger: the prompt size the model last reported, plus an
+	// estimate of the events after it. A count from before the latest
+	// compaction describes the larger prompt it replaced.
+	reported, later := 0, 0
 	for _, e := range s.events {
 		if e.Content == nil {
 			continue
 		}
-		if r := s.latest[[2]string{e.Branch, e.IsolationScope}]; r != nil && covers(r, e) {
+		if r := s.latest[[2]string{e.Branch, e.IsolationScope}]; r != nil && covers(r, e) || isApprovalEvent(e) {
 			continue
+		}
+		if reportsPrompt(e) && e.IsolationScope == "" && e.Timestamp.After(compacted) {
+			reported, later = int(e.UsageMetadata.PromptTokenCount), 0
+		} else {
+			later += eventRunes(e)
 		}
 		if isConversationMessage(e) {
 			view.Messages++
@@ -215,14 +244,22 @@ func buildContextView(s contextSnapshot, settings contextSettings, instruction s
 			}
 		}
 	}
-	// Round cumulative shares so all five segments always add up to 100.
+	// The weights split the total. They are the total only without a count.
 	total := weights[0] + weights[1] + weights[2] + weights[3]
-	denom := float64(max(total, settings.window*4))
+	if total == 0 {
+		weights[0], total = 1, 1
+	}
+	tokens := float64(total) / 4
+	if reported > 0 {
+		tokens = float64(reported + runeTokens(later))
+	}
+	// Round cumulative shares so all five segments always add up to 100.
+	denom := float64(total) * max(tokens, float64(settings.window))
 	var shares [4]int
 	cum, prev := 0, 0
 	for i, n := range weights {
 		cum += n
-		next := int(math.Round(100 * float64(cum) / denom))
+		next := int(math.Round(100 * float64(cum) * tokens / denom))
 		shares[i] = next - prev
 		prev = next
 	}

@@ -362,18 +362,125 @@ func TestContextSnapshotLoadsOnlyUncoveredResults(t *testing.T) {
 	}
 }
 
+type contextWindowProvider struct {
+	chatTestConfigStore
+	window int
+}
+
+func (p *contextWindowProvider) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
+	return []ai.AIModelInfo{{Name: "other", ContextWindow: 5000}, {Name: "model", IsDefault: true, ContextWindow: p.window}}, nil
+}
+
+// The ring and the trigger share one window, and the ring falls back to its
+// estimate once a compaction has outdated the reported count.
+func TestContextRingUsesModelWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		stored, window, reported, used int
+	}{
+		{"model window", 229_376, 229_376, 84_014, 37},
+		{"no stored window", 0, 32_768, 16_384, 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := func(tokens int) []ai.StreamChunk {
+				return []ai.StreamChunk{{Content: "An answer"}, {FinishReason: "stop", Usage: &ai.ChatUsage{PromptTokens: tokens, CompletionTokens: 5, TotalTokens: tokens + 5}, Done: true}}
+			}
+			// Four turns reach past ADK's retained tail, so a trigger on a
+			// smaller window would compact. The last count is the one shown.
+			older := tc.window * 3 / 4
+			client := &agentFakeClient{turns: [][]ai.StreamChunk{turn(older), turn(older), turn(older), turn(tc.reported)}}
+			var h AgentChatHandler
+			f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+				d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
+				d.AI = ai.NewConfigResolver(&contextWindowProvider{window: tc.stored})
+				d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+					return &ai.CompletionResult{Content: "Prior conversation.", PromptTokens: 200_000, CompletionTokens: 5}, nil
+				}
+				h.d = *d
+			})
+			id := ""
+			for range 4 {
+				resp, wire := surfaceRequest(t, f.server, "/api/agents/atlas/agui/chat", f.userID, agentUserMsg(id, "A question"))
+				require.Contains(t, wire, "RUN_FINISHED")
+				require.NotContains(t, wire, agui.ContextStartedEvent)
+				if id == "" {
+					id = resp.Header.Get("X-Chat-Id")
+				}
+			}
+			compaction, err := h.contextSettings(t.Context(), "model")
+			require.NoError(t, err)
+			require.Equal(t, tc.window, compaction.window)
+			require.Equal(t, compaction, h.contextViewSettings(t.Context()))
+			var view contextView
+			path := "/api/chats/" + id + "/context"
+			resp, body := surfaceRequest(t, f.server, path, f.userID, nil)
+			require.Equal(t, 200, resp.StatusCode, body)
+			require.NoError(t, json.Unmarshal([]byte(body), &view))
+			require.Equal(t, tc.used, view.Used)
+			resp, body = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
+			require.Equal(t, 200, resp.StatusCode, body)
+			require.NoError(t, json.Unmarshal([]byte(body), &view))
+			require.Len(t, view.Compactions, 1)
+			require.Less(t, view.Used, 20)
+		})
+	}
+}
+
+// A manual compaction outdates the reported count for ADK's trigger too: the
+// next turn must not summarize again because the replaced prompt was too large.
+func TestManualCompactionSettlesTrigger(t *testing.T) {
+	const window = 100_000
+	turn := func(tokens int) []ai.StreamChunk {
+		return []ai.StreamChunk{{Content: "An answer"}, {FinishReason: "stop", Usage: &ai.ChatUsage{PromptTokens: tokens}, Done: true}}
+	}
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{turn(1000), turn(1000), turn(90_000), turn(1000)}}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+		d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
+		d.AI = ai.NewConfigResolver(&contextWindowProvider{window: window})
+		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+			return &ai.CompletionResult{Content: "Prior conversation."}, nil
+		}
+	})
+	id := ""
+	send := func() string {
+		in := agentUserMsg(id, "A question")
+		// The retrieval events push the next turn past ADK's retained tail.
+		in["forwardedProps"] = map[string]any{"kbId": f.kbID}
+		resp, wire := surfaceRequest(t, f.server, "/api/agents/atlas/agui/chat", f.userID, in)
+		require.Contains(t, wire, "RUN_FINISHED")
+		if id == "" {
+			id = resp.Header.Get("X-Chat-Id")
+		}
+		return wire
+	}
+	for range 3 {
+		require.NotContains(t, send(), agui.ContextStartedEvent)
+	}
+	resp, body := surfaceRequest(t, f.server, "/api/chats/"+id+"/context/compact", f.userID, map[string]any{})
+	require.Equal(t, 200, resp.StatusCode, body)
+	require.NotContains(t, send(), agui.ContextStartedEvent)
+	// The stored counts stay for the admin protocol.
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM adk_events WHERE session_id=$1 AND body->'usageMetadata'->>'promptTokenCount'='90000'`, id))
+}
+
 type offlineContextProvider struct {
 	chatTestConfigStore
+	err     error
 	lookups atomic.Int32
 }
 
 func (p *offlineContextProvider) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
 	p.lookups.Add(1)
-	return nil, nil
+	return nil, p.err
 }
 
 func TestStoredContextWithoutActiveProvider(t *testing.T) {
-	provider := &offlineContextProvider{}
+	t.Run("none active", func(t *testing.T) { testStoredContextOffline(t, nil) })
+	t.Run("config unreadable", func(t *testing.T) { testStoredContextOffline(t, errors.New("provider rows unreadable")) })
+}
+
+func testStoredContextOffline(t *testing.T, resolveErr error) {
+	provider := &offlineContextProvider{err: resolveErr}
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{}, func(d *AgentChatDeps) {
 		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
 		cfg["agent_chat_enabled"] = "true"
@@ -402,8 +509,9 @@ func TestStoredContextWithoutActiveProvider(t *testing.T) {
 	require.Len(t, view.Compactions, 1)
 	require.Equal(t, "A stored summary.", view.Compactions[0].Summary)
 	require.Equal(t, 25, view.Shares.Instructions)
-	require.Zero(t, provider.lookups.Load())
+	lookups := provider.lookups.Load()
+	require.Positive(t, lookups)
 	resp, _ = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
 	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
-	require.EqualValues(t, 1, provider.lookups.Load())
+	require.Equal(t, lookups+1, provider.lookups.Load())
 }
