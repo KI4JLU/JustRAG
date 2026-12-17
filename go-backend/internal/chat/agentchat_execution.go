@@ -395,6 +395,9 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 			return ctx, nil, err
 		}
 	}
+	if !props.codeEnabled {
+		retriever.filesGone()
+	}
 	if !props.codeEnabled && !sends && (prior == nil || len(prior.Outputs) == 0) {
 		return ctx, nil, nil
 	}
@@ -406,7 +409,11 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 	if props.codeEnabled {
 		// The manifest points at /work/in, which only code has.
 		props.fileInstruction = manifest
+		props.hasFiles = manifest != ""
 		ctx = codeexec.WithTurn(ctx, codeTurn)
+	}
+	if !props.hasFiles {
+		retriever.filesGone()
 	}
 	return ctx, codeTurn, nil
 }
