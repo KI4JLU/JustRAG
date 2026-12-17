@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
+import { stashLiveDrafts, takeStashedDrafts } from '../utils/composerDraftStash';
 import * as chatAttachments from '../utils/chatAttachments';
 import { uploadStorageNoticeKey } from '../hooks/useUploadStorageNotice';
 import { Profiler, memo, type ComponentProps } from 'react';
@@ -1294,7 +1295,82 @@ describe('Atlas agent chat in the shell', () => {
     await userEvent.click(screen.getByText(entry.title, { selector: '[data-testid="history-item-title"]' }));
     expect(await screen.findByText(ANSWERS[C9])).toBeVisible();
     expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toHaveValue('');
+    await goBack();
+    expect(await screen.findByDisplayValue('Nächste Frage')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: translations.newChat.de }));
+    await waitFor(() => expect(path()).toBe('/chat'));
+    expect(await screen.findByRole('textbox', { name: translations.agentPrompt.de })).toHaveValue('');
+  });
 
+  it('opens the follow-up in the saved agent chat after navigating away before admission', async () => {
+    const saved = { ...entry, id: C8, title: 'Neuer Agentenchat' };
+    enable(url => {
+      if (url.endsWith('/api/chats')) return { chats: [entry, saved], nextCursor: null };
+      if (url.endsWith(`/api/chats/${C8}`)) return saved;
+    });
+    let admit!: (response: Response) => void;
+    const fallback = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/agents/atlas/agui/chat')) return new Promise<Response>(resolve => { admit = resolve; });
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', '/chat');
+    render(<App />);
+    const textbox = () => screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+    const input = await textbox();
+    fireEvent.change(input, { target: { value: 'Erste Frage' } });
+    await userEvent.type(input, '{Enter}');
+    await waitFor(() => expect(admit).toBeDefined());
+    fireEvent.change(input, { target: { value: 'Nächste Frage' } });
+    const open = async (row: typeof entry) => {
+      fireEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+      await screen.findByText(ANSWERS[row.id]);
+    };
+    await open(entry);
+    await act(async () => admit(new Response(null, { headers: { 'X-Chat-Id': C8, 'X-Chat-Turn-Id': 'turn' } })));
+    expect(path()).toBe(chatUrl(C9));
+    expect(await textbox()).toHaveValue('');
+    await open(saved);
+    expect(await textbox()).toHaveValue('Nächste Frage');
+    fireEvent.click(screen.getByRole('button', { name: translations.newChat.de }));
+    await waitFor(() => expect(path()).toBe('/chat'));
+    expect(await textbox()).toHaveValue('');
+  });
+
+  it('keeps new-agent, saved-agent and topic drafts across navigation and session expiry', async () => {
+    const second = { ...entry, id: C8, title: 'Zweiter Agentenchat' };
+    const topic = CHATS[0];
+    enable(url => {
+      if (url.endsWith('/api/chats')) return { chats: [entry, second, topic], nextCursor: null };
+      if (url.endsWith(`/api/kb/${KB_ID}/chats`)) return [topic];
+      if (url.endsWith(`/api/chats/${C8}`)) return second;
+    });
+    window.history.replaceState(null, '', '/chat');
+    const session = render(<App />);
+    const agentInput = () => screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+    const type = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
+    const open = async (row: { id: string; title: string }) => {
+      fireEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+      await screen.findByText(ANSWERS[row.id]);
+      return document.getElementById('chat-message-input')!;
+    };
+    type(await agentInput(), 'New agent question');
+    type(await open(entry), 'First agent follow-up');
+    type(await open(second), 'Second agent follow-up');
+    type(await open(topic), 'Topic follow-up');
+    expect(await open(entry)).toHaveValue('First agent follow-up');
+    expect(await open(second)).toHaveValue('Second agent follow-up');
+    fireEvent.click(screen.getByRole('button', { name: translations.newChat.de }));
+    expect(await agentInput()).toHaveValue('New agent question');
+
+    stashLiveDrafts();
+    session.unmount();
+    render(<App />);
+    expect(await agentInput()).toHaveValue('New agent question');
+    expect(await open(topic)).toHaveValue('Topic follow-up');
+    expect(await open(entry)).toHaveValue('First agent follow-up');
+    expect(await open(second)).toHaveValue('Second agent follow-up');
+    expect(takeStashedDrafts('user-1')).toBeNull();
   });
 
   it('pages a large topic list and finds a topic on the last page from the keyboard', async () => {

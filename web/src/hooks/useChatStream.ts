@@ -48,7 +48,7 @@ interface UseChatStreamParams {
   setActiveChatId: (id: string | null) => void;
   /** Called as a first send starts; what it returns runs if the send names
    *  its new chat after the user left it. */
-  onFirstSend?: (kbId: string) => ((chatId: string) => void) | undefined;
+  onFirstSend?: () => ((chatId: string) => void) | undefined;
   addChat: (chat: ChatEntry) => void;
   reconcileAnswer: (chatId: string, answerId: string) => Promise<void>;
   fetchChats: (kbId: string) => Promise<void>;
@@ -84,25 +84,29 @@ export function useChatStream({
   const [loading, setLoading] = useState(false);
   // The stream that is still generating; a new send or a cancel aborts it.
   const chatAbortRef = useRef<AbortController | null>(null);
-  // Saved answers awaiting post-response frames and turns left behind by
-  // navigation. A new send leaves them running; unmount aborts them.
-  const finishingRef = useRef<Set<AbortController>>(new Set());
+  // Requests owned by this view, including streams finishing after navigation.
+  const viewRequestsRef = useRef<Set<AbortController>>(new Set());
   const requestIdRef = useRef(0);
   const selectionRef = useRef(0);
   const attempts = useRef(new Map<string, SendAttempt>());
   // A turn continues saving on the server after navigation. Release this
-  // composer's loading state and keep the controller for unmount cleanup.
+  // composer's loading state so the newly selected chat can send.
   const leaveChat = useCallback(() => {
     selectionRef.current++;
     requestIdRef.current++;
-    const generating = chatAbortRef.current;
-    if (generating) finishingRef.current.add(generating);
     chatAbortRef.current = null;
     setLoading(false);
   }, []);
   useEffect(() => {
-    const finishing = finishingRef.current;
-    return () => { finishing.forEach(c => c.abort()); };
+    const requests = viewRequestsRef.current;
+    // Counters, not nodes: the cleanup bumps the live values.
+    const selection = selectionRef;
+    const requestId = requestIdRef;
+    return () => {
+      selection.current++;
+      requestId.current++;
+      requests.forEach(controller => controller.abort());
+    };
   }, []);
   // Optimistic questions of sends the server refused before storing them.
   // They stay on screen with their error bubble; the next send from below one
@@ -203,7 +207,7 @@ export function useChatStream({
     setActiveLeafId(tempAiMsgId);
     const thisRequestId = ++requestIdRef.current;
     let originChatId = activeChatIdRef.current;
-    const onHiddenChatCreated = originChatId || !currentKb ? undefined : onFirstSend?.(currentKb.id);
+    const onHiddenChatCreated = originChatId ? undefined : onFirstSend?.();
     const preview = getKbPreview();
     const previewRole = preview && preview.kbId === kbId ? preview.role : null;
     const originSelection = selectionRef.current;
@@ -211,12 +215,12 @@ export function useChatStream({
       || activeChatIdRef.current !== originChatId;
     const identifyChat = (id: string) => {
       if (originChatId) return;
-      const visible = !leftChat() && !abortController.signal.aborted;
+      const visible = !leftChat() && !signal.aborted;
       originChatId = id;
       if (visible) setActiveChatId(id);
-      else if (!abortController.signal.aborted) onHiddenChatCreated?.(id);
+      else if (!signal.aborted) onHiddenChatCreated?.(id);
       const now = new Date().toISOString();
-      if (!agent && kbId && !abortController.signal.aborted) addChat({
+      if (!agent && kbId && !signal.aborted) addChat({
         id, kbId, userId: '', title: userMessage.substring(0, 50), createdAt: now, updatedAt: now,
         ...(opts?.roleId ? { roleId: opts.roleId } : {}),
         ...(previewRole ? { previewRole } : {}),
@@ -248,6 +252,11 @@ export function useChatStream({
     let busyTurnId: string | undefined;
     const abortController = new AbortController();
     chatAbortRef.current = abortController;
+    // An agent chat's view unmounts with the chat. Its request goes on: the server may already
+    // hold the question, and an abort would hand it back as a draft.
+    const admissionSession = agent ? turns : null;
+    const signal = admissionSession ? admissionSession.admissionSignal(abortController.signal) : abortController.signal;
+    if (!admissionSession) viewRequestsRef.current.add(abortController);
 
     try {
       const agentRequest = {
@@ -293,16 +302,16 @@ export function useChatStream({
       const attempt = regenerateRetry?.request ?? (previousAttempt?.body === body ? previousAttempt : { body, key: requestKey });
       if (regenerateRetry) regenerateRetry.request = attempt;
       else attempts.current.set(scope, attempt);
-      const response = agent ? await postAgentTurn(agent.agentId, attempt.key, abortController.signal, {
+      const response = agent ? await postAgentTurn(agent.agentId, attempt.key, signal, {
         // A new answer sends no message: the question is the stored one.
         ...agentRequest, messages: regenerateOf ? [] : [{ id: attempt.key, role: 'user', content: userMessage }],
       }) : await authFetch(`${API_BASE_URL}/api/kb/${kbId}/chat?stream=true`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `"${attempt.key}"` },
         body: attempt.body,
-        signal: abortController.signal,
+        signal,
       });
-      if (abortController.signal.aborted) return false;
+      if (signal.aborted) return false;
 
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
@@ -385,7 +394,7 @@ export function useChatStream({
         // generous. On timeout the parser cancels the stream and throws
         // SseIdleTimeoutError, which the catch below reports as a timeout.
         idleTimeoutMs: 120_000,
-        isStale: () => abortController.signal.aborted,
+        isStale: () => signal.aborted,
         onParseError: (e) => { console.error('Error parsing SSE data:', e); },
         onEvent: (data: unknown) => {
           const event = data as Record<string, unknown>;
@@ -509,7 +518,6 @@ export function useChatStream({
             answerSaved = true;
             if (chatAbortRef.current === abortController) {
               chatAbortRef.current = null;
-              finishingRef.current.add(abortController);
             }
             if (requestIdRef.current === thisRequestId) setLoading(false);
           }
@@ -604,10 +612,10 @@ export function useChatStream({
       setActiveLeafId(errorMsgId);
       if (busyTurnId && originChatId) onBusy?.(originChatId, busyTurnId);
     } finally {
-      if (!abortController.signal.aborted && leftChat() && answerSaved && originChatId && activeChatIdRef.current === originChatId) {
+      if (!signal.aborted && leftChat() && answerSaved && originChatId && activeChatIdRef.current === originChatId) {
         void reconcileAnswer(originChatId, aiNodeId);
       }
-      finishingRef.current.delete(abortController);
+      viewRequestsRef.current.delete(abortController);
       if (chatAbortRef.current === abortController) chatAbortRef.current = null;
       // Only reset loading if this is still the active request.
       // Prevents a stale finally from an aborted request clearing loading
@@ -628,6 +636,5 @@ export function useChatStream({
     handleSendMessage,
     cancelStream,
     leaveChat,
-    chatAbortRef,
   };
 }
