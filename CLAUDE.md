@@ -145,7 +145,7 @@ All eval flags: `docs/eval-cli.md`. PGO-ready: drop a prod CPU profile at `go-ba
 
 Full procedure: `docs/runbooks/release.md`; team workflow: `CONTRIBUTING.md`.
 
-- `development` takes direct pushes; `main` is protected — PRs only, CI green, **merge commits only**. Never push to `main`.
+- `development` and `main` take pull requests only (rulesets; `main` also needs CI green; merge commits only). Never push to either directly. Every PR names its Atlas issue (`Closes`/`Refs KI4JLU/Atlas#N`) or says `No planning issue: <reason>`; the check "Atlas issue link" enforces it.
 - CalVer `vYY.M.N` (month without leading zero) via annotated tags; `scripts/next-version.sh` prints the next one. Risk lives only in the `⚠ Upgrade notes` block of `CHANGELOG.md` (git-cliff + hand-written notes).
 - Images: `development` → `:development`, `main` → `:edge`, RC → `:vYY.M.N-rc.K`; prod runs `:stable` (promote = deploy). `:latest` is deliberately not published.
 - A migration is final once it reached staging. k8s does **not** migrate on deploy — run `/app/migrate` first.
