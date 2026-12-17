@@ -27,10 +27,6 @@ type Result struct {
 	RowCount  int
 	Truncated bool
 	Duration  time.Duration
-	// Numeric names the columns whose SQL type is NUMERIC, whose cells come
-	// back as decimal strings, like a TEXT cell of digits. nil when the type
-	// is not known (a test double); the real executor always sets it.
-	Numeric map[string]bool
 }
 
 // Options bounds a single Execute call. Zero values fall back to the
@@ -75,12 +71,9 @@ func (e *readOnly) Execute(ctx context.Context, sql string, opts Options) (*Resu
 	}
 	defer rs.Close()
 
-	res := &Result{Numeric: map[string]bool{}}
+	res := &Result{}
 	for _, fd := range rs.FieldDescriptions() {
 		res.Columns = append(res.Columns, string(fd.Name))
-		if fd.DataTypeOID == pgtype.NumericOID {
-			res.Numeric[string(fd.Name)] = true
-		}
 	}
 
 	bytes := 0

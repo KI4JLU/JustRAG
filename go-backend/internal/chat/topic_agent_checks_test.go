@@ -584,31 +584,24 @@ func TestSpreadsheetCellTypes(t *testing.T) {
 		cell   any
 		amount string
 		ok     bool
-		typed  int // 0: column types unknown, 1: no NUMERIC column, 2: a is NUMERIC
 	}{
-		{"4711", "4.711,00 €", false, 1}, // a TEXT cell of digits
-		{"4711.50", "4.711,50 €", true, 2},
-		{"4711", "4.711,00 €", true, 0}, // types unknown: the shape decides
-		{int64(1500), "1.500,00 €", true, 0},
-		{float64(12.5), "12,50 €", true, 0},
-		{"-1234.5", "1.234,50 €", true, 0},
-		{"2024-01-31", "2.024,00 €", false, 0},
-		{"2024-01-31T00:00:00Z", "2.024,00 €", false, 0},
-		{"Konto 4711", "4.711,00 €", false, 0},
-		{"Miete 4.711,00 €", "4.711,00 €", true, 0},
-		{true, "1,00 €", false, 0},
-		{nil, "0,00 €", false, 0},
+		// A sheet column with a few non-numbers is stored as TEXT: its digits
+		// are still the figure.
+		{"1500", "1.500,00 €", true},
+		{int64(1500), "1.500,00 €", true},
+		{float64(12.5), "12,50 €", true},
+		{"-1234.5", "1.234,50 €", true},
+		{"2024-01-31", "2.024,00 €", false},
+		{"2024-01-31T00:00:00Z", "2.024,00 €", false},
+		{"Konto 4711", "4.711,00 €", false},
+		{"Miete 4.711,00 €", "4.711,00 €", true},
+		{true, "1,00 €", false},
+		{nil, "0,00 €", false},
 	} {
 		tw, _, _ := questionWiring(t, topicWiringOpts{settings: map[string]*string{"chat_tabular_query_enabled": strPtr("true")}}, agentTextTurn("Es sind "+c.amount+"."))
 		gen := &fakeGen{steps: []genStep{{prop: sqlProp(`SELECT a, b FROM tabular.gebaeude LIMIT 5`)}}}
 		ex := &fakeExec{results: []execStep{{res: &sqlexec.Result{
 			Columns: []string{"a", "b"}, Rows: []map[string]any{{"a": c.cell, "b": "x"}}, RowCount: 1}}}}
-		switch c.typed {
-		case 1:
-			ex.results[0].res.Numeric = map[string]bool{}
-		case 2:
-			ex.results[0].res.Numeric = map[string]bool{"a": true}
-		}
 		tw.h.tabularRouter = newTestRouter(&fakeCat{has: true, entries: []tabular.CatalogEntry{testTabularEntry()}}, ex, gen.fn, testTabularCfg(), nil)
 		out := tw.send(t, sendMessageRequest{Message: tabTestQuery})
 		if len(ex.calls) != 1 {
