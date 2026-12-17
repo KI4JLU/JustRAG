@@ -974,6 +974,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	answerModel := h.answerModel(ctx, p.kbID)
 	var agentRes topicAgentResult
 	fellBack := false // the normal answer takes the place of the agent's
+	answerAt := 0     // where that answer begins in responseBuf, after a preamble
 	if p.topicAgent != nil {
 		// The time limit of an async turn is the runner's. A normal answer in
 		// place of the agent's gets what is left.
@@ -1021,6 +1022,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 				if strings.TrimSpace(kept) != "" {
 					streamEmit(ai.StreamEvent{Content: "\n\n"})
 				}
+				answerAt = responseBuf.Len()
 			}
 		}
 		// Retrieved chunks the agent cited from join the sources after the
@@ -1116,6 +1118,11 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	if fellBack && !guard.tripped() && genCtx.Err() != nil {
 		logctx.From(ctx).Error("chat.send: normal answer out of time", "chat_id", p.chatID, "kb_id", p.kbID)
 		return stream.fail(ctx, "AI stream interrupted", genCtx.Err())
+	}
+	// A preamble alone, or nothing at all, is no answer.
+	if fellBack && !guard.tripped() && strings.TrimSpace(responseBuf.String()[answerAt:]) == "" {
+		logctx.From(ctx).Error("chat.send: normal answer is empty, too", "chat_id", p.chatID, "kb_id", p.kbID)
+		return stream.fail(ctx, "failed to run AI stream", errors.New("empty answer"))
 	}
 
 	fullResponse := responseBuf.String()

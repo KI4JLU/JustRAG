@@ -651,3 +651,24 @@ func TestPlainRetryAsksForTheAnswer(t *testing.T) {
 		t.Errorf("thinking config = %+v", tc)
 	}
 }
+
+// A normal answer that is empty, too, is no answer: the turn ends with an
+// error and stores nothing, with or without a preamble on the screen.
+func TestQuestionFallbackWithoutTextFails(t *testing.T) {
+	preamble := append([]ai.StreamChunk{{Content: "Ich suche weiter."}}, searchTurn()...)
+	for name, turns := range map[string][][]ai.StreamChunk{
+		"no preamble": {emptyTurn(), emptyTurn()},
+		"preamble":    {preamble, emptyTurn(), emptyTurn()},
+	} {
+		for _, reply := range []string{"", `data: {"choices":[{"index":0,"delta":{"content":" \n"}}]}` + "\n\n"} {
+			t.Run(fmt.Sprintf("%s, reply %d bytes", name, len(reply)), func(t *testing.T) {
+				tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()}, turns...)
+				tw.h.aiResolver = ai.NewConfigResolver(topicWiringConfig{baseURL: sseServer(t, reply+sseDone)})
+				out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+				if n := len(storedAnswers(tw.h.store)); n != 0 || strings.Count(out, `"error":"failed to run AI stream"`) != 1 || !strings.HasSuffix(out, sseDone) {
+					t.Errorf("%d answers stored:\n%s", n, out)
+				}
+			})
+		}
+	}
+}
