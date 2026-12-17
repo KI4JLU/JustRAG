@@ -9,16 +9,16 @@ export interface ChromeSheetProps extends ChromeSheetConfig {
 
 /**
  * A page's settings as the frame's sheet from the bottom edge on a phone, opened by the button at
- * the top right, like the chat's sources. The frame owns the button and the sheet; this puts the
+ * the top right, like the chat's sources (`wide`: on a wide screen too, as the card there). The frame owns the button and the sheet; this puts the
  * page's content into it while it is on screen, and renders nothing elsewhere (a wide screen, a
  * story with no frame): the page then shows the same content in its own layout.
  */
-export function ChromeSheet({ label, title, openLabel, closeLabel, icon, children }: ChromeSheetProps) {
+export function ChromeSheet({ label, title, openLabel, closeLabel, icon, wide, children }: ChromeSheetProps) {
   const frame = useContext(ChromeSheetContext);
   const register = frame?.register;
   const config = useMemo<ChromeSheetConfig>(
-    () => ({ label, title, openLabel, closeLabel, icon }),
-    [label, title, openLabel, closeLabel, icon],
+    () => ({ label, title, openLabel, closeLabel, icon, wide }),
+    [label, title, openLabel, closeLabel, icon, wide],
   );
   useEffect(() => {
     register?.(config);

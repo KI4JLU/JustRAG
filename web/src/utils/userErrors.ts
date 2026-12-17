@@ -22,6 +22,16 @@ export interface ErrorInfo {
 
 /** Error code → translation key. Keys with `{name}` need the file name. */
 const CODE_KEYS: Record<string, string> = {
+  invalid_agent_plugin: 'pluginInputError',
+  agent_plugin_source_denied: 'pluginSourceDenied',
+  agent_plugin_not_found: 'pluginMissing',
+  agent_plugin_exists: 'pluginExists',
+  agent_plugin_auth_failed: 'pluginAuthFailed',
+  agent_plugin_repository_not_found: 'pluginRepoMissing',
+  agent_plugin_queue_unavailable: 'pluginQueueUnavailable',
+  agent_plugin_fetch_failed: 'pluginFetchFailed',
+  agent_plugin_invalid_snapshot: 'pluginInvalid',
+  agent_plugin_secret_unavailable: 'pluginSecretError',
   context_busy: 'contextBusy',
   context_nothing_to_compact: 'contextNothing',
   context_compaction_disabled: 'contextDisabled',

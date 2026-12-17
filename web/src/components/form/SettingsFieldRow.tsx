@@ -163,6 +163,8 @@ export interface SelectFieldRowOption {
 }
 
 export interface SelectFieldRowProps extends FieldRowBaseProps {
+    /** Place the choice below its label in a narrow settings pane. */
+    stacked?: boolean;
     value: string;
     onValueChange: (value: string) => void;
     /**
@@ -189,26 +191,26 @@ export interface SelectFieldRowProps extends FieldRowBaseProps {
  * A setting with a choice: the label on the left, the user settings' `Choice`
  * dropdown on the right.
  */
-export function SelectFieldRow({ label, help, footer, error, value, onValueChange, options, disabled, placeholder }: SelectFieldRowProps) {
+export function SelectFieldRow({ label, help, footer, error, value, onValueChange, options, disabled, placeholder, stacked }: SelectFieldRowProps) {
     const ids = useRowIds();
+    const choice = <Choice
+        id={ids.labelId}
+        value={value}
+        onChange={onValueChange}
+        options={options.map(o => [o.value, o.label] as const)}
+        placeholder={placeholder}
+        disabled={disabled}
+        invalid={Boolean(error)}
+        describedBy={describedBy(ids, help, error)}
+    />;
     return (
         <SettingsRow
             label={label}
             labelId={ids.labelId}
             description={<RowHelp id={ids.helpId}>{help}</RowHelp>}
-            control={(
-                <Choice
-                    id={ids.labelId}
-                    value={value}
-                    onChange={onValueChange}
-                    options={options.map(o => [o.value, o.label] as const)}
-                    placeholder={placeholder}
-                    disabled={disabled}
-                    invalid={Boolean(error)}
-                    describedBy={describedBy(ids, help, error)}
-                />
-            )}
+            control={stacked ? undefined : choice}
         >
+            {stacked && choice}
             <RowError id={ids.errorId} error={error} />
             {footer}
         </SettingsRow>

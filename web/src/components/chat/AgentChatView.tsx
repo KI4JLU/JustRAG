@@ -1,8 +1,13 @@
-import { ClipboardList } from 'lucide-react';
+import { ArrowUp, Check, ClipboardList, Home, SquareMenu } from 'lucide-react';
+import { AgentChatDetails } from './AgentChatDetails';
+import { ChromeSheet } from '../shell/ChromeSheet';
 import { approvalKey } from '../../chatTurns/agent';
 import { AgentComposerForm } from './AgentComposerForm';
+import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
+import { StartGlow, TitleCard } from '../kbSettings/assistant/StartPageParts';
+import { AgentWorkContext, useWorkingFor } from '../agentSteps/workTime';
 import { ApprovalResult } from './AgentApproval';
 import { useAgentActivity } from '../../hooks/useAgentActivity';
 import { useAuth } from '../../contexts/AuthContext';
@@ -13,9 +18,9 @@ import { contextDividers } from './contextDividers';
 import { useAgentContext } from '../../hooks/useAgentContext';
 import { AgentInterruptCard } from './AgentInterruptCard';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, Notice, PromptInputSubmit, PromptInputTextarea,
+import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, Notice, PromptInputActionMenuItem, PromptInputAdaptiveTextarea, PromptInputSubmit,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
-  MessageScrollerButton, Skeleton, Spinner } from '@ki4jlu/design-system';
+  MessageScrollerButton, Skeleton, Spinner, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useChat } from '../../hooks/useChat';
 import { fetchChat } from '../../hooks/useChatRoute';
@@ -35,7 +40,7 @@ import { LibrarySidePanel } from '../files/LibrarySidePanel';
 import { useLibraryPreview } from '../files/useLibraryPreview';
 
 interface Props {
-  agent: Pick<ChatAgent, 'id' | 'name'>;
+  agent: Pick<ChatAgent, 'id' | 'name'> & Partial<Pick<ChatAgent, 'description'>>;
   entry: ChatEntry | null;
   topics: ReadonlyMap<string, KnowledgeBase>;
   topicsStatus: 'loading' | 'loaded' | 'failed';
@@ -46,22 +51,33 @@ interface Props {
 }
 
 const NO_FILES: FileEntry[] = [];
+// One element for every render: the frame keeps the sheet's config while it does not change.
+const detailsIcon = <SquareMenu aria-hidden="true" />;
+const pluginActivityLabels = { skill: 'pluginLoadingSkill', subagent: 'pluginRunningAgent', connector: 'pluginRunningConnector' };
 
-function AgentComposer({ chat, paused, contextIndicator }: { chat: ReturnType<typeof useChat>; paused: boolean; contextIndicator: ReactNode }) {
+function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: { chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
   const { t } = useTheme();
   const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
   const text = useSyncExternalStore(draft.subscribe, draft.get);
-  const locked = paused || chatLoadFailed;
-  const placeholder = t(paused ? 'agentWaiting' : 'agentPrompt');
+  const locked = paused || !!limited || chatLoadFailed;
+  // At its step limit the chat stays readable and the composer stays in place, switched off.
+  const placeholder = t(limited ? 'agentChatPaused' : paused ? 'agentWaiting' : 'agentPrompt');
+  const { notch, observeNotch } = useComposerNotch();
+  // Laid out like the topic chat's composer: controls in the bottom corners, the text between them.
   return (
-    <AgentComposerForm chat={chat} locked={locked}>
-      <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={text}
-        aria-label={t('agentPrompt')} aria-description={paused ? placeholder : undefined} placeholder={placeholder} disabled={locked}
+    <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')} menuItems={menuItems}>
+      <PromptInputAdaptiveTextarea id="chat-message-input" ref={textareaRef} value={text} className="px-4 text-base leading-normal"
+        aria-label={t('agentPrompt')} aria-description={paused || limited ? placeholder : undefined} placeholder={placeholder} disabled={locked}
+        enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240}
         onChange={event => draft.set(event.target.value)} />
-      {contextIndicator}
-      {canStopTurn ? <PromptInputSubmit type="button" status="streaming" disabled={stoppingTurn}
-        aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
-        <PromptInputSubmit aria-label={t('sendMessage')} disabled={locked || loading || !text.trim()} />}
+      <InputGroupAddon align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
+        {contextIndicator}
+        {canStopTurn ? <PromptInputSubmit className="size-10" type="button" status="streaming" disabled={stoppingTurn}
+          aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
+          <PromptInputSubmit className="size-10" aria-label={t('sendMessage')} disabled={locked || loading || !text.trim()}>
+            <ArrowUp aria-hidden="true" />
+          </PromptInputSubmit>}
+      </InputGroupAddon>
     </AgentComposerForm>
   );
 }
@@ -76,6 +92,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const [width] = useChatWidth();
   const [autoScroll] = useAutoScrollEnabled();
   const [picked, setPicked] = useState<string>();
+  const [topicOpen, setTopicOpen] = useState(false);
   const kbId = entry?.kbId || picked;
   const [resolved, setResolved] = useState<KnowledgeBase | null>();
   const kb = kbId ? topics.get(kbId) ?? (resolved?.id === kbId ? resolved : undefined) : undefined;
@@ -120,12 +137,23 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const rights = kbSourceRights(kb ?? null);
   const context = useAgentContext(entry?.id, entry?.kbId, marker?.turn);
   const agentUnavailable = entry?.sendDisabledReason === 'agent_unavailable';
+  // The step limit pauses the chat; any other read-only chat has no composer at all.
+  const limited = stepLimit !== undefined && entry?.canSend !== false;
+  // When the agent began the answer it is writing: the step header counts up from here.
+  const [workStart, setWorkStart] = useState<number | null>(null);
+  useEffect(() => {
+    // The clock is read when the answer starts, which only an effect may do.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setWorkStart(chat.loading ? Date.now() : null);
+  }, [chat.loading]);
+  const workingFor = useWorkingFor(workStart);
   const contextIndicator = <AgentContextIndicator context={context} running={chat.loading || marker?.turn?.status === 'running'}
     canCompact={!agentUnavailable} />;
+  const warningLevel = !!context.snapshot && context.snapshot.usedPercent >= context.snapshot.thresholdPercent;
   const dividers = useMemo(() => contextDividers(chat.messages, context.snapshot?.compactions), [chat.messages, context.snapshot?.compactions]);
   const summaryAt = (boundary: number) => {
     const cards = dividers.get(boundary);
-    return cards && <AgentSummaryCards cards={cards} seeCitations={!kbId || (!!kb && rights.seeCitations)} />;
+    return cards && <AgentSummaryCards cards={cards} fresh={context.summarized} seeCitations={!kbId || (!!kb && rights.seeCitations)} />;
   };
   const { openKbFile, previewHost } = useLibraryPreview({ canDownload: !!kb && rights.downloadSources });
   const openSource = useCallback((id: string, name: string, page?: number, focus?: PdfFocus) => {
@@ -142,20 +170,37 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
         content: <AgentProtocolPanel key={marker?.turn?.revision ?? 0} chatId={entry.id} /> }] : undefined}
       filesPanel={<LibrarySidePanel chatFiles={<AgentFileSection messages={chat.messages} />} kbId={kbId ?? ''} canAdd={false} canAttach={false}
         canPreviewIn={id => id !== kbId || (!!kb && rights.previewSources)} />}>
-      <ChatStage width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
+      <ChatStage className="relative isolate" width={width} empty={!entry && !chat.messages.length} footer={context.compacting ? t(warningLevel ? 'contextCompactingFull' : 'contextCompactingFooter') : t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
-          readOnly ? undefined : <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused}
-            onSelect={setPicked} retry={reloadTopics} />}
-        composer={readOnly ? <Alert id="chat-message-input" tabIndex={-1} live={entry?.canSend === false ? 'off' : 'polite'} tone={agentUnavailable ? 'neutral' : 'warning'}>
+          // A topic picked in the + menu, before the first message binds it.
+          !readOnly && kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> : undefined}
+        composer={readOnly && !limited ? <Alert id="chat-message-input" tabIndex={-1} live="off" tone={agentUnavailable ? 'neutral' : 'warning'}>
           <AlertTitle>{t('agentReadOnly')}</AlertTitle>
-          <AlertDescription>{agentUnavailable ? t('agentHistoricalReadOnly')
-            : stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitTitle')}</AlertDescription>
+          <AlertDescription>{agentUnavailable ? t('agentHistoricalReadOnly') : t('agentLimitTitle')}</AlertDescription>
           <AlertAction>{contextIndicator}{onNewChat && <Button onClick={onNewChat}>{t('agentStartNew')}</Button>}</AlertAction>
-        </Alert> : <AgentComposer chat={chat} paused={paused} contextIndicator={contextIndicator} />}>
+        </Alert> : <>
+          <AgentComposer chat={chat} paused={paused} limited={limited} contextIndicator={contextIndicator}
+            menuItems={entry?.kbId ? undefined : <PromptInputActionMenuItem role="menuitemcheckbox" aria-checked={!!kb} selected={!!kb}
+              disabled={chat.loading || paused}
+              // After the menu's own close: Radix hands focus back to the trigger first, then the dialog takes it.
+              onSelect={() => setTimeout(() => setTopicOpen(true), 0)}>
+              <Home className="mr-2 size-4" aria-hidden="true" />
+              <span className="flex-1">{t('agentTopic')}</span>
+              {kb && <Check size={14} aria-hidden="true" />}
+            </PromptInputActionMenuItem>} />
+          {!entry?.kbId && <AgentTopicPicker topics={topics} status={topicsStatus} open={topicOpen} onOpenChange={setTopicOpen}
+            onSelect={setPicked} retry={reloadTopics} />}
+        </>}>
         {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
-          !entry && !chat.messages.length ? <ChatStageColumn><h1>{agent.name}</h1></ChatStageColumn> : (
+          !entry && !chat.messages.length ? <>
+            {/* The start page of a topic chat: its glow and title block, for the agent. */}
+            <StartGlow category={null} />
+            <ChatStageColumn><div className="w-full max-w-2xl px-4 text-left">
+              <TitleCard title={agent.name} category={null} description={agent.description ?? ''} />
+            </div></ChatStageColumn>
+          </> : (
             <MessageScrollerProvider key={chat.transcriptKey} autoScroll={autoScroll} defaultScrollPosition="last-anchor">
               <MessageScroller>
                 <MessageScrollerViewport>
@@ -164,17 +209,29 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                       {summaryAt(0)}
                       {chat.messages.map((message, index) => {
                         const id = messageSectionKey(message);
+                        const activity = message.pluginActivity;
                         const latest = index === chat.messages.length - 1;
                         return <Fragment key={id}><MessageScrollerItem messageId={id} scrollAnchor={message.role === 'user'} className="transcript-row">
                           {latest && chat.loading && message.role === 'ai' && !message.content && !message.turnQueued ?
-                            <Spinner variant="dots" label={t('preparingAnswer')} /> :
-                            <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
-                              kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
-                              sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />}
+                            <Stack direction="row" gap="sm" align="center" className="text-sm text-on-surface-variant">
+                              <Spinner variant="dots" label={t('preparingAnswer')} />
+                              {workingFor && <span>{workingFor}</span>}
+                              {activity && <span role="status">{t(pluginActivityLabels[activity.kind])}{activity.name && ' · ' + activity.name}</span>}
+                            </Stack> :
+                            <AgentWorkContext.Provider value={latest && chat.loading && message.role === 'ai' ? workStart : null}>
+                              <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
+                                kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
+                                sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />
+                            </AgentWorkContext.Provider>}
                           {message.id && byQuestion.get(message.id)?.map(approval => <ApprovalResult key={approvalKey(approval)} approval={approval} />)}
                         </MessageScrollerItem>{summaryAt(index + 1)}</Fragment>;
                       })}
                       {context.compacting && <AgentCompactionNote />}
+                      {limited && <Alert tone="warning" live="polite">
+                        <AlertTitle>{t('agentLimitTitle')}</AlertTitle>
+                        {stepLimit != null && <AlertDescription>{t('agentLimitExplanation').replace('{n}', String(stepLimit))}</AlertDescription>}
+                        {onNewChat && <AlertAction><Button onClick={onNewChat}>{t('agentStartNew')}</Button></AlertAction>}
+                      </Alert>}
                       {!readOnly && paused && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} kbId={kbId} selectQuestion={chat.setActiveLeafId} />}
                     </MessageScrollerContent>
                   </ChatStageColumn>
@@ -184,6 +241,11 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
             </MessageScrollerProvider>
           )}
       </ChatStage>
+      <ChromeSheet wide label={t('detailsTitle')} title={t('detailsTitle')} openLabel={t('detailsOpen')} closeLabel={t('detailsClose')} icon={detailsIcon}>
+        {() => <AgentChatDetails agentName={agent.name} messages={chat.messages} startedAt={entry?.createdAt} kb={kb} toolUse={context.snapshot?.toolUse}
+          status={!entry && !chat.messages.length ? 'idle' : limited ? 'limit' : readOnly ? 'readOnly' : paused ? 'waiting' :
+            chat.loading || marker?.turn?.status === 'running' ? 'answering' : 'ready'} />}
+      </ChromeSheet>
       <ChatSwitchShortcut composer={chat.textareaRef} busy={chat.loading} transcriptKey={chat.transcriptKey} loadFailed={chat.chatLoadFailed} />
       {previewHost}
     </ChatContentPanel>

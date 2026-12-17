@@ -1,3 +1,4 @@
+import { agentPluginTranslations } from './translations.agentPlugins';
 import { agentChatTranslations } from './translations.agentChat';
 import { assistantTranslations } from './translations.assistant';
 import { publicationTranslations } from './translations.publication';
@@ -14,6 +15,7 @@ export type Language = 'en' | 'de';
 
 export const translations = {
     ...agentChatTranslations,
+    ...agentPluginTranslations,
     // Common
     cancel: { de: 'Abbrechen', en: 'Cancel' },
     confirm: { de: 'Bestätigen', en: 'Confirm' },
