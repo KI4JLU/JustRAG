@@ -100,6 +100,10 @@ func TestIndependentAgentThread(t *testing.T) {
 	resp, wire = surfaceRequest(t, f.server, route, other, resume)
 	require.Equal(t, 404, resp.StatusCode, wire)
 	require.Contains(t, wire, "thread_not_found")
+	usage := func(column string) int {
+		return f.count(t, "SELECT COALESCE(sum("+column+"),0)::int FROM kb_usage_daily WHERE kb_id=$1", f.kbID)
+	}
+	chatsBefore, questionsBefore := usage("chats"), usage("user_messages")
 	question := agentUserMsg("", "What's in the topic?")
 	question["forwardedProps"] = map[string]any{"kbId": f.kbID}
 	resp, wire = surfaceRequest(t, f.server, route, other, question)
@@ -110,6 +114,9 @@ func TestIndependentAgentThread(t *testing.T) {
 	require.Equal(t, 200, resp.StatusCode, wire)
 	require.Contains(t, wire, "From the topic [1]")
 	require.Contains(t, wire, "justrag.sources.v1")
+	// The chat counts for its topic from the moment the topic is attached.
+	require.Equal(t, usage("chats"), chatsBefore+1)
+	require.Equal(t, usage("user_messages"), questionsBefore+1)
 	_, wire = surfaceRequest(t, f.server, "/api/chats/"+id+"/messages", f.userID, nil)
 	require.Contains(t, wire, "mensa.pdf")
 	require.Contains(t, wire, "From the topic [1]")
@@ -127,6 +134,7 @@ func TestIndependentAgentThread(t *testing.T) {
 	require.Contains(t, wire, "I found nothing")
 	require.NotContains(t, wire, "pick_library_file")
 	require.EqualValues(t, 2, searches.Load())
+	require.Equal(t, usage("chats"), chatsBefore+1)
 	turnID := resp.Header.Get("X-Chat-Turn-Id")
 	_, err = f.pool.Exec(t.Context(), "DELETE FROM kb_members WHERE user_id=$1 AND kb_id=$2", f.userID, f.kbID)
 	require.NoError(t, err)

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -296,10 +297,13 @@ func saveWork(t *testing.T, pool *pgxpool.Pool, chatID string) {
 // workSaved reports whether the saved work is there; other rows always stay.
 func workSaved(t *testing.T, pool *pgxpool.Pool, chatID string) bool {
 	t.Helper()
-	var n int
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM harness_plugin_events WHERE chat_id = $1`, chatID).Scan(&n))
-	require.Contains(t, []int{1, 3}, n)
-	return n == 3
+	var kinds []string
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT array_agg(kind ORDER BY kind) FROM harness_plugin_events WHERE chat_id = $1`, chatID).Scan(&kinds))
+	if slices.Equal(kinds, []string{"kept"}) {
+		return false
+	}
+	require.ElementsMatch(t, append([]string{"kept"}, savedWorkKinds...), kinds)
+	return true
 }
 
 func TestPGCancelVersusCommit(t *testing.T) {
@@ -664,4 +668,48 @@ func countRows(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
 	var n int
 	require.NoError(t, pool.QueryRow(t.Context(), sql, args...).Scan(&n))
 	return n
+}
+
+// Oracle: a client drops a history state whose seq is not above the last one,
+// or whose turn revision is below it. A retry removes the failed turn, and its
+// states must still come after that turn's.
+func TestPGRetryKeepsHistoryMovingForward(t *testing.T) {
+	ctx := t.Context()
+	pool := integrationPool(t)
+	store := NewStore(pool, testMessages{}, nil)
+	userID := seedUser(t, pool)
+	chatID := seedChat(t, pool, userID)
+	last := HistoryState{Seq: -1}
+	next := func(step string, status Status) {
+		t.Helper()
+		event, err := ReadHistoryEvent(ctx, pool, userID, chatID)
+		require.NoError(t, err)
+		require.Equal(t, status, event.Turn.Status, step)
+		require.Greater(t, event.Seq, last.Seq, step)
+		if last.Turn != nil {
+			require.GreaterOrEqual(t, event.Turn.Revision, last.Turn.Revision, step)
+		}
+		last = event.HistoryState
+	}
+	failed, owner, err := store.admit(ctx, storedAdmission(userID, chatID, "first"), 2, time.Minute)
+	require.NoError(t, err)
+	next("asked", Running)
+	_, err = store.settle(ctx, owner, progress{}, ending{status: Failed, reason: Interrupted})
+	require.NoError(t, err)
+	next("failed", Failed)
+
+	retry := storedAdmission(userID, chatID, "retry")
+	insert := retry.InsertQuestion
+	retry.InsertQuestion = func(ctx context.Context, tx pgx.Tx, id string) (string, error) {
+		removed, err := RemoveFailedTx(ctx, tx, chatID, failed.AnswerMessageID)
+		require.NoError(t, err)
+		require.True(t, removed)
+		return insert(ctx, tx, id)
+	}
+	_, owner, err = store.admit(ctx, retry, 2, time.Minute)
+	require.NoError(t, err)
+	next("retried", Running)
+	_, err = store.settle(ctx, owner, progress{}, ending{status: Finished})
+	require.NoError(t, err)
+	next("answered", Finished)
 }

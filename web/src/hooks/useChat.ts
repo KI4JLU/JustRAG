@@ -53,6 +53,22 @@ interface UseChatParams {
   userId?: string;
 }
 
+/**
+ * Whether the server retries this failed answer in place: nothing the server
+ * has follows it, and its turn is of this chat. A branch copies the message
+ * without the turn, so a message older than its branch has none. An answer of
+ * this session (renderKey) carries the browser's clock and is never a copy.
+ */
+function isLastOwnAnswer(tree: ReadonlyMap<string, Message>, answerId: string, chat: ChatEntry | null): boolean {
+  for (const message of tree.values()) {
+    if (message.parentMessageId === answerId && message.id && !isTempMessageId(message.id)) return false;
+  }
+  const answer = tree.get(answerId);
+  const written = answer?.renderKey ? undefined : answer?.createdAt;
+  const copied = !!chat?.branchedFromChatId && !!written && Date.parse(written) < Date.parse(chat.createdAt);
+  return !copied;
+}
+
 interface RegenerateAttempt {
   questionId: string;
   text: string;
@@ -727,7 +743,8 @@ export function useChat({
 
         // "Erneut versuchen": a failed answer is no version worth keeping, so the
         // new one takes its place in this chat and goes on with what was done.
-        if (aiMsg.turnStatus === 'failed') {
+        // Not once the chat went on after it: then it is answered anew in a branch.
+        if (aiMsg.turnStatus === 'failed' && isLastOwnAnswer(messageTreeRef.current, aiMessageId, selectedChat.current)) {
           const chatId = activeChatIdRef.current;
           const send = failedRetries.current.get(aiMessageId) ?? {};
           const accepted = await stream.handleSendMessage({ preventDefault() {} } as React.FormEvent, userMsg.content, userMessageId, undefined,
