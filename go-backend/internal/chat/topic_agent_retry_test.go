@@ -224,19 +224,93 @@ func TestQuestionTurnWithPreambleFallsBack(t *testing.T) {
 	}
 }
 
-// A provider error in the retry stays an error, and document mode never falls back.
+// brokenTurn is a model call that fails after text.
+func brokenTurn(text string) []ai.StreamChunk {
+	return []ai.StreamChunk{{Content: text}, {Done: true, Err: errors.New("provider down")}}
+}
+
+// A model call that fails before its text was shown does not cost the answer:
+// the normal one follows from the first search, with its sources only.
+func TestQuestionTurnFallsBackOnAModelError(t *testing.T) {
+	for name, c := range map[string]struct {
+		turns [][]ai.StreamChunk
+		want  string
+	}{
+		"first call":         {[][]ai.StreamChunk{brokenTurn("")}, ""},
+		"after a search":     {[][]ai.StreamChunk{searchTurn(), brokenTurn("")}, ""},
+		"while text is held": {[][]ai.StreamChunk{searchTurn(), brokenTurn("Der Satz")}, ""},
+		"in the retry":       {[][]ai.StreamChunk{searchTurn(), emptyTurn(), brokenTurn("")}, ""},
+		"after a preamble": {[][]ai.StreamChunk{append([]ai.StreamChunk{{Content: notePad + "Ich suche weiter."}}, searchTurn()...), brokenTurn("")},
+			notePad + "Ich suche weiter.\n\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tw, fc, _ := questionWiring(t, topicWiringOpts{reg: laterHits()}, c.turns...)
+			out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+			ans := storedAnswer(t, tw.h.store)
+			if want := c.want + "Standard answer [1]."; ans.Content != want || shownText(t, out) != want || len(ans.Sources) != 3 {
+				t.Errorf("stored %q, shown %q with %d sources, want %q", ans.Content, shownText(t, out), len(ans.Sources), want)
+			}
+			if strings.Contains(out, `"error"`) || strings.Count(out, "[DONE]") != 1 || len(fc.requests()) != len(c.turns) {
+				t.Errorf("%d agent calls, want %d and no error:\n%s", len(fc.requests()), len(c.turns), out)
+			}
+		})
+	}
+}
+
+// Half an answer on the screen is not followed by a second one.
+func TestQuestionTurnFailsInTheMiddleOfAnAnswer(t *testing.T) {
+	for name, turns := range map[string][][]ai.StreamChunk{
+		"run":   {searchTurn(), brokenTurn(notePad)},
+		"retry": {emptyTurn(), brokenTurn("Der Satz")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()}, turns...)
+			out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+			if !strings.Contains(out, `"error":"failed to run AI stream"`) || strings.Contains(out, "Standard answer") || len(storedAnswers(tw.h.store)) != 0 {
+				t.Errorf("want an error and no second answer:\n%s", out)
+			}
+		})
+	}
+}
+
+// A cancelled turn and a document turn never fall back.
 func TestNoFallbackForOtherFailures(t *testing.T) {
 	p := topicAgentTestParams(false)
 	p.Questions = true
 	var rec topicRecorder
-	_, err := topicAgentHandler(&agentFakeClient{err: errors.New("provider down")}, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+	ctx, cancel := context.WithCancel(context.Background())
+	p.OnStart = cancel
+	_, err := topicAgentHandler(&agentFakeClient{err: errors.New("provider down")}, topicAgentRegistry(t)).runTopicAgent(ctx, p, rec.onContent, rec.onStep)
 	if !errors.Is(err, errTopicAgentNoAnswer) || errors.Is(err, errTopicAgentEmpty) {
-		t.Errorf("provider error: %v", err)
+		t.Errorf("cancelled: %v", err)
 	}
-	fc := &agentFakeClient{turns: [][]ai.StreamChunk{emptyTurn(), emptyTurn()}}
-	_, err = topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), topicAgentTestParams(false), rec.onContent, rec.onStep)
-	if !errors.Is(err, errTopicAgentNoAnswer) || errors.Is(err, errTopicAgentEmpty) {
-		t.Errorf("document mode: %v", err)
+	for name, fc := range map[string]*agentFakeClient{
+		"empty":          {turns: [][]ai.StreamChunk{emptyTurn(), emptyTurn()}},
+		"provider error": {err: errors.New("provider down")},
+	} {
+		_, err = topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), topicAgentTestParams(false), rec.onContent, rec.onStep)
+		if !errors.Is(err, errTopicAgentNoAnswer) || errors.Is(err, errTopicAgentEmpty) {
+			t.Errorf("document mode, %s: %v", name, err)
+		}
+	}
+}
+
+// A source the agent found itself opens at its page and says that it is a
+// summary, as one of the first search does; the model reads neither.
+func TestLaterSourcesKeepPagesAndKind(t *testing.T) {
+	reg := toolRegistry("kb_search", mcp.ToolResult{Chunks: []mcp.ResultChunk{
+		{ID: "late-1", FileID: "f7", FileName: "anlage.pdf", Content: "Der Satz beträgt 12 Punkte.", Pages: []int{47, 48}, NodeKind: "summary", TreeLevel: 1}}}, nil)
+	tw, fc, _ := questionWiring(t, topicWiringOpts{reg: reg}, searchTurn(), agentTextTurn("Es sind 12 Punkte [4]."))
+	out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
+	ans := storedAnswer(t, tw.h.store)
+	if len(ans.Sources) != 4 || !slices.Equal(ans.Sources[3].Pages, []int{47, 48}) || ans.Sources[3].NodeKind != "summary" || ans.Sources[3].TreeLevel != 1 {
+		t.Fatalf("stored sources = %+v", ans.Sources)
+	}
+	if !strings.Contains(out, `"pages":[47,48]`) {
+		t.Errorf("the client got no pages:\n%s", out)
+	}
+	if raw, _ := lastToolMessage(t, fc); strings.Contains(raw, "47") {
+		t.Errorf("the tool result changed for the model: %s", raw)
 	}
 }
 

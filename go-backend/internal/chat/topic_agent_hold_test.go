@@ -101,7 +101,7 @@ func TestQuestionRetryKeepsTextNextToACall(t *testing.T) {
 
 // What happens to held text when the run fails.
 func TestQuestionHeldTextOnErrors(t *testing.T) {
-	t.Run("model error after a short reply: dropped, no answer", func(t *testing.T) {
+	t.Run("model error after a short reply: dropped, the normal answer may follow", func(t *testing.T) {
 		// The reply streams its text, then the stream breaks.
 		fc := failingAgentClient{&agentFakeClient{turns: [][]ai.StreamChunk{
 			{{Content: "Der Satz"}, {Done: true, Err: errors.New("connection reset")}}}}}
@@ -109,7 +109,7 @@ func TestQuestionHeldTextOnErrors(t *testing.T) {
 		p.Questions = true
 		var rec topicRecorder
 		_, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
-		if err == nil || !errors.Is(err, errTopicAgentNoAnswer) || len(rec.content) != 0 {
+		if !errors.Is(err, errTopicAgentEmpty) || !errors.Is(err, errTopicAgentNoAnswer) || len(rec.content) != 0 {
 			t.Fatalf("err = %v, content = %q", err, rec.content)
 		}
 	})
