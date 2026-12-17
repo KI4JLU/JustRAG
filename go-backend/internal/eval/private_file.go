@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // stdoutPath is the one output that is no regular file.
@@ -30,10 +31,11 @@ func WritePrivateFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := writeViaTemp(path, data); err == nil || !exists {
-		return err
+	err = writeViaTemp(path, data)
+	if exists && errors.Is(err, errNoTemp) {
+		return writeInPlace(path, data)
 	}
-	return writeInPlace(path, data)
+	return err
 }
 
 // regularOrNew reports whether path exists, and fails when it is there but is
@@ -70,10 +72,21 @@ func openRegular(path string) (*os.File, error) {
 	return f, nil
 }
 
+// errNoTemp: the directory allows no temp file or no rename onto the file. Any
+// other failure (a full disk) leaves the existing file alone.
+var errNoTemp = errors.New("no temp file can replace the output")
+
+func noTemp(err error) error {
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EBUSY) {
+		return fmt.Errorf("%w: %w", errNoTemp, err)
+	}
+	return err
+}
+
 func writeViaTemp(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return err
+		return noTemp(err)
 	}
 	tmp := f.Name()
 	_, werr := f.Write(data)
@@ -85,7 +98,7 @@ func writeViaTemp(path string, data []byte) error {
 		werr = os.Chmod(tmp, 0o600)
 	}
 	if werr == nil {
-		werr = os.Rename(tmp, path)
+		werr = noTemp(os.Rename(tmp, path))
 	}
 	if werr != nil {
 		_ = os.Remove(tmp)
@@ -129,7 +142,14 @@ func CheckWritable(path string) error {
 		if err != nil {
 			return err
 		}
-		return f.Close()
+		defer f.Close() //nolint:errcheck // nothing was written
+		// Writing in place needs a chmod, which only the owner may do; setting
+		// the mode it has changes nothing.
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		return f.Chmod(fi.Mode().Perm())
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".check-*")
 	if err != nil {

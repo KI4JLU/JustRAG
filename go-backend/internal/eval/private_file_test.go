@@ -1,8 +1,10 @@
 package eval
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -121,5 +123,21 @@ func TestCheckWritable(t *testing.T) {
 	}
 	if err := CheckWritable(filepath.Join(dir, "missing", "out.json")); err == nil {
 		t.Error("missing directory accepted")
+	}
+}
+
+// Only a directory that allows no temp file or rename leads to a rewrite in
+// place, which truncates the old report; a full disk must not.
+func TestOnlyAMissingTempFileRewritesInPlace(t *testing.T) {
+	for err, want := range map[error]bool{
+		syscall.EACCES: true, syscall.EPERM: true, syscall.EROFS: true, syscall.EBUSY: true,
+		syscall.ENOSPC: false, syscall.EDQUOT: false, syscall.EIO: false,
+	} {
+		if got := errors.Is(noTemp(&os.PathError{Op: "rename", Err: err}), errNoTemp); got != want {
+			t.Errorf("%v: in place = %v, want %v", err, got, want)
+		}
+	}
+	if noTemp(nil) != nil {
+		t.Error("no error became one")
 	}
 }
