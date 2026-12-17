@@ -21,6 +21,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/observability"
+	"github.com/justrag/go-backend/internal/sandbox"
 	"github.com/justrag/go-backend/internal/sandbox/runner"
 	"github.com/justrag/go-backend/internal/storage"
 	"github.com/justrag/go-backend/internal/uploadcheck"
@@ -754,6 +755,23 @@ func TestStdoutEndsWithWholeWord(t *testing.T) {
 		}
 		if got, _ := res.Meta[mcp.MetaStdout].(string); got != want || res.Meta[mcp.MetaRunOK] != true {
 			t.Errorf("%s: %d bytes ending in %q, want %d, meta ok %v", code[:20], len(got), got[max(0, len(got)-10):], len(want), res.Meta[mcp.MetaRunOK])
+		}
+	}
+}
+
+// Oracle: a skill script's result is Run's: the report for the model, and in
+// Meta the whole stdout and whether the script ran to its end.
+func TestRunSkillHandsOverStdout(t *testing.T) {
+	e := newWorld().executor(startRunner(t, nil).URL)
+	ctx := WithTurn(context.Background(), NewTurn(testUser, nil))
+	for code, ok := range map[string]bool{`print("812.40")`: true, `print("812.40"); raise SystemExit(3)`: false} {
+		res, err := e.RunSkill(ctx, sandbox.SkillScript{Skill: "sums", Path: "scripts/run.py"}, map[string]string{"scripts/run.py": code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantText(t, res.Text, "<stdout>\n812.40")
+		if res.Meta[mcp.MetaStdout] != "812.40\n" || res.Meta[mcp.MetaRunOK] != ok {
+			t.Errorf("%s: meta %v", code, res.Meta)
 		}
 	}
 }

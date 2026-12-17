@@ -188,6 +188,20 @@ describe('GlobalSearch', () => {
     expect(document.activeElement).toBe(field());
   });
 
+  /* ORACLE: the server lists an agent chat only where it opens, also for an
+     owner who can no longer write to the agent. The field shows what it gets. */
+  it('lists agent chats and the messages found in them', async () => {
+    const onOpenChat = vi.fn();
+    const agentChat = { ...CHAT, id: 'c-9', title: 'Prüfplan mit Atlas', type: 'agent' as const };
+    const agentMessage = { ...MESSAGE, id: 'm-9', chatId: 'c-8', chatTitle: 'Atlas zur Modulwahl', chatType: 'agent' as const };
+    mockedGet.mockResolvedValue(response({ chats: [agentChat], messages: [agentMessage] }));
+    render(<Harness onOpenChat={onOpenChat} />);
+    await userEvent.type(field(), 'Prüf');
+    expect(await screen.findByRole('option', { name: /Atlas zur Modulwahl/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: /Prüfplan mit Atlas/ }));
+    expect(onOpenChat).toHaveBeenCalledWith(agentChat);
+  });
+
   it('hands each kind of hit to its own callback, and clears the field on the way out', async () => {
     const onOpenTopic = vi.fn();
     const onOpenSource = vi.fn();
