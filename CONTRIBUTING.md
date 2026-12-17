@@ -307,7 +307,7 @@ that restarts every month (`v26.11.0`, `v26.11.1`, `v26.12.0`). The version
 says nothing about risk; migrations, flipped defaults and re-ingests are in
 the release's **⚠ Upgrade notes** in `CHANGELOG.md`.
 
-The short version: release-prep commit on `development`
+The short version: release-prep PR into `development`
 (`scripts/next-version.sh`, changelog, `package.json`) → PR into `main` →
 **Cut Release Candidate** → **Deploy to Staging** with the RC → test →
 **Promote Release Candidate** (moves `:stable`, i.e. deploys prod) → merge

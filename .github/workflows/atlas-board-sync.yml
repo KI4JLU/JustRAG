@@ -27,8 +27,8 @@ name: Atlas board sync
 # body is read as data inside the script, never put into a shell. A PR from a
 # fork by someone outside the org changes nothing until a maintainer merges it.
 #
-# Concurrency is per PR: a run for one PR never drops the pending run of
-# another. Runs for two PRs naming the same issue may overlap, but each reads
+# Concurrency is per PR and per job: a run for one PR never drops the pending
+# run of another, and review events never displace the required check. Runs for two PRs naming the same issue may overlap, but each reads
 # every PR's state live, so both write the same status.
 
 on:
@@ -40,12 +40,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: atlas-board-sync-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-
 jobs:
   sync:
+    # One queue per PR. The required check below has its own queue: a review
+    # event must never take the place of a pending check.
+    concurrency:
+      group: atlas-board-sync-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     # Review events on fork PRs get no secrets.
     if: github.event_name == 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -92,6 +93,9 @@ jobs:
   link:
     name: Atlas issue link
     if: github.event_name == 'pull_request_target'
+    concurrency:
+      group: atlas-issue-link-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

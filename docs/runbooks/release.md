@@ -114,7 +114,8 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
   pushes; require a pull request before merging with **0 required
   approvals** (two people: a mandatory approval blocks every release while one
   of them is away — review is a habit, not a gate) and allowed merge methods
-  = **merge** only; require status checks `go` and `web` (the `ci.yml` jobs).
+  = **merge** only; require status checks `go`, `web` (the `ci.yml` jobs) and
+  `Atlas issue link` (the release PR `development → main` is exempt).
 - **`development`** (branch ruleset): restrict deletions, block force pushes,
   require a pull request before merging (0 approvals, merge method **merge**
   only) and the status check `Atlas issue link`. Direct pushes are not
@@ -213,6 +214,8 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
 
 5. **Commit on a branch, merge it into `development`, open the release PR.**
 
+   Both prep PRs need a planning line like any other PR; `No planning issue: release prep` is fine.
+
    ```bash
    git checkout -b chore/release-vYY.M.N
    git add CHANGELOG.md package.json package-lock.json web/src/changelog/notes
@@ -261,7 +264,7 @@ Set in GitHub → Settings → Rules → Rulesets. The workflows assume them.
 ### Hotfixes
 
 There are no maintenance branches: a hotfix is simply the next release.
-Commit the fix on `development` (or, if `development` already holds work
+Commit the fix on a branch and merge it into `development` by PR (or, if `development` already holds work
 that must not ship yet, on a branch off `main` with a PR into `main`), then
 run steps 1–9 with the next version — `scripts/next-version.sh` gives
 `v26.11.3` mid-month or `v26.12.0` after the turn of the month. With a

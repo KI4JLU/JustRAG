@@ -50,10 +50,19 @@ const DRY_RUN = process.env.DRY_RUN === 'true';
 const REF_RE =
   /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\b:?\s+(?:KI4JLU\/Atlas#|https:\/\/github\.com\/KI4JLU\/Atlas\/issues\/)(\d+)\b/gi;
 
+// The part of a PR description that counts: no comments, no fenced code, no
+// inline code, so examples of the syntax don't act.
+function stripNoise(body) {
+  return (body || '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1[^\n]*$/gm, '')
+    .replace(/`[^`\n]*`/g, '');
+}
+
 // Atlas issue number -> true if some line closes it, false if it only refers to it.
 function parseRefs(body) {
   const refs = new Map();
-  const text = (body || '').replace(/<!--[\s\S]*?-->/g, '');
+  const text = stripNoise(body);
   for (const m of text.matchAll(REF_RE)) {
     const n = Number(m[2]);
     const closing = !/^refs?$/i.test(m[1]);
@@ -67,9 +76,9 @@ function parseRefs(body) {
 const NO_ISSUE_RE = /^[ \t]*no planning issue:[ \t]*(\S.*?)[ \t]*$/im;
 
 function parseNoIssue(body) {
-  const text = (body || '').replace(/<!--[\s\S]*?-->/g, '');
-  const m = text.match(NO_ISSUE_RE);
-  return m && m[1].length >= 3 && !/^<.*>$/.test(m[1]) ? m[1] : null;
+  const m = stripNoise(body).match(NO_ISSUE_RE);
+  // "<reason>" left as it is in the template is no reason.
+  return m && m[1].length >= 2 && !/^<[^>]*>\W*$/.test(m[1]) ? m[1] : null;
 }
 
 // A PR from a branch of this repo (pushing one needs write access) or by an
@@ -338,10 +347,10 @@ class Atlas {
 
   // A PR without an Atlas issue has no card to move, so the PR itself is the
   // card: In progress while a draft, stacked or with changes requested, In
-  // review when ready for the default branch, Done once merged. Closed unmerged
-  // or no longer opted out: the card goes away. `optedOut` false means the PR
-  // dropped its "No planning issue" line (its issue card represents it now).
-  async syncPrCard(nodeId, optedOut) {
+  // review when ready for the default branch, Done once merged. Closed
+  // unmerged: the card goes away. A card someone added by hand to a PR that
+  // later names an issue is left alone.
+  async syncPrCard(nodeId) {
     const board = await this.project();
     const { node: pr } = await this.github.graphql(
       `query($id: ID!) {
@@ -357,8 +366,7 @@ class Atlas {
     );
     if (!pr) return;
     const item = pr.projectItems.nodes.find((i) => i.project.id === board.id);
-    const gone = !optedOut || (pr.state === 'CLOSED' && !pr.merged);
-    if (gone) {
+    if (pr.state === 'CLOSED' && !pr.merged) {
       if (!item) return this.core.info(`#${pr.number}: no card to remove`);
       if (DRY_RUN) return this.core.info(`[dry run] remove the card of #${pr.number}`);
       await this.github.graphql(
@@ -480,17 +488,17 @@ module.exports = async ({ github, context, core }) => {
     core.info(`#${payloadPr.number} merged into ${payloadPr.base.ref}; its issues close once it reaches ${defaultBranch}`);
   }
 
+  // Read live: the payload can be older than the last edit.
+  const current = await atlas.pull(payloadPr.node_id);
   if (touched.size > 0) {
-    const current = await atlas.pull(payloadPr.node_id);
     for (const number of touched) await atlas.refreshStatus(number, current, closedUnmerged || dropped.has(number));
   } else {
     core.info(`#${payloadPr.number} names no Atlas issue`);
   }
 
   // No issue to move: the PR is its own card.
-  const optedOut = parseNoIssue(payloadPr.body) !== null;
-  const droppedOptOut = before != null && parseNoIssue(before) !== null && !optedOut;
-  if (optedOut || droppedOptOut) await atlas.syncPrCard(payloadPr.node_id, optedOut);
+  const liveBody = current?.body ?? payloadPr.body;
+  if (parseNoIssue(liveBody) !== null && parseRefs(liveBody).size === 0) await atlas.syncPrCard(payloadPr.node_id);
 };
 
 module.exports.parseRefs = parseRefs;
