@@ -8,7 +8,15 @@ app server ──HTTP(S) + token──> sandbox-manager ──HTTP──> runner
 
 Manifests: `k8s/sandbox.yml`, namespace `justrag-sandbox`. Contract for the chat: `docs/api-contracts/code-exec.md`. Local development: `docker-compose.sandbox.yml`, which is **not** for production.
 
-You need: cluster admin rights, root on the nodes, a CNI that enforces NetworkPolicies (Calico and Cilium do, plain Flannel does not), and room for 3 to 6 pods with 1 GiB and 1 CPU each.
+You need: cluster admin rights, root on the nodes, a CNI that enforces NetworkPolicies (Calico and Cilium do, plain Flannel does not; see the note on Cilium), and room for 3 to 6 pods with 1 GiB and 1 CPU each.
+
+**Cilium with `policy-audit-mode: true` enforces nothing:** policies exist and look right, but violations are only logged. This must print `false` or nothing:
+
+```bash
+kubectl -n kube-system get cm cilium-config -o yaml | grep policy-audit-mode
+```
+
+If only some nodes enforce policies (`CiliumNodeConfig`), sandbox pods may run only on those: use `scheduling` in the RuntimeClass.
 
 ## Set up
 
@@ -17,15 +25,19 @@ You need: cluster admin rights, root on the nodes, a CNI that enforces NetworkPo
 On every node that should run sandbox pods:
 
 ```bash
-ARCH=$(uname -m)
-URL=https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}
-cd "$(mktemp -d)"
-wget ${URL}/runsc ${URL}/runsc.sha512 ${URL}/containerd-shim-runsc-v1 ${URL}/containerd-shim-runsc-v1.sha512
-sha512sum -c runsc.sha512 -c containerd-shim-runsc-v1.sha512
-sudo install -m 755 runsc containerd-shim-runsc-v1 /usr/local/bin/
+(
+  set -e
+  VERSION=20261207.4    # https://github.com/google/gvisor/releases
+  FILE=gvisor-$(uname -m).tar.zstd
+  URL=https://github.com/google/gvisor/releases/download/release-$VERSION
+  cd "$(mktemp -d)"
+  wget "$URL/$FILE" "$URL/SHA512SUMS"
+  grep -F "$FILE" SHA512SUMS | sha512sum -c -
+  sudo tar --zstd -xf "$FILE" -C /usr/local/bin
+)
 ```
 
-Continue only if both checksums are `OK`. Add the handler to `/etc/containerd/config.toml`:
+The directory `gvisor-bin/` from the archive must stay next to `runsc`. Continue only if the checksum is `OK`. Add the handler to `/etc/containerd/config.toml`:
 
 ```toml
 # containerd 1.x (config version 2)
@@ -37,7 +49,14 @@ Continue only if both checksums are `OK`. Add the handler to `/etc/containerd/co
   runtime_type = "io.containerd.runsc.v1"
 ```
 
-Then `sudo systemctl restart containerd`; running containers continue. k3s and RKE2 generate this file: put the block into their `config.toml.tmpl` (or `config-v3.toml.tmpl`) and restart k3s or RKE2 instead.
+Then `sudo systemctl restart containerd`; running containers continue. k3s and RKE2 generate this file, so do not edit it: put the block into a file of its own. Recent k3s imports `/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/*.toml`; check the `imports` line of the generated `config.toml`. Without such a line use `config.toml.tmpl` (or `config-v3.toml.tmpl`). Then restart k3s or RKE2 instead of containerd.
+
+If the kubelet uses the systemd cgroup driver (k3s with cgroup v2 does), tell runsc as well. Add `[...runtimes.runsc.options]` with `TypeUrl = "io.containerd.runsc.v1.options"` and `ConfigPath = "/etc/containerd/runsc.toml"` to the handler, and write that file:
+
+```toml
+[runsc_config]
+  systemd-cgroup = "true"
+```
 
 If only some nodes have runsc, label them (`kubectl label node <node> sandbox.gvisor.dev/runtime=runsc`) and uncomment `scheduling` in the RuntimeClass.
 
@@ -82,6 +101,8 @@ kubectl -n default get endpointslices -l kubernetes.io/service-name=kubernetes \
 
 Put every address into an `ipBlock` and check the port. On Cilium an `ipBlock` does not match the API server; use a `CiliumNetworkPolicy` with `toEntities: [kube-apiserver]` there. If `KUBERNETES_SERVICE_HOST` in the manager pod is a name instead of an IP (some managed clusters), also allow DNS. Then restart the manager and check that new runner pods appear; `sandbox.pool.kube_failed` in its log means the address is wrong.
 
+Nothing limits who may connect to the manager: every pod in the cluster can read its `/metrics`. An ingress policy that admits only your gateway or the app server closes that.
+
 ### 6. Make it reachable for the app server
 
 **Server inside the cluster:** `SANDBOX_URL=http://sandbox-manager.justrag-sandbox.svc:8080`
@@ -118,6 +139,8 @@ spec:
 
 The address filter only works if the controller sees the real client address (`externalTrafficPolicy: Local`, or a trusted proxy header). Test it from another machine: the answer must be 403. Then `SANDBOX_URL=https://sandbox.example.org`. The server connects directly and ignores `HTTP(S)_PROXY`.
 
+A gateway with a path prefix works too: route `POST /sandbox/v1/runs` to `/v1/runs` with a timeout of 160 s and set `SANDBOX_URL=https://<host>/sandbox`. Check it with a POST without a token: the answer must be 401.
+
 ### 7. Run the acceptance script
 
 From a machine with kubectl that reaches the manager, for example through a port-forward in a second terminal (`kubectl -n justrag-sandbox port-forward svc/sandbox-manager 8080`):
@@ -134,7 +157,7 @@ unset SANDBOX_TOKEN
 
 It takes about two minutes. **Continue only if every line says PASS** (exit code 0). `SKIP` means not tested. For a second try, wait until 3 runner pods are ready (`ns get pods`), then run the whole block again: the runner addresses change with every run, and a pod that is not ready refuses connections, which looks blocked.
 
-A blocked connection looks the same as a wrong address. To prove that the network checks can fail in your cluster, run `ns delete networkpolicy sandbox-runner`, wait for 3 ready runner pods, run the block again (the checks for the runner pod, the manager, the cluster API and DNS must FAIL), then `kubectl apply -f k8s/sandbox.yml`. Do this before step 8.
+A blocked connection looks the same as a wrong address. To prove that the network checks can fail in your cluster, run `ns delete networkpolicy sandbox-runner`, wait for 3 ready runner pods, run the block again (the checks for the runner pod, the manager, the cluster API and DNS must FAIL), then `kubectl apply -f k8s/sandbox.yml`. If the manager has policies of its own, delete those for this test too, or its check stays on `PASS`. With Flux or Argo, pause the sync first. Do this before step 8.
 
 On the first run in a cluster, also note how long a pod takes to start and how long the first `import matplotlib` takes; the import counts towards the 60 s of a run:
 
@@ -149,7 +172,9 @@ Finally check that the used pods are gone: `ns get pods` shows the manager and 3
 
 ### 8. Switch it on
 
-Set `SANDBOX_URL` and `SANDBOX_TOKEN` in the app server's environment (compose: the `env_file` of `go-server`) and recreate the server. Workers do not need them. Then switch on "Code execution (code_exec)" in the admin Agent panel (`chat_code_exec_enabled`). Only a chat that supports the tool uses it; the topic chats do not.
+Set `SANDBOX_URL` and `SANDBOX_TOKEN` in the app server's environment (compose: the `env_file` of `go-server`) and recreate the server. Workers do not need them. Then switch on "Code execution (code_exec)" in the admin Agent panel (`chat_code_exec_enabled`). Only a chat that supports the tool uses it: today a topic chat in agent mode with an attached document (`chat_topic_agent_enabled`, global or per topic); other topic chats do not.
+
+**Never set these on the app server:** `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`, and `ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN` with `1` or `otel_semconv_1_36` (ADK's legacy telemetry schema). The agent runs on ADK, and they can export prompts, tool arguments and results, that is the content of the attached statements, to the telemetry backend. Both are unset by default.
 
 ## Operate
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { announceResearchRun, useWebResearch } from './useWebResearch';
+import { announceResearchRun, useWebResearch, waitForRunEnd } from './useWebResearch';
 import { authFetch } from '../api';
 import type { KnowledgeBase } from '../types';
 
@@ -154,6 +154,37 @@ describe('useWebResearch', () => {
     expect(aborted).toBe(true);
     await waitFor(() => expect(result.current.status).toBe('researchCancelled'));
     expect(result.current.running).toBe(false);
+  });
+
+  // Oracle: API.md — abort answers the run's status (cancelled at once), so
+  // the panel ends the run even when its stream is gone.
+  it('ends the run from the abort answer when no stream is listening', async () => {
+    route({
+      '/research-runs': () => json({ runs: [] }),
+      '/web-research': () => json(RUN, 202),
+      '/events': () => new Response(null, { status: 500 }),
+      '/status': () => new Response(null, { status: 500 }),
+      '/abort': () => json({ success: true, status: 'cancelled' }),
+    });
+    const { result } = setup();
+    await act(async () => { await result.current.start('Klima'); });
+    await act(async () => { await result.current.cancel(); });
+    await waitFor(() => expect(result.current.status).toBe('researchCancelled'));
+    expect(result.current.running).toBe(false);
+  });
+
+  it('says it is too late to cancel once the report is being stored', async () => {
+    route({
+      '/research-runs': () => json({ runs: [] }),
+      '/web-research': () => json(RUN, 202),
+      '/events': () => new Response(new ReadableStream({ start() { /* stays open */ } }), { status: 200 }),
+      '/abort': () => json({ error: 'the report is being stored', code: 'research_storing' }, 409),
+    });
+    const { result, onError } = setup();
+    await act(async () => { await result.current.start('Klima'); });
+    await act(async () => { await result.current.cancel(); });
+    expect(onError).toHaveBeenCalledWith('researchCancelTooLate');
+    expect(result.current.running).toBe(true);
   });
 
   // Closing the stream (unmount, another topic) must not stop the run: no
@@ -310,5 +341,41 @@ describe('useWebResearch', () => {
         vi.useRealTimers();
       }
     });
+  });
+});
+
+// The library's "run again" has no panel following the run: it polls the
+// status until the run ends, then reads the library again.
+describe('waitForRunEnd', () => {
+  it('resolves true once the status leaves running, false when aborted', async () => {
+    vi.useFakeTimers();
+    try {
+      let status = 'running';
+      route({ '/status': () => json({ ...RUN, status }) });
+      const done = waitForRunEnd('run-1', new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(15_000);
+      status = 'complete';
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(done).resolves.toBe(true);
+
+      // Each tick's abort listener goes with the tick: none pile up.
+      const signal = new AbortController().signal;
+      const add = vi.spyOn(signal, 'addEventListener');
+      const remove = vi.spyOn(signal, 'removeEventListener');
+      status = 'running';
+      const long = waitForRunEnd('run-1', signal);
+      await vi.advanceTimersByTimeAsync(45_000);
+      status = 'complete';
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(long).resolves.toBe(true);
+      expect(remove).toHaveBeenCalledTimes(add.mock.calls.length);
+
+      const ctrl = new AbortController();
+      const stopped = waitForRunEnd('run-1', ctrl.signal);
+      ctrl.abort();
+      await expect(stopped).resolves.toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

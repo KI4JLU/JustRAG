@@ -19,7 +19,7 @@ import (
 )
 
 // Producers turns domain events into notifications. It reads what it needs
-// (file, topic, subscribers) itself, so the callers only pass ids. Every
+// (file, topic, members) itself, so the callers only pass ids. Every
 // method logs and never returns an error: a notification must not fail the
 // action that caused it. A nil *Producers is a no-op.
 type Producers struct {
@@ -59,10 +59,8 @@ const researchReportWindow = 24 * time.Hour
 //     owners and admins other than the uploader get source_updated,
 //     coalesced per topic; a failed sync file reports nothing (the source's
 //     own status shows it);
-//   - any completed file: the topic's explicit subscribers who can still
-//     open it get kb_updated, coalesced per topic — except users who just got
-//     one of the entries above. Auto-subscribed users are not included: on
-//     an auto-subscribe topic that is everyone, once per file.
+//   - any completed file: members of a public topic who can open it get
+//     kb_updated, coalesced per topic and excluding the recipients above.
 //
 // Status "partial" counts as completed (searchable); any status other than
 // completed, partial or error reports nothing.
@@ -151,13 +149,16 @@ func (p *Producers) FileFinished(ctx context.Context, fileID string) {
 			told[id] = true
 		}
 	}
-	subs, err := p.filterVisible(ctx, kb, subscribersSQL, kbaccess.RoleView)
-	if err != nil {
-		log.Warn("notifications.subscribers_failed", "kb_id", f.kbID, "error", err)
+	if !kb.IsGlobal {
 		return
 	}
-	recipients := subs[:0]
-	for _, id := range subs {
+	members, err := p.filterVisible(ctx, kb, topicMembersSQL, kbaccess.RoleView)
+	if err != nil {
+		log.Warn("notifications.topic_members_failed", "kb_id", f.kbID, "error", err)
+		return
+	}
+	recipients := members[:0]
+	for _, id := range members {
 		if !told[id] {
 			recipients = append(recipients, id)
 		}
@@ -227,14 +228,14 @@ type candidate struct {
 	id, sysRole, memberRole string
 }
 
-// subscribersSQL loads the explicit subscribers of topic $1 with the access
-// ladder's inputs (user id, system role, member role).
-const subscribersSQL = `
-	SELECT u.id::text, u.role, COALESCE(m.role, '')
-	FROM kb_subscriptions s
-	JOIN users u ON u.id = s.user_id
-	LEFT JOIN kb_members m ON m.kb_id = s.kb_id AND m.user_id = s.user_id
-	WHERE s.kb_id = $1::uuid AND s.state = 'subscribed'`
+// topicMembersSQL loads the members of topic $1 with the access ladder's
+// inputs (user id, system role, member role). An expert review's access that
+// has expired is no membership (kbaccess.ActiveMemberSQL).
+var topicMembersSQL = `
+	SELECT u.id::text, u.role, m.role
+	FROM kb_members m
+	JOIN users u ON u.id = m.user_id
+	WHERE m.kb_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m")
 
 // topicAdminsSQL loads the members of topic $1 with role admin or owner.
 const topicAdminsSQL = `
@@ -250,7 +251,7 @@ func (p *Producers) roleOf(ctx context.Context, kb *kbaccess.KnowledgeBase, user
 	err := p.pool.QueryRow(ctx, `
 		SELECT u.role, COALESCE(m.role, '')
 		FROM users u
-		LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id
+		LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id AND `+kbaccess.ActiveMemberSQL("m")+`
 		WHERE u.id = $2::uuid`, kb.ID, userID).Scan(&sysRole, &memberRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -403,6 +404,8 @@ func (p *Producers) ResearchFailed(ctx context.Context, userID, kbID, goal strin
 	if kbID != "" {
 		if title, ok := p.kbTitle(ctx, kbID); ok {
 			data["kbTitle"] = title
+		} else {
+			kbID = "" // the topic is gone: its id would fail the entry's FK
 		}
 	}
 	p.svc.Notify(ctx, Event{Type: TypeResearchFailed, KBID: kbID, Data: data}, userID)
@@ -501,4 +504,121 @@ func (p *Producers) AnnounceRelease(ctx context.Context, version string) {
 		return
 	}
 	p.svc.Broadcast(ctx, "release:"+m[1], TypeRelease, map[string]any{"version": m[1]})
+}
+
+// usersSQL loads the given users ($2) with the access ladder's inputs for
+// topic $1.
+var usersSQL = `
+	SELECT u.id::text, u.role, COALESCE(m.role, '')
+	FROM users u
+	LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id AND ` + kbaccess.ActiveMemberSQL("m") + `
+	WHERE u.id = ANY($2::uuid[])`
+
+// systemAdminsSQL loads the enabled system admins and superadmins.
+const systemAdminsSQL = `
+	SELECT id::text FROM users
+	WHERE role IN ('admin', 'superadmin') AND disabled_at IS NULL`
+
+// NotifyVisible sends ev to those of userIDs whose effective role on topic
+// kbID is at least minRole (kbaccess.EffectiveRole). Users who lost access get
+// nothing: the entry would lead nowhere. Logged, never returned.
+func (p *Producers) NotifyVisible(ctx context.Context, kbID, minRole string, ev Event, userIDs ...string) []string {
+	if p == nil || p.svc == nil || len(userIDs) == 0 {
+		return nil
+	}
+	log := logctx.From(ctx)
+	kb, err := p.kbs.GetKBByID(ctx, kbID)
+	if err != nil || kb == nil {
+		if err != nil {
+			log.Warn("notifications.notify_visible_kb_failed", "kb_id", kbID, "error", err)
+		}
+		return nil
+	}
+	rows, err := p.pool.Query(ctx, usersSQL, kbID, uniqueIDs(userIDs))
+	if err != nil {
+		log.Warn("notifications.notify_visible_load_failed", "kb_id", kbID, "error", err)
+		return nil
+	}
+	defer rows.Close()
+	var keep []string
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.sysRole, &c.memberRole); err != nil {
+			log.Warn("notifications.notify_visible_scan_failed", "kb_id", kbID, "error", err)
+			return nil
+		}
+		if kbaccess.AtLeast(kbaccess.EffectiveRole(kb, c.sysRole, c.memberRole), minRole) {
+			keep = append(keep, c.id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		log.Warn("notifications.notify_visible_load_failed", "kb_id", kbID, "error", err)
+		return nil
+	}
+	return p.svc.Notify(ctx, ev, keep...)
+}
+
+// NotifyTopicAdmins sends ev to the owner and KB admins of topic kbID, except
+// the users in skip. Logged, never returned.
+func (p *Producers) NotifyTopicAdmins(ctx context.Context, kbID string, ev Event, skip ...string) []string {
+	if p == nil || p.svc == nil {
+		return nil
+	}
+	kb, err := p.kbs.GetKBByID(ctx, kbID)
+	if err != nil || kb == nil {
+		if err != nil {
+			logctx.From(ctx).Warn("notifications.topic_admins_kb_failed", "kb_id", kbID, "error", err)
+		}
+		return nil
+	}
+	admins, err := p.filterVisible(ctx, kb, topicAdminsSQL, kbaccess.RoleAdmin)
+	if err != nil {
+		logctx.From(ctx).Warn("notifications.topic_admins_failed", "kb_id", kbID, "error", err)
+		return nil
+	}
+	return p.svc.Notify(ctx, ev, without(admins, skip)...)
+}
+
+// NotifySystemAdmins sends ev to every enabled system admin and superadmin,
+// except the users in skip. Logged, never returned.
+func (p *Producers) NotifySystemAdmins(ctx context.Context, ev Event, skip ...string) []string {
+	if p == nil || p.svc == nil {
+		return nil
+	}
+	rows, err := p.pool.Query(ctx, systemAdminsSQL)
+	if err != nil {
+		logctx.From(ctx).Warn("notifications.system_admins_failed", "error", err)
+		return nil
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		logctx.From(ctx).Warn("notifications.system_admins_failed", "error", err)
+		return nil
+	}
+	return p.svc.Notify(ctx, ev, without(ids, skip)...)
+}
+
+// without returns ids minus the ids in skip.
+func without(ids, skip []string) []string {
+	if len(skip) == 0 {
+		return ids
+	}
+	drop := make(map[string]bool, len(skip))
+	for _, s := range skip {
+		drop[s] = true
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !drop[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// PublishCreated delivers stream and mail events for notifications written in a transaction.
+func (p *Producers) PublishCreated(ctx context.Context, created []Created) {
+	if p != nil {
+		p.svc.publishCreated(ctx, created)
+	}
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import KBOverviewDashboard from './KBOverviewDashboard';
@@ -57,11 +57,16 @@ const overview = {
     staleDays: 180,
 };
 
+/** The sort button inside the header of the column named `name`. */
+const headerButton = (name: RegExp) => within(screen.getByRole('columnheader', { name })).getByRole('button');
+/** Each body row's topic name (the first cell also holds the owner line). */
+const rowNamesInOrder = () => screen.getAllByRole('row').slice(1).map((r) => r.querySelector('td .font-semibold')?.textContent);
+
 async function openColumnsMenuAndEnableAll(firstRowName = 'Alpha KB') {
     render(<KBOverviewDashboard />);
     await waitFor(() => expect(screen.getByText(firstRowName)).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: 'columnsToggle' }));
+    fireEvent.click(screen.getByRole('button', { name: /kbMetricsToggle/ }));
     fireEvent.click(screen.getByLabelText('colOldestContent'));
     fireEvent.click(screen.getByLabelText('colStaleShare'));
     fireEvent.click(screen.getByLabelText('colLastSync'));
@@ -183,7 +188,7 @@ describe('KBOverviewDashboard RAGAS column (Wave-5 Task 2)', () => {
         render(<KBOverviewDashboard />);
         await waitFor(() => expect(screen.getByText('Alpha KB')).toBeTruthy());
 
-        fireEvent.click(screen.getByRole('button', { name: 'columnsToggle' }));
+        fireEvent.click(screen.getByRole('button', { name: /kbMetricsToggle/ }));
         fireEvent.click(screen.getByLabelText('colRagas'));
 
         expect(screen.getByRole('columnheader', { name: /colRagas/ })).toBeInTheDocument();
@@ -203,7 +208,7 @@ describe('KBOverviewDashboard RAGAS column (Wave-5 Task 2)', () => {
         render(<KBOverviewDashboard />);
         await waitFor(() => expect(screen.getByText('Alpha KB')).toBeTruthy());
 
-        fireEvent.click(screen.getByRole('button', { name: 'columnsToggle' }));
+        fireEvent.click(screen.getByRole('button', { name: /kbMetricsToggle/ }));
         fireEvent.click(screen.getByLabelText('colRagas'));
 
         const cell = screen.getByText('5 · F 0.61 / AR 0.98 / CP 0.47');
@@ -329,20 +334,18 @@ describe('KBOverviewDashboard last-sync sort (Wave-4 Task 7 fix round 1)', () =>
         render(<KBOverviewDashboard />);
         await waitFor(() => expect(screen.getByText('KB One')).toBeTruthy());
 
-        fireEvent.click(screen.getByRole('button', { name: 'columnsToggle' }));
+        fireEvent.click(screen.getByRole('button', { name: /kbMetricsToggle/ }));
         fireEvent.click(screen.getByLabelText('colLastSync'));
 
         // First click sorts ascending, which — by the ascending-rank /
         // descending-urgency convention compareSyncUrgency documents —
         // puts the worst kind first: never-succeeded, then failing, then ok.
-        fireEvent.click(screen.getByRole('button', { name: /colLastSync/ }));
-        const namesAsc = screen.getAllByRole('row').slice(1).map((r) => r.querySelector('td')?.textContent);
-        expect(namesAsc).toEqual(['KB Three', 'KB Two', 'KB One']);
+        fireEvent.click(headerButton(/colLastSync/));
+        expect(rowNamesInOrder()).toEqual(['KB Three', 'KB Two', 'KB One']);
 
         // A second click flips the direction: healthy first, never-succeeded last.
-        fireEvent.click(screen.getByRole('button', { name: /colLastSync/ }));
-        const namesDesc = screen.getAllByRole('row').slice(1).map((r) => r.querySelector('td')?.textContent);
-        expect(namesDesc).toEqual(['KB One', 'KB Two', 'KB Three']);
+        fireEvent.click(headerButton(/colLastSync/));
+        expect(rowNamesInOrder()).toEqual(['KB One', 'KB Two', 'KB Three']);
     });
 });
 
@@ -403,60 +406,65 @@ describe('KBOverviewDashboard unknown sync kind (F5)', () => {
     });
 });
 
-// Wave-5 Task 6: the ingest prompt-injection screening count. It was a tooltip on the files cell; since
-// 2026-10-26 (developer) it is a column of its own, so the number is on the page instead of behind a hover.
-describe('KBOverviewDashboard injection screening count', () => {
-    const injectionOverview = {
+// The Status column (redesign, issue #333): failed, flagged and in-progress sources as count chips. The
+// prompt-injection count used to be a column of its own (2026-10-26); it is now the warning chip, still on the
+// page rather than behind a hover. A healthy topic reads as a dash.
+describe('KBOverviewDashboard status column', () => {
+    const statusOverview = {
         ...overview,
         rows: [
             { ...overview.rows[0], injectionFlagged: 3 },
             // kb-2 omits the field entirely, as a pod on the previous image
-            // would: the cell must read 0, not "undefined".
+            // would: it must read as healthy, not "undefined".
             overview.rows[1],
+            { ...overview.rows[1], id: 'kb-5', name: 'Gamma KB', failedFileCount: 1, processingFileCount: 2 },
         ],
     };
 
     beforeEach(() => {
         installMemoryStorage();
-        mockedAxios.get = vi.fn().mockResolvedValue({ data: injectionOverview });
+        mockedAxios.get = vi.fn().mockResolvedValue({ data: statusOverview });
         mockedAxios.delete = vi.fn().mockResolvedValue({});
         mockedAxios.patch = vi.fn().mockResolvedValue({ data: {} });
         mockedAxios.post = vi.fn().mockResolvedValue({ status: 204 });
     });
 
-    /** The cell of `kbName`'s row under the column named `header` (identity `t`: the translation key). */
-    const cellUnder = (header: string, kbName: string) => {
-        const col = screen.getAllByRole('columnheader').findIndex((h) => h.textContent?.trim().startsWith(header));
-        const row = screen.getAllByRole('row').slice(1).find((r) => r.textContent?.includes(kbName))!;
-        return row.querySelectorAll('td')[col];
-    };
+    const rowOf = (name: string) => screen.getAllByRole('row').slice(1).find((r) => r.textContent?.includes(name))!;
 
-    it('shows the flagged count in a column of its own, not in a tooltip', async () => {
+    it('shows the flagged count as a chip on the page, not in a tooltip', async () => {
         render(<KBOverviewDashboard />);
         await waitFor(() => expect(screen.getByText('Alpha KB')).toBeTruthy());
 
-        expect(cellUnder('colSuspicious', 'Alpha KB')).toHaveTextContent('3');
-        // The files cell is just the file count now: no tooltip.
-        const files = cellUnder('kbListColSources', 'Alpha KB');
-        expect(files.textContent).toBe('10');
-        expect(files).not.toHaveAttribute('title');
+        expect(within(rowOf('Alpha KB')).getByLabelText('kbStatusFlagged')).toHaveTextContent('3');
+        // The sources cell is the file count chip.
+        expect(within(rowOf('Alpha KB')).getByLabelText('kbSourcesCount')).toHaveTextContent('10');
     });
 
-    it('reads 0 for a row that sends no injectionFlagged field', async () => {
+    it('reads as healthy for a row that sends no injectionFlagged field', async () => {
         render(<KBOverviewDashboard />);
         await waitFor(() => expect(screen.getByText('Beta KB')).toBeTruthy());
 
-        expect(cellUnder('colSuspicious', 'Beta KB').textContent).toBe('0');
+        expect(within(rowOf('Beta KB')).getByLabelText('kbStatusOk')).toHaveTextContent('–');
+        expect(within(rowOf('Beta KB')).queryByLabelText('kbStatusFlagged')).toBeNull();
     });
 
-    it('sorts by the flagged count, a missing count counting as 0', async () => {
+    it('shows failed and in-progress chips side by side', async () => {
+        render(<KBOverviewDashboard />);
+        await waitFor(() => expect(screen.getByText('Gamma KB')).toBeTruthy());
+
+        expect(within(rowOf('Gamma KB')).getByLabelText('kbStatusFailed')).toHaveTextContent('1');
+        expect(within(rowOf('Gamma KB')).getByLabelText('kbStatusProcessing')).toHaveTextContent('2');
+    });
+
+    // ORACLE: failed outranks flagged outranks in progress; a missing count is 0. The first click puts the worst
+    // topic on top.
+    it('sorts by status, worst first, then flips', async () => {
         render(<KBOverviewDashboard />);
         await waitFor(() => expect(screen.getByText('Alpha KB')).toBeTruthy());
 
-        await userEvent.click(screen.getByRole('button', { name: /colSuspicious/ }));
-        const order = () => screen.getAllByRole('row').slice(1).map((r) => r.textContent?.match(/(Alpha|Beta) KB/)?.[1]);
-        expect(order()).toEqual(['Beta', 'Alpha']); // 0 before 3
-        await userEvent.click(screen.getByRole('button', { name: /colSuspicious/ }));
-        expect(order()).toEqual(['Alpha', 'Beta']);
+        await userEvent.click(headerButton(/kbColStatus/));
+        expect(rowNamesInOrder()).toEqual(['Gamma KB', 'Alpha KB', 'Beta KB']);
+        await userEvent.click(headerButton(/kbColStatus/));
+        expect(rowNamesInOrder()).toEqual(['Beta KB', 'Alpha KB', 'Gamma KB']);
     });
 });

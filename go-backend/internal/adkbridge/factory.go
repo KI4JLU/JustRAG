@@ -35,5 +35,8 @@ func (f *ModelFactory) For(ctx context.Context, kbID, modelOverride, reasoningEf
 	if reasoningEffort != "" && slices.Contains(cfg.ReasoningModels, name) {
 		opts = append(opts, WithReasoning(reasoningEffort))
 	}
+	// Thinking follows answer generation: effort on → thinking (bounded),
+	// effort off → a reasoning-flagged model is asked not to think.
+	opts = append(opts, WithAnswerThinking(cfg))
 	return NewModel(ai.CachedClient(cfg.BaseURL, cfg.APIKey), name, opts...), nil
 }

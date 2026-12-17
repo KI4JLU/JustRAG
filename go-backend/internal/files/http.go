@@ -42,13 +42,14 @@ type FileInfo struct {
 
 // CreateFileData holds the parameters for inserting a new file record.
 type CreateFileData struct {
-	KbID        string
-	Name        string
-	Type        string // mime type
-	Size        int
-	Origin      string // e.g. "upload"
-	StoragePath string
-	RSSFeedID   string // optional: links file to an RSS feed
+	TextContentHash string // serializes pasted text of the same author/content in a topic
+	KbID            string
+	Name            string
+	Type            string // mime type
+	Size            int
+	Origin          string // e.g. "upload"
+	StoragePath     string
+	RSSFeedID       string // optional: links file to an RSS feed
 	// PublishedAt is the document's OWN publication date, as opposed to
 	// created_at (the ingest timestamp). Only origins that carry one set
 	// it — the RSS poller, from the feed item's PublishedParsed (W3-R9);
@@ -109,6 +110,7 @@ type Store interface {
 	// GetKBCopy returns the id of kbID's files row backed by library file
 	// userFileID, or "" when there is none.
 	GetKBCopy(ctx context.Context, kbID, userFileID string) (string, error)
+
 	// Retry support (see http_retry.go).
 	ResetFileForRetry(ctx context.Context, fileID string) (bool, error)
 	ListErrorFiles(ctx context.Context, kbID string) ([]*FileInfo, error)
@@ -168,6 +170,9 @@ type Library interface {
 	// IngestOrigin is Ingest for a text or web source (origin text, url or crawl).
 	IngestOrigin(ctx context.Context, ownerID string, up *uploadcheck.Upload, origin string) (*userfiles.UserFile, bool, error)
 	Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error)
+	GetKBCopyByHash(ctx context.Context, kbID, ownerID, hash string) (string, error)
+	ListedByHash(ctx context.Context, ownerID, hash, preferredID string) (*userfiles.UserFile, error)
+	IngestSeparateText(ctx context.Context, ownerID string, up *uploadcheck.Upload) (*userfiles.UserFile, bool, error)
 	// VersionCandidates lists library files that look like earlier versions
 	// of id (Atlas#242), for the upload response.
 	VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error)

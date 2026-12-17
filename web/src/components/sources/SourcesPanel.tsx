@@ -117,7 +117,9 @@ const SourcesPanelComp: React.FC = () => {
     const kbIdForRefresh = currentKb?.id;
     useEffect(() => {
         if (!kbIdForRefresh) return;
-        const onChange = () => { void fetchFiles(kbIdForRefresh); };
+        const onChange = (event: Event) => {
+            if ((event as CustomEvent<string>).detail !== kbIdForRefresh) void fetchFiles(kbIdForRefresh);
+        };
         window.addEventListener('jlu:library-changed', onChange);
         return () => window.removeEventListener('jlu:library-changed', onChange);
     }, [fetchFiles, kbIdForRefresh]);
@@ -476,9 +478,10 @@ const SourcesPanelComp: React.FC = () => {
                 onAdd={addGitRepoSource}
             />
             <TextSourceModal
+                key={currentKb.id}
                 show={activeSourceModal === 'text'}
                 onClose={closeSourceModal}
-                onTextSourceAdd={() => { closeSourceModal(); void handleTextSourceAdd(); }}
+                onTextSourceAdd={handleTextSourceAdd}
                 textSourceTitle={textSourceTitle}
                 setTextSourceTitle={setTextSourceTitle}
                 textSourceContent={textSourceContent}

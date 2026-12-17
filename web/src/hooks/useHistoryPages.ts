@@ -130,7 +130,7 @@ export function useHistoryPages(
   if (source.params !== params || source.membershipKey !== membershipKey) {
     setSource({ params, membershipKey });
     setStatus('loading');
-    // Kept chats are unfiltered, including across subscription changes.
+    // Kept chats are unfiltered, including across membership changes.
     const kept = loaded.rows.filter(isKeptChat);
     setLoaded({ ...EMPTY, rows: kept, revisions: new Map(kept.map(c => [c.id, loaded.revisions.get(c.id) ?? 0])) });
   }

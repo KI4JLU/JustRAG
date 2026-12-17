@@ -148,15 +148,14 @@ describe('SetupPassword', () => {
         expect(onSignOut).toHaveBeenCalledTimes(1);
     });
 
-    it('opens the legal pages in a new tab, so the form and its link stay', async () => {
-        const opened = vi.spyOn(window, 'open').mockReturnValue(null);
+    it('links the legal pages into a new tab, so the form and its link stay', async () => {
         post.mockResolvedValueOnce(CHECKED);
         open();
         await screen.findByLabelText(t('spNewPassword'));
-        await userEvent.click(screen.getByRole('button', { name: t('termsOfUse') }));
-        expect(opened).toHaveBeenCalledWith(expect.stringMatching(/\/terms$/), '_blank', 'noopener');
-        expect(screen.getByLabelText(t('spNewPassword'))).toBeInTheDocument();
-        opened.mockRestore();
+        const terms = screen.getByRole('link', { name: t('termsOfUse') });
+        expect(terms).toHaveAttribute('href', '/terms');
+        expect(terms).toHaveAttribute('target', '_blank');
+        expect(terms).toHaveAttribute('rel', expect.stringContaining('noopener'));
     });
 
     it('without a token in the URL, says the link is invalid and asks nothing', async () => {
