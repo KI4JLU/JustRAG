@@ -51,6 +51,14 @@ const TopicAgentQuestionsBlock = `The topic was already searched for this questi
 // the first search's sources, which their context blocks do not show.
 const TopicAgentSourceIDsHeading = "IDs of these sources, for tool calls only: chunk_read takes a chunk_id, document_outline a file_id. Never write an ID in the answer."
 
+// TopicAgentLaterSourcesHeading and TopicAgentComputedHeading stand before the
+// sources the agent found itself and what it computed, when it is asked once
+// more for the answer without the conversation that holds them.
+const (
+	TopicAgentLaterSourcesHeading = "Further numbered sources, found by later searches for this question:"
+	TopicAgentComputedHeading     = "Computed with tools for this question:"
+)
+
 // TopicAgentSearchAgainNotice replaces ChatAbstainNotice and an empty list of
 // verified matches (EnumerationVerifiedMatchesAddendum) in the topic agent's
 // instruction: the agent can search again, so nothing found is no reason to

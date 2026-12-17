@@ -170,13 +170,19 @@ var errTopicAgentNoAnswer = errors.New("chat: topic agent produced no answer")
 // errTopicAgentNoAnswer.
 var errTopicAgentNotStarted = errors.New("chat: topic agent not started")
 
+// errTopicAgentEmpty: the agent ran on a question turn, but the model wrote
+// nothing, also when it was asked once more. The turn may still be answered as
+// a normal one. It always comes with errTopicAgentNoAnswer.
+var errTopicAgentEmpty = errors.New("chat: topic agent got no text from the model")
+
 var errTopicAgentStepLimit = errors.New("chat: topic agent step limit reached")
 
 // runTopicAgent answers one turn with the topic agent on ADK. Answer text
 // streams through content; each tool call becomes two trajectory events, the
 // call and its result. It returns errTopicAgentNoAnswer when it fails
 // without having written any text, and also errTopicAgentNotStarted
-// when it fails before the run starts (OnStart not called).
+// when it fails before the run starts (OnStart not called) or
+// errTopicAgentEmpty.
 func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content func(string), step trajectoryEmit) (topicAgentResult, error) {
 	var res topicAgentResult
 	m, err := h.topicAgentModel(ctx, p.KbID, p.Reasoning)
@@ -198,6 +204,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if p.Questions {
 		// As the normal answer; finalRetry sends the same config again.
 		genConfig = &genai.GenerateContentConfig{Temperature: genai.Ptr(float32(ChatAnswerTemperature(ctx, h.siteConfigReader)))}
+		m = m.WatchStreams(adkbridge.StreamWatch{OnEnd: func(s adkbridge.StreamStats) { logEmptyResponse(ctx, p, s) }})
 	}
 	a, err := llmagent.New(llmagent.Config{
 		Name:        topicAgentName,
@@ -276,6 +283,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		answered = respReal && (retrying || !called)
 		streamed, respText, respReal = false, false, false
 	}
+	silent := false // the final retry ended without an error and without an answer
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
 		agent.RunConfig{StreamingMode: agent.StreamingModeSSE}) {
@@ -292,7 +300,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// still called a tool past the budget): ask once more, without tools. The
 	// model is called directly, so this can neither run a tool nor loop.
 	if !answered && (runErr == nil || errors.Is(runErr, errTopicAgentStepLimit)) {
-		if req := run.finalRetry(ctx); req != nil {
+		req := run.finalRetry(ctx)
+		if req != nil && p.Questions {
+			req = run.plainRetry(ctx, p, instruction, genConfig)
+		}
+		if req != nil {
 			logctx.From(ctx).Warn("chat.topic_agent.no_answer_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
 				"steps", run.result().Steps, "step_limit", runErr != nil, "preamble", wrote)
 			retrying = true
@@ -306,6 +318,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 					show(resp.Content, resp.Partial)
 				}
 			}
+			silent = retryErr == nil && !answered
 			if retryErr != nil || answered {
 				runErr = retryErr
 			}
@@ -317,6 +330,9 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	}
 	if runErr != nil {
 		if !wrote {
+			if p.Questions && silent && ctx.Err() == nil {
+				return res, fmt.Errorf("%w: %w: %w", errTopicAgentNoAnswer, errTopicAgentEmpty, runErr)
+			}
 			return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, runErr)
 		}
 		return res, fmt.Errorf("chat: topic agent: %w", runErr)
@@ -449,8 +465,9 @@ type topicAgentRun struct {
 	toolCalls   int
 	toolCounts  map[string]int
 	codeOutputs []string
-	codeRuns    int  // code_exec runs that ended without an error
-	refused     bool // see firstCallRefused
+	computed    []string // each computation with its result, for plainRetry; only with questions
+	codeRuns    int      // code_exec runs that ended without an error
+	refused     bool     // see firstCallRefused
 	sources     []ChatSource
 	sourceNum   map[string]int             // chunkKey → source number; only with a document
 	stdout      map[string][]codeRunOutput // function call id → see keepStdout
@@ -750,6 +767,9 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 		r.codeOutputs = append(r.codeOutputs, computed)
 		if name == "code_exec" {
 			r.codeRuns++
+		}
+		if r.questions {
+			r.computed = append(r.computed, computedText(name, args, computed))
 		}
 	}
 	r.mu.Unlock()

@@ -3,6 +3,7 @@ package adkbridge
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -439,5 +440,37 @@ func TestFlushedTailIsStreamedAsPartial(t *testing.T) {
 	}
 	if streamed.String() != "a < b, also x <" || final.Content.Parts[0].Text != "a < b, also x <" {
 		t.Fatalf("streamed=%q final=%q", streamed.String(), final.Content.Parts[0].Text)
+	}
+}
+
+// WatchStreams reports what arrived, with the provider's finish reason, and
+// changes nothing of what the model yields.
+func TestWatchStreams(t *testing.T) {
+	turn := []ai.StreamChunk{
+		{ReasoningContent: "hm"}, {Content: "Grüße"},
+		{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "c", Name: "x", Arguments: `{"a":1}`}}},
+		{FinishReason: "content_filter", Done: true},
+	}
+	run := func(watch bool) (out []*model.LLMResponse, stats []StreamStats) {
+		m := NewModel(&fakeClient{turns: [][]ai.StreamChunk{turn}}, "gemma")
+		if watch {
+			m = m.WatchStreams(StreamWatch{OnEnd: func(s StreamStats) { stats = append(stats, s) }})
+		}
+		for resp, err := range m.GenerateContent(context.Background(), &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("q", genai.RoleUser)}}, true) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, resp)
+		}
+		return out, stats
+	}
+	plain, _ := run(false)
+	watched, stats := run(true)
+	if !reflect.DeepEqual(plain, watched) {
+		t.Error("the watch changed the responses")
+	}
+	want := StreamStats{FinishReason: "content_filter", TextRunes: 5, ThoughtRunes: 2, HasText: true, ToolDeltas: 1, ToolArgBytes: 7}
+	if len(stats) != 1 || stats[0] != want {
+		t.Errorf("stats = %+v, want %+v", stats, want)
 	}
 }

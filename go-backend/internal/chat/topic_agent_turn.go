@@ -54,6 +54,9 @@ type topicAgentTurn struct {
 	// no_amounts.
 	check string
 	files int
+	// answeredNormally: the agent got no text from the model, and the turn got
+	// the normal answer.
+	answeredNormally bool
 }
 
 // answerWithTopicAgent answers the turn with the topic agent. handled is
@@ -177,6 +180,8 @@ func (h *Handler) runTopicAgentTurn(ctx context.Context, stream *chatStream, p c
 		log.Warn("chat.topic_agent.fallback", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
 	case err != nil:
 		outcome = "error"
+	case out.answeredNormally:
+		outcome = "fallback"
 	}
 	observability.RecordTopicAgentTurn(outcome)
 	log.Info("chat.topic_agent.turn",
@@ -190,7 +195,7 @@ func (h *Handler) runTopicAgentTurn(ctx context.Context, stream *chatStream, p c
 		"files_written", out.files,
 		"inline_tokens", inlineTokens,
 		"inline_sources", len(p.chatCtx.Sources),
-		"fallback", fallback,
+		"fallback", fallback || out.answeredNormally,
 		"check", out.check,
 		"document_unread", out.result.DocumentUnread,
 		"first_call_refused", out.result.FirstCallRefused,

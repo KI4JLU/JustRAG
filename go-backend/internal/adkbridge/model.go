@@ -44,6 +44,8 @@ type Model struct {
 	// firstByte and idle bound the silence of a stream (StreamIdleLimit);
 	// idle 0 = no limit.
 	firstByte, idle time.Duration
+	// watch, when set, observes the streams (WatchStreams).
+	watch *StreamWatch
 }
 
 // Option configures a Model.
@@ -135,14 +137,20 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 		calls         = map[int]*ai.ToolCall{}
 		finish        string
 		filter        ai.ThinkTagFilter
+		stats         = StreamStats{ToolsOffered: len(chatReq.Tools) > 0}
 	)
+	if m.watch != nil && m.watch.OnEnd != nil {
+		defer func() { m.watch.OnEnd(stats) }()
+	}
 	for chunk := range ch {
 		if chunk.Err != nil {
+			stats.Err = chunk.Err
 			yield(nil, fmt.Errorf("adkbridge: stream aborted: %w", chunk.Err))
 			return
 		}
 		if r := firstNonEmpty(chunk.ReasoningContent, chunk.Reasoning); r != "" {
 			thought.WriteString(r)
+			stats.addThought(r)
 			if !yield(partial(&genai.Part{Text: r, Thought: true}), nil) {
 				return
 			}
@@ -151,12 +159,14 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 			for _, seg := range filter.Process(chunk.Content) {
 				if seg.Reasoning != "" {
 					thought.WriteString(seg.Reasoning)
+					stats.addThought(seg.Reasoning)
 					if !yield(partial(&genai.Part{Text: seg.Reasoning, Thought: true}), nil) {
 						return
 					}
 				}
 				if seg.Content != "" {
 					text.WriteString(seg.Content)
+					stats.addText(seg.Content)
 					if !yield(partial(&genai.Part{Text: seg.Content}), nil) {
 						return
 					}
@@ -176,20 +186,24 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 				c.Function.Name = d.Name
 			}
 			c.Function.Arguments += d.Arguments
+			stats.addToolDelta(d)
 		}
 		if chunk.FinishReason != "" {
 			finish = chunk.FinishReason
+			stats.FinishReason = finish
 		}
 	}
 	// A tail the filter held back (e.g. a trailing "<") is streamed too:
 	// AG-UI shows only partials once any were streamed.
 	if seg := filter.Flush(); seg.Reasoning != "" {
 		thought.WriteString(seg.Reasoning)
+		stats.addThought(seg.Reasoning)
 		if !yield(partial(&genai.Part{Text: seg.Reasoning, Thought: true}), nil) {
 			return
 		}
 	} else if seg.Content != "" {
 		text.WriteString(seg.Content)
+		stats.addText(seg.Content)
 		if !yield(partial(&genai.Part{Text: seg.Content}), nil) {
 			return
 		}

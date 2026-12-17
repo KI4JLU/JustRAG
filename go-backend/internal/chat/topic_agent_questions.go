@@ -2,13 +2,20 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/genai"
+
+	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/prompts"
 	"github.com/justrag/go-backend/internal/splitter"
 )
@@ -19,20 +26,22 @@ import (
 // The standard path prepares the turn as always, up to the search results and
 // the stored question; answerQuestionWithTopicAgent then takes the place of the
 // answer call. The agent may answer at once, search again or compute. One that
-// cannot be built leaves the turn to the normal answer, with nothing searched
-// or stored twice. The checks after the answer run as for a normal one, on
+// cannot be built, or from which no text ever came, leaves the turn to the
+// normal answer, with nothing searched or stored twice. The checks after the answer run as for a normal one, on
 // answerEvidence in place of the search context.
 // ---------------------------------------------------------------------------
 
 // answerQuestionWithTopicAgent answers the prepared turn p with the topic
 // agent; ap brings the user, the file selection and the earlier outputs.
 // handled is false only when the agent could not be built: nothing was written
-// and p is unchanged.
+// and p is unchanged. An agent that ran without a word is answered for inside
+// executeStreamingAnswer, from p's own chatCtx.
 func (h *Handler) answerQuestionWithTopicAgent(ctx context.Context, stream *chatStream, p chatResponseParams, ap topicAgentParams) (handled bool, err error) {
 	started := time.Now()
 	if err := promoteTopicAgentTurn(ctx, stream); err != nil {
 		return true, err
 	}
+	p.normalCtx = p.chatCtx
 	p.chatCtx = questionContext(p.chatCtx, p.lang)
 	ap.Questions = true
 	ap.RolePrompt = h.rolePrompt(ctx, p.kbID, p.chatID)
@@ -133,6 +142,101 @@ func selectedFileScope(selected []string) *topicFileScope {
 		return nil
 	}
 	return &topicFileScope{ids: slices.Clone(selected)}
+}
+
+// questionRetryMaxTokens caps what plainRetry adds to the turn's instruction.
+const questionRetryMaxTokens = 32_000
+
+// plainRetry takes the place of the request of finalRetry on a question turn:
+// a plain conversation without any tool call or result, because a model that
+// still wants to search has answered such a history with nothing. instruction,
+// the turn's own, has the first search's sources; what was found and computed
+// later follows it, then the final block.
+func (r *topicAgentRun) plainRetry(ctx context.Context, p topicAgentParams, instruction string, cfg *genai.GenerateContentConfig) *model.LLMRequest {
+	found, dropped := r.foundText()
+	if dropped > 0 {
+		logctx.From(ctx).Info("chat.topic_agent.retry_trimmed", "chat_id", p.ChatID, "kb_id", p.KbID, "left_out", dropped)
+	}
+	withSystem := *cfg
+	withSystem.SystemInstruction = genai.NewContentFromText(instruction+found, genai.RoleUser)
+	req := &model.LLMRequest{Config: withoutTools(&withSystem, r.finalBlock())}
+	for _, e := range p.History {
+		if strings.TrimSpace(e.Content) == "" {
+			continue
+		}
+		role := genai.Role(genai.RoleModel)
+		if e.Role == "user" {
+			role = genai.RoleUser
+		}
+		req.Contents = append(req.Contents, genai.NewContentFromText(e.Content, role))
+	}
+	req.Contents = append(req.Contents, genai.NewContentFromText(p.Question, genai.RoleUser))
+	return req
+}
+
+// foundText is what the run's tools computed and the sources they found, under
+// the numbers the model was given; "" without any. What does not fit
+// questionRetryMaxTokens is left out whole and counted in dropped.
+func (r *topicAgentRun) foundText() (text string, dropped int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	left := questionRetryMaxTokens
+	section := func(heading string, blocks []string) {
+		heading = "\n\n" + heading
+		room := left - splitter.CountTokens(heading)
+		var b strings.Builder
+		for _, block := range blocks {
+			block = "\n\n" + strings.TrimSpace(block)
+			n := splitter.CountTokens(block)
+			if n > room {
+				dropped++
+				continue
+			}
+			room -= n
+			b.WriteString(block)
+		}
+		if b.Len() > 0 {
+			text += heading + b.String()
+			left = room
+		}
+	}
+	section(prompts.TopicAgentComputedHeading, r.computed)
+	blocks := make([]string, 0, len(r.sources))
+	for _, s := range r.sources {
+		blocks = append(blocks, renderSourceHeader(s.Index, s.FileName, "", s.NodeKind, s.TreeLevel)+"\n"+s.Content)
+	}
+	section(prompts.TopicAgentLaterSourcesHeading, blocks)
+	return text, dropped
+}
+
+// computedText is one computation as foundText shows it: what was asked, then
+// the result.
+func computedText(tool string, args map[string]any, result string) string {
+	asked, _ := args["code"].(string)
+	if tool != "code_exec" {
+		shown := maps.Clone(args)
+		delete(shown, "kb_id") // set by the bridge, not by the model
+		delete(shown, "chat_id")
+		raw, _ := json.Marshal(shown)
+		asked = string(raw)
+	}
+	return "[" + tool + "]\n" + capTopicAgentOutput(asked) + "\n" + capTopicAgentOutput(result)
+}
+
+// logEmptyResponse logs a model response of a question turn that holds neither
+// text nor a tool call the agent could run, with what arrived instead.
+func logEmptyResponse(ctx context.Context, p topicAgentParams, s adkbridge.StreamStats) {
+	if s.HasText || (s.ToolsOffered && s.ToolDeltas > 0 && s.Err == nil) {
+		return
+	}
+	logctx.From(ctx).Warn("chat.topic_agent.empty_response", "chat_id", p.ChatID, "kb_id", p.KbID,
+		"finish_reason", s.FinishReason,
+		"completion_chars", s.TextRunes,
+		"reasoning_chars", s.ThoughtRunes,
+		"tool_call_deltas", s.ToolDeltas,
+		"tool_argument_bytes", s.ToolArgBytes,
+		"tools_offered", s.ToolsOffered,
+		"aborted", s.Err != nil)
 }
 
 // answerChecks is what the post-response tasks of a question turn work with.
