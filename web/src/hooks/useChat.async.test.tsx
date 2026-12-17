@@ -785,3 +785,113 @@ describe('leaving a chat', () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 });
+
+// A failed answer is retried where it is: never in a branch, and it only goes once the retry runs.
+describe('retrying a failed answer', () => {
+  const failed = () => [
+    { id: 'a-question', role: 'user', content: 'Question in a' },
+    { id: 'a-answer', parentMessageId: 'a-question', role: 'ai', content: 'Half an ans', turnStatus: 'failed', turnReason: 'timeout' },
+  ];
+  const open = async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: failed() });
+    const view = mount();
+    await act(async () => { await view.result.current.handleSelectChat(chats('a')); });
+    vi.mocked(axios.post).mockClear();
+    return view.result;
+  };
+  // Only the sends: opening a chat also reads its turns.
+  const replies = (...queue: (() => Promise<Response>)[]) => {
+    fetch.mockImplementation(async url => String(url).includes('/chat?') ? queue.shift()!() : Response.json([]));
+  };
+  const sends = () => fetch.mock.calls.filter(([url]) => String(url).includes('/chat?'));
+  const keys = () => sends().map(([, options]) => new Headers(options?.headers).get('Idempotency-Key'));
+  const answers = (result: Awaited<ReturnType<typeof open>>) => [...result.current.messageTree.values()].filter(m => m.role === 'ai');
+
+  it('puts the new answer in its place, in the same chat', async () => {
+    const result = await open();
+    replies(async () => attachment('a', 'retried').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(JSON.parse(sends()[0][1]?.body as string)).toMatchObject({ chatId: 'a', regenerateOfMessageId: 'a-answer' });
+    expect(result.current.activeChatId).toBe('a');
+    expect(answers(result)).toHaveLength(1);
+    expect(result.current.messageTree.has('a-answer')).toBe(false);
+  });
+
+  // ORACLE: the server retries only the last answer of a chat, by its own turn (claimFailedRun).
+  it.each([
+    ['the chat went on after it', { ...chats('a') }, [...failed(),
+      { id: 'b-question', parentMessageId: 'a-answer', role: 'user', content: 'Next' },
+      { id: 'b-answer', parentMessageId: 'b-question', role: 'ai', content: 'Fine' }]],
+    ['it was copied into a branch', { ...chats('a'), branchedFromChatId: 'origin', createdAt: '2026-01-02T00:00:00Z' },
+      failed().map(message => ({ ...message, createdAt: '2026-01-01T00:00:00Z' }))],
+  ])('answers the question anew in a branch when %s', async (_name, chat, messages) => {
+    vi.mocked(axios.get).mockResolvedValue({ data: messages });
+    const { result } = mount();
+    await act(async () => { await result.current.handleSelectChat(chat); });
+    vi.mocked(axios.post).mockClear();
+    vi.mocked(axios.post).mockResolvedValue({ data: { ...chats('branch'), copiedMessageId: 'copied-question' } });
+    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'copied-question', role: 'user', content: 'Question in a' }] });
+    replies(async () => attachment('branch', 'anew').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(axios.post).toHaveBeenCalledWith(expect.stringMatching(/\/api\/chats\/a\/branch$/), { messageId: 'a-question' });
+    expect(JSON.parse(sends()[0][1]?.body as string)).toMatchObject({ chatId: 'branch', regenerateOfMessageId: 'copied-question' });
+  });
+
+  // ORACLE: an answer of this session has the browser's clock, which can be behind the
+  // server's, and a follow-up the server refused is not in the chat.
+  it.each([
+    ['the browser clock is behind', { renderKey: 'temp-1' }, null],
+    ['a follow-up was refused', { createdAt: '2026-01-03T00:00:00Z' }, { id: 'temp-user-9', parentMessageId: 'a-answer', role: 'user' as const, content: 'Refused' }],
+  ])('retries in place in a branch although %s', async (_name, patch, extra) => {
+    vi.mocked(axios.get).mockResolvedValue({ data: failed().map(message => ({ ...message, createdAt: '2026-01-01T00:00:00Z' })) });
+    const { result } = mount();
+    await act(async () => { await result.current.handleSelectChat({ ...chats('a'), branchedFromChatId: 'origin', createdAt: '2026-01-02T00:00:00Z' }); });
+    act(() => result.current.setMessageTree(prev => {
+      const next = new Map(prev);
+      next.set('a-answer', { ...next.get('a-answer')!, ...patch });
+      if (extra) next.set(extra.id, extra);
+      return next;
+    }));
+    vi.mocked(axios.post).mockClear();
+    replies(async () => attachment('a', 'retried').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(JSON.parse(sends()[0][1]?.body as string)).toMatchObject({ chatId: 'a', regenerateOfMessageId: 'a-answer' });
+  });
+
+  it('still retries in place an answer that failed in the branch itself', async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: failed().map(message => ({ ...message, createdAt: '2026-01-03T00:00:00Z' })) });
+    const { result } = mount();
+    await act(async () => { await result.current.handleSelectChat({ ...chats('a'), branchedFromChatId: 'origin', createdAt: '2026-01-02T00:00:00Z' }); });
+    vi.mocked(axios.post).mockClear();
+    replies(async () => attachment('a', 'retried').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(JSON.parse(sends()[0][1]?.body as string)).toMatchObject({ chatId: 'a', regenerateOfMessageId: 'a-answer' });
+  });
+
+  it('keeps the failed answer when the server refuses, and asks anew on the next click', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await open();
+    replies(async () => Response.json({ code: 'chat_turn_limit' }, { status: 429 }), async () => attachment('a', 'retried').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(answers(result)).toEqual([expect.objectContaining({ id: 'a-answer', content: 'Half an ans', turnStatus: 'failed' })]);
+    expect(result.current.activeLeafId).toBe('a-answer');
+    expect(errorToast).toHaveBeenCalled();
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(keys()[1]).not.toBe(keys()[0]);
+    expect(result.current.messageTree.has('a-answer')).toBe(false);
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('repeats the same request when the connection broke before an answer', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await open();
+    replies(async () => { throw new TypeError('dropped'); }, async () => attachment('a', 'retried').response);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(result.current.messageTree.has('a-answer')).toBe(true);
+    await act(async () => result.current.handleRegenerate('a-answer'));
+    expect(keys()[1]).toBe(keys()[0]);
+  });
+});

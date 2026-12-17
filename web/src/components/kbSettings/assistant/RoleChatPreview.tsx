@@ -1,12 +1,16 @@
 import { useState } from 'react';
 import { ArrowLeft, FileText } from 'lucide-react';
-import { Badge, Button, ChatBubble, ChatStage, ChatStageColumn, PromptSuggestions, Shimmer } from '@ki4jlu/design-system';
+import { Badge, Button, ChatBubble, ChatStage, ChatStageColumn, PromptSuggestions } from '@ki4jlu/design-system';
+import { WorkLog } from '../../agentSteps/WorkLog';
 import { useTheme } from '../../../contexts/ThemeContext';
 import type { RoleEntry } from './api';
 import { ComposerPreview } from './ComposerPreview';
 import type { RoleView } from './roleModel';
 import { UploadStart } from './StartPageParts';
 import { suggestionQuestions } from './startPageModel';
+
+const noop = () => undefined;
+const noReasoning = () => null;
 
 /**
  * How a chat started from a role card begins (a click on a card, or
@@ -78,8 +82,8 @@ export function RoleChatPreview({ entry, role, fileCount, dynamicSample, onBack 
                                 </span>
                             ) : entry.text}
                         </ChatBubble>
-                        {/* The chat's own status line: no role name (developer, 05.11.2026). */}
-                        <Shimmer className="m-0 text-sm">{t('preparingAnswer')}</Shimmer>
+                        {/* The chat's own work log, as the answer starts: no role name (developer, 05.11.2026). */}
+                        <WorkLog state="working" open={false} onOpenChange={noop} renderReasoning={noReasoning} />
                     </ChatStageColumn>
                 ) : (
                     <ChatStageColumn className="pb-4 pt-8 text-center">

@@ -11,7 +11,7 @@ import { MATH_SPAN_RE } from './markdownMath';
  * `message.sources`); only the display is renumbered.
  */
 
-export type SourceKind = 'pdf' | 'table' | 'markdown' | 'text' | 'word' | 'slides' | 'image' | 'audio' | 'video' | 'document';
+export type SourceKind = 'pdf' | 'table' | 'markdown' | 'text' | 'word' | 'slides' | 'image' | 'audio' | 'video' | 'document' | 'web';
 
 /** The translation key of each kind's label ("Tabelle", "PDF", …). */
 export const SOURCE_KIND_LABEL_KEY: Record<SourceKind, string> = {
@@ -25,6 +25,7 @@ export const SOURCE_KIND_LABEL_KEY: Record<SourceKind, string> = {
     audio: 'sourceKindAudio',
     video: 'sourceKindVideo',
     document: 'sourceKindDocument',
+    web: 'sourceKindWeb',
 };
 
 /**
@@ -65,6 +66,8 @@ export interface CitedSource {
     fileName: string;
     fileId?: string;
     userFileId?: string;
+    /** A cited web page's address. */
+    url?: string;
     title: string;
     kind: SourceKind;
     dateIso?: string;
@@ -85,7 +88,7 @@ export interface CitationModel {
     noSources: boolean;
 }
 
-const fileKey = (s: MessageSource) => s.fileId || s.userFileId || s.fileName;
+const fileKey = (s: MessageSource) => s.fileId || s.userFileId || s.url || s.fileName;
 
 const PRESERVE_RE = new RegExp('```[\\s\\S]*?```|`[^`\\n]+`|' + MATH_SPAN_RE.source, 'g');
 const MARKER_RE = /(?<![`[])\\?\[\s*(\d{1,3}(?:\s*,\s*\d{1,3})*)\s*\\?\](?!\()/g;
@@ -133,8 +136,9 @@ export function buildCitationModel(content: string, sources: readonly MessageSou
             let g = cited.get(key);
             if (!g) {
                 g = {
-                    n: cited.size + 1, key, fileName: s.fileName, fileId: s.fileId, userFileId: s.userFileId,
-                    title: cleanSourceTitle(s.fileName), kind: sourceKind(s.fileName),
+                    n: cited.size + 1, key, fileName: s.fileName, fileId: s.fileId, userFileId: s.userFileId, url: s.url,
+                    // A web page's title is its own; a file name loses its extension.
+                    title: s.url ? s.fileName : cleanSourceTitle(s.fileName), kind: s.url ? 'web' : sourceKind(s.fileName),
                     dateIso: s.publishedAt ?? s.createdAt, pages: [], passages: [], rawNumbers: [],
                 };
                 cited.set(key, g);
@@ -244,8 +248,18 @@ export function fillTemplate(text: string, values: Record<string, string | numbe
 }
 
 /** "Quelle 1 · Tabelle · S. 4" — the locator is the passage's pages. */
+/** The host of a web source's address, without "www.". */
+export function webHost(url: string): string {
+    try {
+        return new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+        return url;
+    }
+}
+
 export function sourceMeta(t: (key: string) => string, source: CitedSource, passage?: MessageSource): string {
     const parts = [fillTemplate(t('sourceNumberLabel'), { n: source.n }), t(SOURCE_KIND_LABEL_KEY[source.kind])];
+    if (source.url) parts.push(webHost(source.url));
     const pages = passage?.pages?.length ? passage.pages : undefined;
     if (pages) parts.push(`${t('pageAbbrev')} ${formatPageRanges(pages)}`);
     return parts.join(' · ');

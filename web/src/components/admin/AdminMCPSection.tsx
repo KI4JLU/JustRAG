@@ -103,9 +103,12 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
     const codeLabel = useId();
     const codeHelp = useId();
     const [showJson, setShowJson] = useState(false);
+    const [showBuiltins, setShowBuiltins] = useState(false);
     const { saved, changes, configError, status, statusError, checking, saving, draft, setDraft, raw,
         servers, error, edit, editServers, enabled, checkServers, save, openForm, addServer, removeServer, retry } = useAdminMcpSettings();
     const searchJson = useSearchMatches([t('admMcpServersLabel'), 'mcp_servers']);
+    // A search for one of the tools opens the list it is in.
+    const searchBuiltins = useSearchMatches([...Object.keys(MCP_BUILTIN_LABELS), ...Object.values(MCP_BUILTIN_LABELS).map(t)]);
     const searchForm = useSearchMatches(['admMcpName', 'admMcpUrl', 'admMcpAuth', 'admMcpAddServer'].map(t));
     const searchBearer = useSearchMatches([t('admMcpBearer'), t('admMcpToken')]);
     const target = saved && !error && !saving && (searchForm || searchBearer) ? (searchBearer ? 'bearer' : 'none') : null;
@@ -134,10 +137,22 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
 
             <PanelSection title={t('admMcpInternal')} hint={t('admMcpInternalHint')}
                 aside={status && <Badge>{toolCount(t, builtins.length)}</Badge>}>
-                {checking && !status ? <LoadingRows /> : <ToolList tools={builtins} describe={tool => {
-                    const key = Object.hasOwn(MCP_BUILTIN_LABELS, tool.name) && MCP_BUILTIN_LABELS[tool.name];
-                    return key ? t(key) : tool.description;
-                }} />}
+                {checking && !status ? <LoadingRows /> : (
+                    <Collapsible open={showBuiltins || searchBuiltins} onOpenChange={setShowBuiltins}>
+                        <CollapsibleTrigger asChild>
+                            <Button type="button" variant="ghost" size="sm">
+                                <ChevronRight aria-hidden="true" className={showBuiltins || searchBuiltins ? 'rotate-90 transition-transform' : 'transition-transform'} />
+                                {t('admMcpShowInternal')}
+                            </Button>
+                        </CollapsibleTrigger>
+                        <CollapsibleContent>
+                            <ToolList tools={builtins} describe={tool => {
+                                const key = Object.hasOwn(MCP_BUILTIN_LABELS, tool.name) && MCP_BUILTIN_LABELS[tool.name];
+                                return key ? t(key) : tool.description;
+                            }} />
+                        </CollapsibleContent>
+                    </Collapsible>
+                )}
                 <SettingsRow label={t('chatCodeExecEnabled')} labelId={codeLabel}
                     description={<span id={codeHelp}>{t('chatCodeExecEnabledHelp')}</span>}
                     control={<Switch aria-labelledby={codeLabel} aria-describedby={codeHelp} checked={enabled('chat_code_exec_enabled')}

@@ -1,20 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Badge, Button, PanelSection, Stack } from '@ki4jlu/design-system';
+import { Badge, Button, IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle, ItemTrigger, PanelSection, Stack } from '@ki4jlu/design-system';
 import { Download } from 'lucide-react';
 import axios from 'axios';
-import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
+import { useFilePanel } from '../../contexts/FilePanelContext';
+import { sourceIconFor } from '../sidebar/sourceIconFor';
+import { downloadAnswerFile, libraryFileUrl } from './downloadFile';
+import { fileMeta } from './fileMeta';
 import type { Message, MessageAttachment } from '../../types';
-import { triggerDownload } from '../../utils/exportAnswer';
+import { previewKindOf } from '../../utils/previewKind';
 import { userErrorMessage } from '../../utils/userErrors';
 
-function downloadUrl(id: string) {
-  return `${API_BASE_URL}/api/library/files/${encodeURIComponent(id)}/download`;
-}
-
 async function loadPreview(id: string, mime: string, signal: AbortSignal) {
-  const { data } = await axios.get<Blob>(downloadUrl(id), { responseType: 'blob', signal });
+  const { data } = await axios.get<Blob>(libraryFileUrl(id, 'download'), { responseType: 'blob', signal });
   const bytes = new Uint8Array(await data.slice(0, 8).arrayBuffer());
   const signature = mime === 'image/png' ? [137, 80, 78, 71, 13, 10, 26, 10] : [255, 216, 255];
   if (signal.aborted || !signature.every((b, i) => bytes[i] === b)) return;
@@ -75,25 +74,41 @@ function OutputImage({ file }: { file: MessageAttachment }) {
   return <span ref={ref}>{url && <img src={url} alt={file.name} loading="lazy" className="max-w-full" />}</span>;
 }
 
+/**
+ * The files an answer made, one card each: what it is, a click to read it
+ * beside the chat, and the download as a button of its own.
+ */
 export function AgentFiles({ files, inline = false }: { files: MessageAttachment[]; inline?: boolean }) {
-  const { t } = useTheme();
+  const { t, language } = useTheme();
   const toast = useToast();
-  const download = async (file: MessageAttachment) => {
-    try {
-      const { data } = await axios.get<Blob>(downloadUrl(file.userFileId), { responseType: 'blob' });
-      triggerDownload(data, file.name);
-    } catch (error) {
-      toast.error(userErrorMessage(error, t, { fallbackKey: 'downloadFailed' }));
-    }
-  };
-  return <Stack asChild direction="row" gap="sm" wrap><ul aria-label={t('agentOutputFiles')}>
-    {files.map(file => <li key={JSON.stringify([file.userFileId, file.name])}>
-      <Stack align="start" gap="sm">
-        {inline && (file.mime === 'image/png' || file.mime === 'image/jpeg') && <OutputImage file={file} />}
-        <Button size="sm" variant="outline" aria-label={t('agentDownload').replace('{name}', file.name)}
-          onClick={() => void download(file)}><Download aria-hidden="true" /><span className="truncate">{file.name}</span></Button>
-      </Stack>
-    </li>)}
+  const panel = useFilePanel();
+  const download = (file: MessageAttachment) =>
+    void downloadAnswerFile(file).catch(error => toast.error(userErrorMessage(error, t, { fallbackKey: 'downloadFailed' })));
+  return <Stack asChild gap="sm"><ul className={`mx-0 mb-0 list-none p-0 ${inline ? 'mt-4 max-w-md' : 'mt-0'}`} aria-label={t('agentOutputFiles')}>
+    {files.map(file => {
+      const Icon = sourceIconFor({ name: file.name, type: file.mime, origin: '' });
+      const readable = panel && previewKindOf({ name: file.name, type: file.mime });
+      const isOpen = panel?.openFile?.userFileId === file.userFileId && panel.openFile.name === file.name;
+      return <li key={JSON.stringify([file.userFileId, file.name])}>
+        <Stack gap="sm">
+          {inline && (file.mime === 'image/png' || file.mime === 'image/jpeg') && <OutputImage file={file} />}
+          <Item variant="tinted" size="sm">
+            <ItemMedia><IconTile tone="tint" size="md"><Icon aria-hidden="true" /></IconTile></ItemMedia>
+            <ItemContent className="min-w-0">
+              <ItemTitle className="min-w-0 max-w-full">
+                {readable ? <ItemTrigger className="truncate" title={file.name} aria-current={isOpen || undefined} onClick={() => panel.open(file)}>{file.name}</ItemTrigger>
+                  : <span className="truncate" title={file.name}>{file.name}</span>}
+              </ItemTitle>
+              <ItemDescription className="text-xs">{fileMeta(file, t, language)}</ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Button type="button" size="icon" variant="ghost" aria-label={t('agentDownload').replace('{name}', () => file.name)} title={t('sourcePanelDownload')}
+                onClick={() => download(file)}><Download className="size-4" aria-hidden="true" /></Button>
+            </ItemActions>
+          </Item>
+        </Stack>
+      </li>;
+    })}
   </ul></Stack>;
 }
 

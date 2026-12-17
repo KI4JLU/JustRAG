@@ -61,6 +61,23 @@ it('groups a subagent run with its skill, end status and plugin-scoped step coun
   expect(screen.getAllByTitle(actor).some(el => el.textContent?.includes('Steps: 3'))).toBe(true);
 });
 
+it('keeps sub-agents that work at the same time apart by their call', async () => {
+  const actor = 'atlas/general-purpose';
+  const base = { actor, timestamp: '2026-12-07T10:42:00Z' };
+  vi.mocked(axios.get).mockResolvedValue({ data: { chat_id: 'chat', steps: {}, events: [
+    { ...base, id: 'a', type: 'agent.skill_load', details: { skill: 'cut-off' } },
+    { ...base, id: 'b', type: 'agent.subagent_step', details: { call_id: 'a1', tool: 'web_search' } },
+    { ...base, id: 'c', type: 'agent.subagent_start', details: { call_id: 'a2' } },
+    { ...base, id: 'd', type: 'agent.subagent_step', details: { call_id: 'a1', tool: 'web_fetch' } },
+    { ...base, id: 'e', type: 'agent.subagent_step', details: { call_id: 'a2', tool: 'Read' } },
+  ] } });
+  render(<AgentProtocolPanel chatId="chat" />);
+  const groups = await screen.findAllByRole('list', { name: actor });
+  expect(groups).toHaveLength(1);
+  expect(within(groups[0]).getByText('web_search')).toBeVisible();
+  expect(within(groups[0]).queryByText('web_fetch')).toBeNull();
+});
+
 it('labels script runs and extracts the skill from complete arguments, keeping the path for truncated ones', async () => {
   const base = { actor: 'atlas', timestamp: '2026-12-07T10:42:00Z', type: 'agent.tool_use' };
   vi.mocked(axios.get).mockResolvedValue({ data: { chat_id: 'chat', steps: {}, events: [

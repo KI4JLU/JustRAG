@@ -1,4 +1,4 @@
-import { ArrowUp, Check, ClipboardList, Home, SquareMenu } from 'lucide-react';
+import { ArrowUp, Check, ClipboardList, Gauge, Home, SquareMenu } from 'lucide-react';
 import { AgentChatDetails } from './AgentChatDetails';
 import { ChromeSheet } from '../shell/ChromeSheet';
 import { approvalKey } from '../../chatTurns/agent';
@@ -7,7 +7,13 @@ import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
 import { StartGlow, TitleCard } from '../kbSettings/assistant/StartPageParts';
-import { AgentWorkContext, useWorkingFor } from '../agentSteps/workTime';
+import { WorkStartContext, useWorkStart } from '../agentSteps/workTime';
+import { isQueuedAnswer } from './queuedAnswer';
+import { ToolCodeContext, type ToolCode } from '../agentSteps/toolCodeContext';
+import { API_BASE_URL, authFetch } from '../../api';
+import { WORK_STATE_KEY, WorkCompactingContext } from '../agentSteps/workState';
+import { RequestCard } from '../agentSteps/RequestCard';
+import { PendingStepContext, StepApprovalsContext, type PendingStep } from '../agentSteps/approvals';
 import { ApprovalResult } from './AgentApproval';
 import { useAgentActivity } from '../../hooks/useAgentActivity';
 import { useAuth } from '../../contexts/AuthContext';
@@ -17,10 +23,11 @@ import { AgentSummaryCards } from './AgentSummaryCards';
 import { contextDividers } from './contextDividers';
 import { useAgentContext } from '../../hooks/useAgentContext';
 import { AgentInterruptCard } from './AgentInterruptCard';
+import { usePendingInterrupts } from './usePendingInterrupts';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, Notice, PromptInputActionMenuItem, PromptInputAdaptiveTextarea, PromptInputSubmit,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
-  MessageScrollerButton, Skeleton, Spinner, Stack } from '@ki4jlu/design-system';
+  MessageScrollerButton, Skeleton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useChat } from '../../hooks/useChat';
 import { fetchChat } from '../../hooks/useChatRoute';
@@ -29,7 +36,7 @@ import { useChatTurnMarker } from '../../chatTurns/context';
 import { useAutoScrollEnabled, useChatWidth } from '../../hooks/useChatSuggestionPrefs';
 import { messageSectionKey, useMessageSections } from '../../hooks/useMessageSections';
 import { useVisibleTurnRead } from '../../hooks/useVisibleTurnRead';
-import type { ChatEntry, FileEntry, KnowledgeBase } from '../../types';
+import type { ChatEntry, FileEntry, KnowledgeBase, Message } from '../../types';
 import type { PdfFocus } from '../../utils/passageMarks';
 import { kbSourceRights } from '../../utils/kbAccess';
 import { ChatContentPanel } from './ChatContentPanel';
@@ -55,7 +62,15 @@ interface Props {
 const NO_FILES: FileEntry[] = [];
 // One element for every render: the frame keeps the sheet's config while it does not change.
 const detailsIcon = <SquareMenu aria-hidden="true" />;
-const pluginActivityLabels = { skill: 'pluginLoadingSkill', subagent: 'pluginRunningAgent', connector: 'pluginRunningConnector' };
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** The tool calls the answer to the question at index shows as step rows. */
+function answerCallIds(messages: ReturnType<typeof useChat>['messages'], index: number): ReadonlySet<string> {
+  const question = messages[index];
+  const answer = messages.slice(index + 1).find(m => m.role === 'ai' && m.parentMessageId === question.id);
+  const ids = answer?.trajectory?.flatMap(e => e.decision === 'agent_tool_call' && e.tool_call_id && !e.parent_call_id ? [e.tool_call_id] : []);
+  return ids?.length ? new Set(ids) : NO_IDS;
+}
 
 function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: { chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
   const { t } = useTheme();
@@ -63,7 +78,7 @@ function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: {
   const text = useSyncExternalStore(draft.subscribe, draft.get);
   const locked = paused || !!limited || chatLoadFailed;
   // At its step limit the chat stays readable and the composer stays in place, switched off.
-  const placeholder = t(limited ? 'agentChatPaused' : paused ? 'agentWaiting' : 'agentPrompt');
+  const placeholder = t(limited ? 'agentChatPaused' : paused ? WORK_STATE_KEY.waiting : 'agentPrompt');
   const { notch, observeNotch } = useComposerNotch();
   // Laid out like the topic chat's composer: controls in the bottom corners, the text between them.
   return (
@@ -85,11 +100,28 @@ function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: {
 }
 
 /** One mounted view owns one chat or one blank draft. Its first admission replaces the draft URL. */
+/** The time the earlier runs of the last answer's turn worked: the paused answer's own while it is
+ * on screen, else the latest earlier run's (its agent_worked already counts the runs before it). */
+function carriedWork(last: Message | undefined, tree: ReadonlyMap<string, Message>, paused: boolean): number {
+  if (last?.role !== 'ai') return 0;
+  const worked = (m?: Message) => m?.trajectory?.find(e => e.stage === 'agent_worked')?.duration_ms ?? 0;
+  if (paused) return worked(last);
+  if (last.turnStatus === 'finished') return 0;
+  const runs = (last.parentMessageId && tree.get(last.parentMessageId)?.childIds) || [];
+  const own = last.id ? runs.indexOf(last.id) : -1;
+  const earlier = (own === -1 ? runs.filter(id => id !== last.id) : runs.slice(0, own)).map(id => tree.get(id))
+    .filter(m => m?.turnStatus === 'finished');
+  return worked(earlier.at(-1));
+}
+
 export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onBranch, onNewChat }: Props) {
   const { t } = useTheme();
   const { user } = useAuth();
   const isAdmin = user.role === 'admin' || user.role === 'superadmin';
   const { stepLimit, byQuestion } = useAgentActivity(entry?.id);
+  // Each answer's approvals by tool call: its step list shows them on the calls' rows.
+  const callApprovals = useMemo(() => new Map([...byQuestion].map(([question, approvals]) =>
+    [question, new Map(approvals.map(approval => [approval.toolCallId, approval]))])), [byQuestion]);
   const readOnly = entry?.canSend === false || stepLimit !== undefined;
   const [width] = useChatWidth();
   const [autoScroll] = useAutoScrollEnabled();
@@ -157,18 +189,15 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const context = useAgentContext(entry?.id, entry?.kbId, marker?.turn);
   const agentUnavailable = entry?.sendDisabledReason === 'agent_unavailable';
   // The step limit pauses the chat; any other read-only chat has no composer at all.
-  const limited = stepLimit !== undefined && entry?.canSend !== false;
-  // When the agent began the answer it is writing: the step header counts up from here.
-  const [workStart, setWorkStart] = useState<number | null>(null);
-  useEffect(() => {
-    // The clock is read when the answer starts, which only an effect may do.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setWorkStart(chat.loading ? Date.now() : null);
-  }, [chat.loading]);
-  const workingFor = useWorkingFor(workStart);
+  // Live from the activity, or after a reload from the chat's own reason: the same request card either way.
+  const limited = (stepLimit !== undefined && entry?.canSend !== false) || entry?.sendDisabledReason === 'step_limit_reached';
   const contextIndicator = <AgentContextIndicator context={context} running={chat.loading || marker?.turn?.status === 'running'}
     canCompact={!agentUnavailable} />;
   const warningLevel = !!context.snapshot && context.snapshot.usedPercent >= context.snapshot.thresholdPercent;
+  // Brackets stay literal until the first answer with sources: after it, a
+  // later answer's unresolved [n] is a stale citation, not text. Earlier
+  // answers keep their literal brackets.
+  const firstCited = useMemo(() => chat.messages.findIndex(m => !!m.sources?.length), [chat.messages]);
   const dividers = useMemo(() => contextDividers(chat.messages, context.snapshot?.compactions), [chat.messages, context.snapshot?.compactions]);
   const summaryAt = (boundary: number) => {
     const cards = dividers.get(boundary);
@@ -176,16 +205,77 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   };
   // A branch copies settled history: not while an approval is open, and not from a chat that takes no more turns.
   const branchable = !readOnly && !paused;
+  // The decision a paused turn waits for sits in its answer's step list, under the call it is about.
+  const pausedTurn = !readOnly && paused && entry ? marker?.turn?.id : undefined;
+  const interrupts = usePendingInterrupts(pausedTurn && entry?.id, pausedTurn);
+  const last = chat.messages[chat.messages.length - 1];
+  const pausedAnswer = pausedTurn && last?.role === 'ai' ? last : undefined;
+  const [chatApprovalRefused, setChatApprovalRefused] = useState<string | null>(null);
+  // The resumed answer follows its question: an answer to it already on screen (the paused one)
+  // stays until the resumed one replaces it, so the question never stands alone for a frame.
+  // Read at admission from the current tree: the notification stream may have installed the resumed leaf already.
+  const { setActiveLeafId, messageTree } = chat;
+  const treeRef = useRef(messageTree);
+  useEffect(() => { treeRef.current = messageTree; }, [messageTree]);
+  const selectResumed = useCallback((questionId: string) => {
+    setActiveLeafId(leaf => (leaf && treeRef.current.get(leaf)?.parentMessageId === questionId ? leaf : questionId));
+  }, [setActiveLeafId]);
+  // One answer per question: a resumed run continues the paused run's answer (its earlier sibling, see
+  // pausedWorkedSQL on the server). It keeps the paused runs' text above its own and the same row, so its
+  // work log stays mounted with the reader's folds.
+  const shown = useMemo(() => chat.messages.map(message => {
+    if (message.role !== 'ai' || !message.parentMessageId) return message;
+    const runs = messageTree.get(message.parentMessageId)?.childIds?.filter(id => id !== message.id) ?? [];
+    const own = message.id ? messageTree.get(message.parentMessageId)?.childIds?.indexOf(message.id) ?? -1 : -1;
+    const earlier = (own === -1 ? runs : runs.slice(0, own))
+      .map(id => messageTree.get(id)).filter(m => m?.turnStatus === 'finished' && m.content.trim()).map(m => m!.content.trim());
+    const renderKey = `answer:${message.parentMessageId}`;
+    if (!earlier.length) return { ...message, renderKey };
+    const carriedText = earlier.join('\n\n');
+    return { ...message, renderKey, carriedText, content: message.content ? `${carriedText}\n\n${message.content}` : carriedText };
+  }), [chat.messages, messageTree]);
+  const refuseChatApproval = useCallback(() => setChatApprovalRefused(pausedTurn ?? null), [pausedTurn]);
+  const interruptCard = pausedTurn && entry && <AgentInterruptCard key={pausedTurn} chatId={entry.id} turnId={pausedTurn} agentId={agent.id} kbId={kbId}
+    interrupts={interrupts} steps={pausedAnswer?.trajectory} chatDisabled={chatApprovalRefused === pausedTurn} onChatDisabled={refuseChatApproval}
+    selectQuestion={selectResumed} />;
+  const pendingStep: PendingStep | null = pausedAnswer && interruptCard && interrupts !== null
+    ? { card: interruptCard, toolCallIds: new Set(interrupts?.flatMap(item => item.toolCallId ? [item.toolCallId] : [])) } : null;
+  // A decided pause works on until its resumed turn takes over: never settled in between.
+  const decided = !!pausedAnswer && !pendingStep;
+  // When the agent began the answer it is writing: the work log header counts up from here,
+  // carrying the time the paused run already worked (the stored time counts it too).
+  const workStart = useWorkStart((chat.loading && !(last && isQueuedAnswer(last))) || decided, carriedWork(last, messageTree, !!pausedAnswer),
+    last?.role === 'ai' ? last.turnWorkStartedAt : undefined);
   const cancelEdit = useCallback(() => chat.setEditingMessageId(null), [chat]);
   const { openKbFile, previewHost } = useLibraryPreview({ canDownload: !!kb && rights.downloadSources });
   const openSource = useCallback((id: string, name: string, page?: number, focus?: PdfFocus) => {
     if (kbId && kb && rights.previewSources) openKbFile({ id, name, mime: '', kbId, page, focus });
   }, [kbId, kb, rights.previewSources, openKbFile]);
   const preview = kb && rights.previewSources ? openSource : undefined;
+  // A code step loads the code it ran when opened (the step list carries none); once per call.
+  // A reader without citations sees no arguments, so no code either.
+  const chatId = entry?.id;
+  const codeVisible = !kbId || (!!kb && rights.seeCitations);
+  const loadCode = useMemo(() => {
+    if (!chatId || !codeVisible) return null;
+    const cache = new Map<string, Promise<ToolCode>>();
+    return (toolCallId: string) => {
+      let code = cache.get(toolCallId);
+      if (!code) {
+        code = authFetch(`${API_BASE_URL}/api/chats/${chatId}/tool-calls/${encodeURIComponent(toolCallId)}/code`)
+          .then(res => (res.ok ? res.json() as Promise<ToolCode> : Promise.reject(new Error(`tool code ${res.status}`))));
+        // A failure is not kept: opening the step again tries again.
+        code.catch(() => cache.delete(toolCallId));
+        cache.set(toolCallId, code);
+      }
+      return code;
+    };
+  }, [chatId, codeVisible]);
   if (loading) return <ChatLoadingStage />;
 
   return (
-    <ChatContentPanel messages={chat.messages} transcriptKey={chat.transcriptKey} seeCitations={!kbId || (!!kb && rights.seeCitations)}
+    <ToolCodeContext.Provider value={loadCode}>
+    <ChatContentPanel messages={shown} answering={chat.loading} transcriptKey={chat.transcriptKey} seeCitations={!kbId || (!!kb && rights.seeCitations)}
       sourceProps={{ canPreview: !!kb && rights.previewSources, canDownload: !!kb && rights.downloadSources, onPdfOpen: preview, onPreviewSource: preview }}
       extraEntries={isAdmin && entry ? [{ id: 'agent-protocol', label: t('agentProtocol'), closeLabel: t('agentCloseProtocol'),
         shortcut: 'P', icon: <ClipboardList aria-hidden="true" />, badge: 'Admin',
@@ -229,37 +319,43 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                   <ChatStageColumn asChild>
                     <MessageScrollerContent className="transcript" aria-busy={chat.loading && !context.compacting}>
                       {summaryAt(0)}
-                      {chat.messages.map((message, index) => {
+                      {shown.map((message, index) => {
                         const id = messageSectionKey(message);
-                        const activity = message.pluginActivity;
                         const latest = index === chat.messages.length - 1;
+                        const isPaused = !!pausedAnswer && message.id === pausedAnswer.id;
                         return <Fragment key={id}><MessageScrollerItem messageId={id} scrollAnchor={message.role === 'user'} className="transcript-row">
-                          {latest && chat.loading && message.role === 'ai' && !message.content && !message.turnQueued ?
-                            <Stack direction="row" gap="sm" align="center" className="text-sm text-on-surface-variant">
-                              <Spinner variant="dots" label={t('preparingAnswer')} />
-                              {workingFor && <span>{workingFor}</span>}
-                              {activity && <span role="status">{t(pluginActivityLabels[activity.kind])}{activity.name && ' · ' + activity.name}</span>}
-                            </Stack> :
-                            <AgentWorkContext.Provider value={latest && chat.loading && message.role === 'ai' ? workStart : null}>
-                              <MessageBubble message={message} blockRemoteMedia noSourcesNote={false} isLatest={latest} isStreaming={latest && chat.loading}
+                            <PendingStepContext.Provider value={isPaused ? pendingStep : null}>
+                            <StepApprovalsContext.Provider value={message.role === 'ai' && message.parentMessageId ? callApprovals.get(message.parentMessageId) ?? null : null}>
+                            <WorkCompactingContext.Provider value={latest && chat.loading && message.role === 'ai' && context.compacting}>
+                            <WorkStartContext.Provider value={latest && (chat.loading || decided) && message.role === 'ai' ? workStart : null}>
+                              <MessageBubble message={message} blockRemoteMedia noSourcesNote={false} isLatest={latest}
+                                isStreaming={latest && (chat.loading || (decided && isPaused))}
                                 onEdit={branchable && message.role === 'user' ? (chat.editingMessageId === message.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
                                 isEditing={chat.editingMessageId === message.id} onEditCancel={cancelEdit}
                                 onFork={branchable && message.role === 'ai' ? chat.handleForkFromMessage : undefined}
                                 onRegenerate={branchable && message.role === 'ai' && !chat.detachedTurnPending ? chat.handleRegenerate : undefined}
                                 onRetrySend={message.retryRegenerate && !chat.detachedTurnPending && !chat.loading ? chat.handleRegenerate : undefined}
-                                kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
+                                agentChat kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && (firstCited < 0 || index < firstCited)} onPdfOpen={preview} onPreviewSource={preview}
+                                awaitingDecision={isPaused && !!pendingStep}
                                 sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />
-                            </AgentWorkContext.Provider>}
-                          {message.id && byQuestion.get(message.id)?.map(approval => <ApprovalResult key={approvalKey(approval)} approval={approval} />)}
+                            </WorkStartContext.Provider>
+                            </WorkCompactingContext.Provider>
+                            </StepApprovalsContext.Provider>
+                            </PendingStepContext.Provider>
+                          {/* An approval whose call has no step row (an answer stored before calls were steps) keeps its own line. */}
+                          {message.id && byQuestion.get(message.id)?.filter(approval => !answerCallIds(chat.messages, index).has(approval.toolCallId))
+                            .map(approval => <ApprovalResult key={approvalKey(approval)} approval={approval} />)}
                         </MessageScrollerItem>{summaryAt(index + 1)}</Fragment>;
                       })}
-                      {context.compacting && <AgentCompactionNote />}
-                      {limited && <Alert tone="warning" live="polite">
-                        <AlertTitle>{t('agentLimitTitle')}</AlertTitle>
-                        {stepLimit != null && <AlertDescription>{t('agentLimitExplanation').replace('{n}', String(stepLimit))}</AlertDescription>}
-                        {onNewChat && <AlertAction><Button onClick={onNewChat}>{t('agentStartNew')}</Button></AlertAction>}
-                      </Alert>}
-                      {!readOnly && paused && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} kbId={kbId} selectQuestion={chat.setActiveLeafId} />}
+                      {/* A turn's compaction is its log's state; only one with no answer being written has its own note. */}
+                      {context.compacting && !chat.loading && <AgentCompactionNote />}
+                      {limited && <div role="status" aria-live="polite">
+                        <RequestCard testId="agent-step-limit" icon={<Gauge aria-hidden="true" />} title={t('agentLimitTitle')}
+                          description={stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : undefined}
+                          badge={t('detailsStatusLimit')}
+                          actions={onNewChat && <Button onClick={onNewChat}>{t('agentStartNew')}</Button>} />
+                      </div>}
+                      {!pendingStep && interruptCard}
                     </MessageScrollerContent>
                   </ChatStageColumn>
                 </MessageScrollerViewport>
@@ -276,5 +372,6 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
       <ChatSwitchShortcut composer={chat.textareaRef} busy={chat.loading} transcriptKey={chat.transcriptKey} loadFailed={chat.chatLoadFailed} />
       {previewHost}
     </ChatContentPanel>
+    </ToolCodeContext.Provider>
   );
 }

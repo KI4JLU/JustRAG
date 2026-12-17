@@ -28,15 +28,24 @@ const detailLabels: Record<string, string> = {
   status: 'agentLogStatus', size_bytes: 'agentLogBytes', truncated: 'agentLogTruncated', preview: 'agentLogPreview',
   arguments: 'agentLogArgs', call_id: 'agentLogCall', interrupt_id: 'agentLogInterrupt', reason: 'agentLogReason',
   requires_action: 'agentLogWaiting', redacted: 'agentLogRedacted',
+  questions: 'agentLogQuestions', answers: 'agentLogAnswers', answered: 'agentLogAnswered',
 };
 
 const eventLabels: Record<string, string> = {
   'agent.connector_warning': 'pluginConnectorWarning',
-  'agent.subagent_start': 'pluginSubagentStart', 'agent.subagent_end': 'pluginSubagentEnd', 'agent.skill_load': 'pluginSkillLoad',
+  'agent.subagent_start': 'pluginSubagentStart', 'agent.subagent_end': 'pluginSubagentEnd', 'agent.subagent_step': 'agentLogSubagentStep', 'agent.skill_load': 'pluginSkillLoad',
+  'agent.retry': 'agentLogRetried', 'agent.question': 'agentLogQuestion', 'user.question_answer': 'agentLogQuestionAnswer',
 };
 
 function actorLabel(actor: string, t: (key: string) => string) {
   return actor.includes('/') ? t('pluginSubagent') + ' · ' + actor.slice(actor.indexOf('/') + 1) : actor;
+}
+
+// Sub-agents of one kind can work at the same time: their call id tells their events apart.
+function otherCall(group: ProtocolEvent[], event: ProtocolEvent) {
+  // A skill load names no call, so the group's call is the one any of its events names.
+  const call = group.find(e => e.details?.call_id)?.details.call_id;
+  return !!call && !!event.details?.call_id && call !== event.details.call_id;
 }
 
 // Keep chronological order, including interleaved calls and pages that cut through a run.
@@ -44,15 +53,27 @@ function groupEvents(events: ProtocolEvent[]) {
   const groups: ProtocolEvent[][] = [];
   for (const event of events) {
     const previous = groups.at(-1);
-    if (event.actor.includes('/') && previous?.[0].actor === event.actor && event.type !== 'agent.subagent_start'
+    if (event.actor.includes('/') && previous?.[0].actor === event.actor && event.type !== 'agent.subagent_start' && !otherCall(previous, event)
       && previous.at(-1)?.type !== 'agent.subagent_end') previous.push(event);
     else groups.push([event]);
   }
   return groups;
 }
 
+/** A question's options and an answer as text lines instead of JSON. */
+function questionDetails(details: Record<string, unknown>, t: (key: string) => string) {
+  const { questions, answers } = details;
+  return {
+    ...details, tool: t('verbAskUser'),
+    ...(Array.isArray(questions) && { questions: (questions as { question?: string; options?: string[] }[])
+      .map(q => `${q.question ?? ''} (${(q.options ?? []).join(' / ')})`).join('\n') }),
+    ...(!!answers && typeof answers === 'object' && { answers: Object.entries(answers).map(([q, a]) => `${q} ${a}`).join('\n') }),
+  };
+}
+
 function protocolDetails(event: ProtocolEvent, t: (key: string) => string) {
   const details = event.details ?? {};
+  if (event.type === 'agent.question' || event.type === 'user.question_answer') return questionDetails(details, t);
   if (details.tool !== 'run_skill_script') return details;
   const script = { ...details, tool: t('pluginScriptTool') };
   if (typeof details.arguments === 'string') {
@@ -69,7 +90,7 @@ function protocolDetails(event: ProtocolEvent, t: (key: string) => string) {
 function dotClass(event: ProtocolEvent) {
   if (isError(event)) return 'bg-error';
   if (event.type.startsWith('user.')) return 'bg-info';
-  if (event.type === 'agent.confirmation_requested' || event.type === 'agent.tool_use') return 'bg-warning';
+  if (event.type === 'agent.confirmation_requested' || event.type === 'agent.question' || event.type === 'agent.tool_use') return 'bg-warning';
   if (event.type === 'session.turn_end') return 'bg-success';
   if (event.type.startsWith('agent.')) return 'bg-primary';
   return 'bg-outline';

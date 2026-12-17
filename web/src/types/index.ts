@@ -9,6 +9,9 @@ export interface MessageSource {
     // A chat attachment (or library file) cited as a source: set instead of
     // fileId. Its content is a 600-character snippet.
     userFileId?: string;
+    // A web page the agent read (web_search / web_fetch): its address.
+    // fileName holds the page title, createdAt the fetch time; no fileId.
+    url?: string;
     // Freshness (Wave-3 Task 5/6): the underlying file's created_at, and — RSS
     // origins only — its published_at. Both omitted on the wire when unset:
     // old messages predate this enrichment, and non-RSS files have no
@@ -156,6 +159,27 @@ export interface TrajectoryEvent {
     policy_rule?: number;
     /** An answer-time tool call's argument preview (agent_tool_call). */
     args?: string;
+    /** An agent chat tool call's id (agent_tool_call and its result): the
+     *  step row shows the call's approval by it. */
+    tool_call_id?: string;
+    /** The Agent or delegate_ call a sub-agent's step belongs to; its tool_call_id is unique only within that call. */
+    parent_call_id?: string;
+    /** An agent chat reasoning event's thinking text: one per stretch of thinking. */
+    text?: string;
+    /** A TodoWrite call's task list (agent_tool_call): the whole list as the call set it; absent when empty. */
+    todos?: AgentTodo[];
+    /** An AskUserQuestion call's question texts (agent_tool_call). */
+    questions?: string[];
+    /** The user's answer per question, on the call's result; absent when skipped. */
+    answers?: Record<string, string>;
+}
+
+/** One item of the agent's task list, in Claude's TodoWrite shape. */
+export interface AgentTodo {
+    content: string;
+    /** The task in present continuous form, shown while it is in progress. */
+    activeForm: string;
+    status: 'pending' | 'in_progress' | 'completed';
 }
 
 export interface TableColumn {
@@ -241,6 +265,8 @@ export interface Message {
      *  under, kept when `id` is remapped to the DB UUID so its row does not
      *  remount (and replay its entrance animation). Unset for loaded messages. */
     renderKey?: string;
+    /** Display only (agent chat): the paused runs' text `content` starts with; the run's own text follows it. */
+    carriedText?: string;
     parentMessageId?: string; // Parent in tree
     role: 'user' | 'ai';
     content: string;
@@ -255,6 +281,8 @@ export interface Message {
     turnReason?: ChatTurnReason | null;
     /** A running async answer that waits for one of the user's turn slots. */
     turnQueued?: boolean;
+    /** A running async answer: when its work started (epoch ms, from the turn snapshot). */
+    turnWorkStartedAt?: number;
     childIds?: string[];      // Computed client-side
     feedback?: 'positive' | 'negative' | null;
     feedbackComment?: string;
