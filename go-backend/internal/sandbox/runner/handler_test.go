@@ -170,6 +170,50 @@ func TestRunCrashed(t *testing.T) {
 	}
 }
 
+// Past the pod's limit the kernel kills the whole gVisor sandbox, runner
+// included. So the code must meet a limit of its own first.
+func TestMemoryLimit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the limit needs Linux")
+	}
+	// bytearray reserves the memory without using it.
+	res, _ := run(t, serve(t, testConfig(t)), code("print('started')", "bytearray(2 << 30)"))
+	if res.Outcome != sandbox.OutcomeError || res.Stdout != "started\n" || !strings.Contains(res.Stderr, "MemoryError") {
+		t.Errorf("2 GiB: %+v", res)
+	}
+	res, _ = run(t, serve(t, testConfig(t)), code(
+		"import resource",
+		"bytearray(500 << 20)",
+		"print(*resource.getrlimit(resource.RLIMIT_AS))", // hard too: the code cannot raise it
+	))
+	if want := fmt.Sprintf("%d %[1]d\n", 900<<20); res.Outcome != sandbox.OutcomeOK || res.Stdout != want {
+		t.Errorf("500 MiB: %+v, want limits %s", res, want)
+	}
+}
+
+// Each thread reserves address space, which counts towards the limit.
+func TestMemoryLimitAllowsThreads(t *testing.T) {
+	res, _ := run(t, serve(t, testConfig(t)), code(
+		"import threading",
+		"gate = threading.Barrier(33)",
+		"def work():",
+		"    data = [str(i) for i in range(1000)]",
+		"    gate.wait(10)",
+		"for _ in range(32): threading.Thread(target=work).start()",
+		"gate.wait(10)",
+		"print('ok')",
+	))
+	if res.Outcome != sandbox.OutcomeOK || res.Stdout != "ok\n" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestMissingPython(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Python = "no-such-python"
+	wantError(t, post(t, serve(t, cfg), code("print(1)")), http.StatusInternalServerError, "internal")
+}
+
 func TestRunTimeout(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.MaxRun = time.Second
@@ -306,7 +350,7 @@ func TestChildEnv(t *testing.T) {
 	got := strings.Fields(res.Stdout)
 	// Python itself adds LC_CTYPE when it coerces the C locale.
 	got = slices.DeleteFunc(got, func(s string) bool { return s == "LC_CTYPE" })
-	want := []string{"HOME", "MPLBACKEND", "MPLCONFIGDIR", "OPENBLAS_NUM_THREADS", "PATH", "PYTHONUNBUFFERED"}
+	want := []string{"HOME", "MALLOC_ARENA_MAX", "MPLBACKEND", "MPLCONFIGDIR", "OPENBLAS_NUM_THREADS", "PATH", "PYTHONUNBUFFERED"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("env %v", got)
 	}
