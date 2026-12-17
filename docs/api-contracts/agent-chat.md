@@ -252,7 +252,7 @@ With `forwardedProps.reasoning`, the `answer` step starts with the `REASONING_*`
 
 ### 2. Dead end with an interrupt
 
-The `retrieve` step routes a turn to a dead end when the KB has no files (`no_files`) or retrieval finds nothing (`no_evidence`). The run then pauses with suggestions. Recorded on an empty KB, as the KB owner:
+The `retrieve` step routes a turn to a dead end when the KB has no files (`no_files`) or retrieval finds nothing (`no_evidence`). In an independent agent chat that has attached files and may run code there is no dead end: the agent answers from the files, and says so when they have nothing either. Otherwise the run then pauses with suggestions. Recorded on an empty KB, as the KB owner:
 
 ```
 data: {"type":"RUN_STARTED","threadId":"a9670fd6-3162-41e6-b1c6-0438cc913c15","runId":"142708f3-9f92-4fd7-854a-d80c001490ae"}
