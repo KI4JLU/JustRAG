@@ -182,7 +182,8 @@ it('keeps the gated endpoint idle until enabled, and saves only the two edited f
     expect(approval()).toBeChecked();
     await userEvent.click(gate());
     await userEvent.click(approval());
-    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(axios.get).not.toHaveBeenCalledWith(expect.stringMatching(/\/admin\/agents$/), expect.anything());
+    expect(axios.get).not.toHaveBeenCalledWith(expect.stringMatching(/\/admin\/agents$/));
     expect(axios.post).not.toHaveBeenCalled();
     await userEvent.click(save());
     expect(await screen.findByText('Kein aktiver Anbieter')).toBeVisible();
@@ -277,8 +278,15 @@ it('asks before closing with unsaved edits', async () => {
 });
 
 it('retries a failed agent load while keeping a staged approval change', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({ data: { agent_chat_enabled: 'true' } })
-        .mockRejectedValueOnce(new TypeError('network'));
+    const answer = vi.mocked(axios.get).getMockImplementation()!;
+    let failed = false;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        if (!failed && url.endsWith('/admin/agents')) {
+            failed = true;
+            throw new TypeError('network');
+        }
+        return answer(url, config);
+    });
     await open();
     expect(await screen.findByText(theme.t('errorServiceUnavailable'))).toBeVisible();
     await userEvent.click(approval());

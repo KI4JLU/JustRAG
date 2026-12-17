@@ -132,6 +132,9 @@ type turnAnchor struct {
 	// a transaction-bound writer so both paths use the same insertion seam.
 	admitted       *asyncChatStream
 	insertQuestion func(context.Context, AddMessageParams) (*MessageRow, error)
+	// resolved is the question a topic-agent attempt already wrote; the
+	// standard path that answers after the agent's fallback reuses it.
+	resolved *MessageRow
 }
 
 // messageChatChecker is the optional store surface parentInChat uses.
@@ -179,6 +182,9 @@ func (h *Handler) resolveTurnUserMessage(ctx context.Context, p AddMessageParams
 	if a.admitted != nil {
 		a.admitted.enhanced = p.EnhancedQuery
 		return &MessageRow{ID: a.admitted.turn.QuestionMessageID}, nil
+	}
+	if a.resolved != nil {
+		return a.resolved, nil
 	}
 	p.ParentMessageID = a.ParentMessageID
 	if a.insertQuestion != nil {

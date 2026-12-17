@@ -48,3 +48,12 @@ func TestReportMarkdown(t *testing.T) {
 		t.Fatal("English reference heading missing")
 	}
 }
+
+// Oracle: CommonMark — "\]" is an escaped bracket, so a title ending in a
+// backslash would leave the link unclosed; the backslash is escaped.
+func TestReportMarkdown_TrailingBackslashKeepsTheLink(t *testing.T) {
+	got := string(ReportMarkdown("G", "en", "R", []ReportSource{{Title: `C:\`, URL: "https://x.example/"}}))
+	if !strings.Contains(got, "1. [C:\\\\](https://x.example/)\n") {
+		t.Fatalf("got %q", got)
+	}
+}

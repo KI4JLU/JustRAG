@@ -5,7 +5,7 @@ The frontend contract of the translation extension. Routes, access and errors ar
 ## Switch and permission
 
 - `translator_enabled` (global-only site_config, off by default) switches the extension. While off every route but `GET /api/translator/config` answers `403` with code `translator_disabled`; the UI reads `config.enabled` to show or hide the entry.
-- `translator_default_target_lang` (global-only) is the target language users start with; the value must be one of the language codes below, else the built-in `en-gb` applies.
+- `translator_default_target_lang` (global-only) is still reported as `config.defaultTargetLanguage` (a language code below, else `en-gb`), but no admin screen sets it and the web app does not read it: each user's start target is their own preferred target, starred in the target menu, by default the language opposite the UI language.
 - The system permission is fixed in code: `user`, `admin`, `superadmin`, `api-user`. A role outside those gets `403` on every route.
 
 ## Model
@@ -15,6 +15,12 @@ Every model call (translate, rephrase, detect, suggest) uses the deployment-wide
 ## Languages
 
 Translator languages (menu order): `en-gb`, `en-us`, `de`, `uk`, `fr`, `es`, `it`, `nl`, `pl`, `pt`, `ru`, `zh`, `ja`. A language a model reports is normalised (case, region; plain `en` is `en-gb`); anything else is `null`.
+
+Markup and code keep their form: translate and rephrase tell the model to change only the human-readable text (text between tags, `alt`/`title`/`placeholder`/`aria-label` values, comments, user-facing strings) and to keep tags, attributes, entity references, code, URLs, line breaks and indentation exactly, never converting to Markdown.
+
+A request may name the text's format, as the client detected it: `format` is `plain`, `markdown`, `html`, `xml`, `latex` or `code`, and `codeLanguage` (with `code`) one of `python`, `javascript`, `typescript`, `go`, `java`, `csharp`, `c`, `cpp`, `php`, `ruby`, `rust`, `shell`, `sql`, `css`, `json`, `yaml`. Translate and rephrase then tell the model what may change in that format: the text of Markdown, the text between tags (and readable attribute values) of HTML and XML, the running text of LaTeX (never commands, environments, labels, reference keys, math or comments, its special characters escaped), and only the comments, docstrings and user-facing strings of code (identifiers, keys and placeholders such as `%d` or `{name}` kept). Both fields are optional; `plain` or none leaves the prompt as it was, an unknown value is a 400. The web app detects the format itself (`textFormat.ts`) and sends it with every translate and rephrase request.
+
+A text's language is the language of its human-readable prose. Detect, translate and rephrase tell the model to judge it by sentences, headings, text between tags, comments and string literals, and to ignore markup, tag and attribute names, programming keywords, identifiers, file names and URLs, which are English by convention: an HTML page or a piece of code with German copy is German. A text that mixes languages is in the language most of its prose is in; an English heading or menu over German body text does not make it English. A client that detects before translating should send that prose as the detect sample, the longest pieces first, not the first characters of the markup (the web app does, `languageSample.ts`).
 
 Glossary term languages: `de`, `en`, `uk`, `fr`, `es`, `it`. Both English variants use the `en` terms.
 

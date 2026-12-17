@@ -25,3 +25,10 @@ export const OVERVIEW_LABEL: Record<TopicSection, 'myTopics' | 'sharedTopics' | 
     'shared-topics': 'sharedTopics',
     discover: 'discoverTopics',
 };
+
+/* The icon a chat row shows: a public topic's chats always carry
+   „Entdecken"'s, joined or not, so they read as public at a glance; the
+   others their overview's. Filtering still goes by the overview. */
+export function chatRowIconKey(chat: { kbVisibility?: string | null }, overview: TopicSection): TopicSection {
+    return chat.kbVisibility === 'public' ? 'discover' : overview;
+}

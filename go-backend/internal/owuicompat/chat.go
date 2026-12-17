@@ -185,7 +185,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	id, created := newCompletionID(), time.Now().Unix()
 
 	if !req.Stream {
-		text, err := h.d.Answerer.Generate(ctx, kbID, answerHistory, lastUser, systemPrompt, reasoningEffort(req) != "")
+		text, err := h.d.Answerer.Generate(ctx, kbID, answerHistory, lastUser, systemPrompt, reasoningEffort(req))
 		if err != nil || strings.TrimSpace(text) == "" {
 			logctx.From(ctx).Error("owuicompat: generate", "error", err)
 			observability.RecordOWUIRequest("chat", "error")

@@ -192,8 +192,9 @@ export function FilesTreeGrid(props: FilesTreeGridProps) {
             <TreeGridTable
                 aria-label={t('filesNav')}
                 aria-description={t('filesGridDescription')}
-                // The name keeps at least 12rem; a narrow screen scrolls the table sideways.
-                columns="minmax(12rem,1fr) 12rem 8.5rem 5.5rem 2.5rem"
+                // The name keeps at least 16rem: the topics column gives way first, and a
+                // narrower screen scrolls the table sideways.
+                columns="minmax(16rem,1fr) minmax(7rem,12rem) 8.5rem 5.5rem 2.5rem"
             >
                 <TreeGridHeaderRow>
                     <TreeGridHeaderCell sort={sort.key === 'name' ? sort.dir : undefined} className="flex items-center gap-2">

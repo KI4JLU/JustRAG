@@ -24,7 +24,8 @@ import (
 //   - an editor (role edit) gets exactly the opposite files — the file from
 //     "off" and none from "on" — and still both topics;
 //   - the KB owner and a KB admin get both files;
-//   - a system admin gets the file of a public KB with the flag off (rule 3,
+//   - a system admin gets the file of a public KB with the flag off, and
+//     the files of both private KBs, which their members share (rule 2,
 //     KB admin capabilities).
 //
 // Oracle: the expected file and topic sets, written by hand from the spec.
@@ -75,8 +76,8 @@ func TestFileHitsFollowSeeSources(t *testing.T) {
 			[]string{offFile, onFile}, []string{off, on, pub}},
 		{"kb_admin", globalsearch.Caller{UserID: kbAdmin, SysRole: auth.RoleUser},
 			[]string{offFile, onFile}, []string{off, on, pub}},
-		{"system_admin_on_public", globalsearch.Caller{UserID: sysAdmin, SysRole: auth.RoleAdmin},
-			[]string{pubFile}, []string{pub}},
+		{"system_admin_on_public_and_shared", globalsearch.Caller{UserID: sysAdmin, SysRole: auth.RoleAdmin},
+			[]string{offFile, onFile, pubFile}, []string{off, on, pub}},
 	}
 	fixture := map[string]bool{off: true, on: true, pub: true}
 	for _, tc := range cases {
