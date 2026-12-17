@@ -53,8 +53,10 @@ type agentRetry struct {
 	// continues: the run had done something worth keeping. Without it the
 	// question is simply asked again.
 	continues bool
-	// newRunID is the run that took the failed one's events over.
+	// newRunID is the run that took the failed one's events over, pages what
+	// its web results had.
 	newRunID string
+	pages    []resultPages
 }
 
 // claimFailedRun checks, under the admission lock, that answerID is the failed
@@ -103,7 +105,7 @@ func (r *agentRetry) takeOver(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope
 	if err != nil {
 		return err
 	}
-	saved, err := savedToolResults(ctx, tx, chatID)
+	saved, pages, err := savedToolResults(ctx, tx, chatID)
 	if err != nil {
 		return err
 	}
@@ -135,7 +137,7 @@ func (r *agentRetry) takeOver(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope
 		if err := appendClosing(ctx, tx, sc.UserID, chatID, r.runID, events, closing); err != nil {
 			return err
 		}
-		r.newRunID = runID
+		r.newRunID, r.pages = runID, pages
 		if _, err := tx.Exec(ctx, `UPDATE adk_events SET body=jsonb_set(body, ARRAY['customMetadata','`+adkbridge.SessionRunMetadata+`'], to_jsonb($5::text))
 			WHERE app_name=$1 AND user_id=$2 AND session_id=$3 AND `+eventRunSQL+`=$4`, agentChatApp, sc.UserID, chatID, r.runID, runID); err != nil {
 			return fmt.Errorf("take over failed run: %w", err)
@@ -186,7 +188,7 @@ func runEvents(ctx context.Context, tx pgx.Tx, userID, chatID string, runs []str
 // sibling that is not. The rows go when the answer is written.
 const toolResultKind = chatturn.ToolResultKind
 
-func (p *turnProgress) result(ctx context.Context, callID string, result map[string]any) {
+func (p *turnProgress) result(ctx context.Context, callID string, result map[string]any, pages ...savedPage) {
 	if p == nil || callID == "" || result == nil {
 		return
 	}
@@ -194,7 +196,7 @@ func (p *turnProgress) result(ctx context.Context, callID string, result map[str
 	if !p.save(ctx, true) {
 		return
 	}
-	raw, err := json.Marshal(map[string]any{"call_id": callID, "result": result})
+	raw, err := json.Marshal(map[string]any{"call_id": callID, "result": result, "pages": pages})
 	if err == nil {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subagentSaveTimeout)
 		defer cancel()
@@ -213,22 +215,34 @@ func dropSavedWork(ctx context.Context, tx pgx.Tx, chatID string, kinds ...strin
 	return nil
 }
 
-// savedToolResults are those results by call id.
-func savedToolResults(ctx context.Context, tx pgx.Tx, chatID string) (map[string]map[string]any, error) {
-	rows, err := tx.Query(ctx, `SELECT details->>'call_id', details->'result' FROM harness_plugin_events WHERE chat_id=$1 AND kind=$2 ORDER BY ts`, chatID, toolResultKind)
+// resultPages are the pages of one saved web result.
+type resultPages struct {
+	result map[string]any
+	pages  []savedPage
+}
+
+// savedToolResults are those results by call id, and the pages of the web ones.
+func savedToolResults(ctx context.Context, tx pgx.Tx, chatID string) (map[string]map[string]any, []resultPages, error) {
+	rows, err := tx.Query(ctx, `SELECT details->>'call_id', details->'result', details->'pages' FROM harness_plugin_events WHERE chat_id=$1 AND kind=$2 ORDER BY ts`, chatID, toolResultKind)
 	if err != nil {
-		return nil, fmt.Errorf("read saved tool results: %w", err)
+		return nil, nil, fmt.Errorf("read saved tool results: %w", err)
 	}
 	out := map[string]map[string]any{}
 	var id string
 	var result map[string]any
-	if _, err := pgx.ForEachRow(rows, []any{&id, &result}, func() error {
-		out[id], result = result, nil
+	var pages []savedPage
+	var web []resultPages
+	if _, err := pgx.ForEachRow(rows, []any{&id, &result, &pages}, func() error {
+		out[id] = result
+		if len(pages) > 0 {
+			web = append(web, resultPages{result, pages})
+		}
+		result, pages = nil, nil
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("read saved tool results: %w", err)
+		return nil, nil, fmt.Errorf("read saved tool results: %w", err)
 	}
-	return out, nil
+	return out, web, nil
 }
 
 // closeOpenCalls returns one event of results per event that made calls which

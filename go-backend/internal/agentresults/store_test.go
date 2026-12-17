@@ -29,6 +29,16 @@ func TestFitKeepsTextReadable(t *testing.T) {
 	if len(cut) > 4000 || !utf8.ValidString(cut) || !strings.HasSuffix(cut, "The complete result had 10000 bytes.]") {
 		t.Fatalf("%d bytes, ends %q", len(cut), cut[len(cut)-60:])
 	}
+	// The line breaks do not push out the end of a text that fits.
+	whole := strings.Repeat("x", 4*maxLineBytes-3) + "end"
+	if got := fit(whole, len(whole)); strings.ReplaceAll(got, "\n", "") != whole {
+		t.Fatalf("lost text, ends %q", got[len(got)-60:])
+	}
+	for _, limit := range []int{0, 1, 10} {
+		if got := fit("üüüüüüüüüüüü", limit); len(got) > limit || !utf8.ValidString(got) {
+			t.Fatalf("limit %d: %q", limit, got)
+		}
+	}
 }
 
 func TestFileName(t *testing.T) {

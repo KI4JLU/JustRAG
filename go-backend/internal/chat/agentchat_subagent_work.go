@@ -54,6 +54,7 @@ type subagentWork struct {
 
 	// What an interrupted run left: its messages, with a result for every call.
 	contents []*genai.Content
+	pages    []resultPages
 	// tasks are the prompts it was given; urls the addresses it had found.
 	tasks, urls []string
 	// done: the last message is its complete report.
@@ -87,6 +88,7 @@ type subagentWorkRow struct {
 	Result   map[string]any   `json:"result,omitempty"`
 	Refs     []map[string]any `json:"refs,omitempty"`
 	URLs     []string         `json:"urls,omitempty"`
+	Pages    []savedPage      `json:"pages,omitempty"`
 	Done     bool             `json:"done,omitempty"`
 }
 
@@ -189,6 +191,7 @@ func (w *subagentWork) restore(rows []subagentWorkRow) {
 		}
 		if row.ResultOf != "" {
 			results[row.ResultOf] = row.Result
+			w.pages = append(w.pages, resultPages{row.Result, row.Pages})
 			w.sources.add(row.Refs)
 			w.urls = append(w.urls, row.URLs...)
 			continue
@@ -267,7 +270,7 @@ func (w *subagentWork) message(ctx context.Context, c *genai.Content) {
 // result saves a finished call's result once; one that could not be saved is
 // saved when it is reported again. A call that failed because the run was
 // stopped did not finish.
-func (w *subagentWork) result(ctx context.Context, callID string, result map[string]any) {
+func (w *subagentWork) result(ctx context.Context, callID string, result map[string]any, pages ...savedPage) {
 	if w == nil || result == nil || ctx.Err() != nil && result["error"] != nil {
 		return
 	}
@@ -291,7 +294,7 @@ func (w *subagentWork) result(ctx context.Context, callID string, result map[str
 			open[callID] = false
 		}
 	}()
-	row := subagentWorkRow{ResultOf: callID, Result: result}
+	row := subagentWorkRow{ResultOf: callID, Result: result, Pages: pages}
 	if w.sources != nil {
 		row.Refs = w.sources.all()
 	}

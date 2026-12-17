@@ -485,6 +485,9 @@ func (h *AgentChatHandler) agentRunner(ctx context.Context, cfg runner.Config, p
 			props.subagents.results, props.subagents.batchBytes = props.results, batchBudget(c.settings.window)
 		}
 		if props.retry != nil && props.retry.newRunID != "" {
+			for _, p := range props.retry.pages {
+				c.results.restorePages(p.result, p.pages)
+			}
 			if err := h.fitRestored(ctx, c, props.retry.newRunID); err != nil {
 				return nil, err
 			}

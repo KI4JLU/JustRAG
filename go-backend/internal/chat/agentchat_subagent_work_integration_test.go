@@ -473,19 +473,23 @@ func TestRetryFitsRestoredResults(t *testing.T) {
 	resp, wire := retryAnswer(t, f, chatMessages(t, f)[1].ID)
 	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
 	require.NotNil(t, resumed.Load(), "the sub-agent started over")
+	// Each page has its file, with the address a later answer cites.
+	require.Zero(t, f.count(t, `SELECT count(*) FROM harness_saved_results WHERE chat_id=$1 AND tool='web_search' AND url=''`, f.chatID))
 	for name, tc := range map[string]struct {
 		req ai.ChatRequest
 		cut int
 	}{"main agent": {model.requests()[1], 3}, "sub-agent": {*resumed.Load(), 2}} {
-		total, files := 0, 0
+		total, files, web := 0, 0, 0
 		for _, m := range tc.req.Messages {
 			if m.Role == "tool" {
 				total += len(m.Content)
-				files += strings.Count(m.Content, "parallel results were too long together. Full text: "+resultsDir)
+				files += strings.Count(m.Content, "parallel results were too long together. Full text: ")
+				web += strings.Count(m.Content, "parallel results were too long together. Full text: [")
 			}
 		}
 		require.LessOrEqual(t, total, minBatchBytes, name)
 		require.Greater(t, total, minBatchBytes*3/4, name)
 		require.Equal(t, tc.cut, files, name)
+		require.Equal(t, 2, web, "%s: web results name their pages, by number", name)
 	}
 }

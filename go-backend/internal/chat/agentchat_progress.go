@@ -279,7 +279,7 @@ func (b *toolCallBudget) afterTool(ctx agent.Context, t tool.Tool, args, result 
 		if run := subagentRunFrom(ctx); b.child && run != nil {
 			run.callEnded(ctx, ctx.FunctionCallID(), t.Name(), out)
 		} else if !b.child && out["error"] == nil {
-			b.progress.result(ctx, ctx.FunctionCallID(), out)
+			b.progress.result(ctx, ctx.FunctionCallID(), out, b.results.pagesOf(out)...)
 		}
 	}
 	return b.noteRepeat(ctx, t, args, result, out, err, outErr)

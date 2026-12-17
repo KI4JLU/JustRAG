@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/pgxutil"
+	"github.com/justrag/go-backend/internal/safego"
 )
 
 const (
@@ -53,8 +55,9 @@ type Files interface {
 
 // Store saves and reads the results of agent chats.
 type Store struct {
-	pool  *pgxpool.Pool
-	files Files
+	pool    *pgxpool.Pool
+	files   Files
+	purging atomic.Bool
 }
 
 // New returns a store over pool and files.
@@ -120,7 +123,16 @@ func (s *Store) Save(ctx context.Context, chatID, userID string, items []Item) (
 	var g errgroup.Group
 	g.SetLimit(uploads)
 	for i := range items {
-		g.Go(func() error {
+		g.Go(func() (err error) {
+			defer func() {
+				if err != nil {
+					logctx.From(ctx).Error("agentresults: store file panicked", "tool", items[i].Tool, "error", err)
+				}
+			}()
+			defer safego.RecoverError(&err)
+			if ctx.Err() != nil {
+				return nil // out of time while it waited for a slot
+			}
 			if err := s.files.StoreFile(ctx, keys[i], []byte(texts[i]), "text/plain; charset=utf-8"); err != nil {
 				logctx.From(ctx).Warn("agentresults: store file", "tool", items[i].Tool, "error", err)
 				return nil
@@ -277,8 +289,13 @@ func CopyTx(ctx context.Context, tx pgx.Tx, userID, source, dest string) error {
 // Sweep lets expired results and the rests of failed writes go, and deletes
 // everything that belongs to no chat any more.
 func (s *Store) Sweep(ctx context.Context) (int, error) {
-	if _, err := s.pool.Exec(ctx, `UPDATE harness_saved_results r SET chat_id=NULL FROM chats c WHERE c.id=r.chat_id AND (
-			c.updated_at < now()-$1::interval AND r.created_at < now()-$1::interval
+	// The lock reads a chat's activity again after a turn that started meanwhile;
+	// one that is starting now is skipped.
+	if _, err := s.pool.Exec(ctx, `WITH idle AS MATERIALIZED (SELECT c.id FROM chats c WHERE c.updated_at < now()-$1::interval
+			AND EXISTS (SELECT 1 FROM harness_saved_results r WHERE r.chat_id=c.id AND r.created_at < now()-$1::interval)
+			FOR NO KEY UPDATE OF c SKIP LOCKED)
+		UPDATE harness_saved_results r SET chat_id=NULL WHERE r.chat_id IS NOT NULL AND (
+			r.created_at < now()-$1::interval AND r.chat_id IN (SELECT id FROM idle)
 			OR NOT r.stored AND r.created_at < now()-$2::interval)`, Retention, writeGrace); err != nil {
 		return 0, fmt.Errorf("agentresults: expire: %w", err)
 	}
@@ -298,8 +315,13 @@ func (s *Store) Sweep(ctx context.Context) (int, error) {
 }
 
 // Purge deletes one batch of results without a chat, for right after a
-// deletion. The rest is left to Sweep.
+// deletion. The rest is left to Sweep, and so is everything while another
+// Purge runs: many deletions at once must not hold a connection each.
 func (s *Store) Purge(ctx context.Context) (int, error) {
+	if !s.purging.CompareAndSwap(false, true) {
+		return 0, nil
+	}
+	defer s.purging.Store(false)
 	ctx, cancel := context.WithTimeout(ctx, purgeTimeout)
 	defer cancel()
 	n, _, err := s.purge(ctx, uuid.Nil.String())
@@ -376,20 +398,21 @@ func fileName(id, label string) string {
 	return id + "-" + label + ".txt"
 }
 
-// fit makes text storable: valid UTF-8, no line too long to be shown, and at
-// most limit bytes with a note about a cut.
+// fit makes text storable: valid UTF-8, at most limit bytes with a note about
+// a cut, and no line too long to be shown. The line breaks added for that come
+// on top of limit: a text that fits is kept whole.
 func fit(text string, limit int) string {
 	total := len(text)
 	text = pgxutil.Text(text)
-	if len(text) > limit {
-		text = cut(text, limit)
-	}
-	text = wrap(text)
-	if len(text) <= limit && total <= limit {
-		return text
+	if len(text) <= limit {
+		return wrap(text)
 	}
 	note := fmt.Sprintf("\n[The saved copy ends here. The complete result had %d bytes.]", total)
-	return cut(text, limit-len(note)) + note
+	if len(note) >= limit {
+		note = ""
+	}
+	limit -= len(note)
+	return cut(wrap(cut(text, limit)), limit) + note
 }
 
 func cut(s string, n int) string {

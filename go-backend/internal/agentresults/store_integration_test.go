@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,6 +223,15 @@ func TestSweepExpiresQuietChats(t *testing.T) {
 	require.Equal(t, 2, files.count())
 	_, err = s.pool.Exec(ctx, `UPDATE chats SET updated_at=now()-interval '31 days' WHERE id=$1`, quiet)
 	require.NoError(t, err)
+	// A turn that starts right now holds the chat's row.
+	tx, err := s.pool.Begin(ctx)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `SELECT 1 FROM chats WHERE id=$1 FOR UPDATE`, quiet)
+	require.NoError(t, err)
+	_, err = s.Sweep(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, files.count())
+	require.NoError(t, tx.Rollback(ctx))
 	_, err = s.Sweep(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, files.count())
@@ -350,4 +361,22 @@ func TestSlowUploadIsNotNamedAfterEviction(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{""}, saved)
 	require.Len(t, names(t, s, chat, user), MaxChatBytes/MaxResult)
+}
+
+// Oracle: a storage that panics costs the result, not the process, and once the
+// time is up no waiting upload starts.
+func TestUploadsStopSafely(t *testing.T) {
+	s, files, user := setup(t)
+	chat := newChat(t, s, user)
+	files.onStore = func() { panic("boom") }
+	got, err := s.Save(t.Context(), chat, user, []Item{{Tool: "t", Text: "x"}})
+	require.NoError(t, err)
+	require.Equal(t, []string{""}, got)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var started atomic.Int32
+	files.onStore = func() { started.Add(1); cancel() }
+	_, _ = s.Save(ctx, chat, user, slices.Repeat([]Item{{Tool: "t", Text: "x"}}, 5*uploads))
+	require.LessOrEqual(t, started.Load(), int32(uploads))
 }

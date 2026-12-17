@@ -74,9 +74,37 @@ type savedResults struct {
 // savedPage is one page of a web result: its file, or the whole text while it
 // was shown whole.
 type savedPage struct {
-	index            int
-	url, title, text string
-	path             string
+	Index int    `json:"index"`
+	URL   string `json:"url,omitempty"`
+	Title string `json:"title,omitempty"`
+	Text  string `json:"text,omitempty"`
+	Path  string `json:"path,omitempty"`
+}
+
+// pagesOf are the pages of a web result, kept with it so that a retry can cite
+// them (restorePages).
+func (r *savedResults) pagesOf(result map[string]any) []savedPage {
+	text, _ := result["result"].(string)
+	if r == nil || text == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pages[text]
+}
+
+// restorePages makes the pages of a result of an earlier run known again.
+func (r *savedResults) restorePages(result map[string]any, pages []savedPage) {
+	text, _ := result["result"].(string)
+	if r == nil || text == "" || len(pages) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pages == nil {
+		r.pages = map[string][]savedPage{}
+	}
+	r.pages[text] = pages
 }
 
 // newSavedResults returns nil where results cannot be kept or read.
@@ -277,9 +305,9 @@ func (r *savedResults) webText(ctx context.Context, tool string, limit int, show
 	var at []int
 	pages := make([]savedPage, len(shown))
 	for i, p := range shown {
-		pages[i] = savedPage{index: p.Index, url: p.URL, title: p.Title, text: p.Content}
+		pages[i] = savedPage{Index: p.Index, URL: p.URL, Title: p.Title, Text: p.Content}
 		if len(p.Content) < len(full[i]) {
-			pages[i].text = full[i] // a later save must not take the shown part for all
+			pages[i].Text = full[i] // a later save must not take the shown part for all
 			items = append(items, agentresults.Item{Label: hostOf(p.URL), Tool: tool, URL: p.URL, Title: p.Title, Text: full[i], Max: limit})
 			at = append(at, i)
 		}
@@ -288,7 +316,7 @@ func (r *savedResults) webText(ctx context.Context, tool string, limit int, show
 		if p != "" {
 			i := at[k]
 			shown[i].Note = fullTextNote(len(shown[i].Content), len(full[i]), p)
-			pages[i].path, pages[i].text = p, ""
+			pages[i].Path, pages[i].Text = p, ""
 		}
 	}
 	text := prompts.WebSearchResults(shown)
@@ -448,33 +476,33 @@ func (r *savedResults) saveBatch(ctx context.Context, parts []*genai.Part, cut [
 		text, _ := resp.Response["result"].(string)
 		pages := slices.Clone(r.pages[text])
 		if !webTool(resp.Name) || len(pages) == 0 {
-			pages = []savedPage{{path: r.paths[resp.ID], text: resultText(resp.Response)}}
+			pages = []savedPage{{Path: r.paths[resp.ID], Text: resultText(resp.Response)}}
 		}
 		files[k] = pages
 		for n := range pages {
-			if p := &pages[n]; p.path == "" {
+			if p := &pages[n]; p.Path == "" {
 				label := resp.Name
-				if p.url != "" {
-					label = hostOf(p.url)
+				if p.URL != "" {
+					label = hostOf(p.URL)
 				}
-				items = append(items, agentresults.Item{Label: label, Tool: resp.Name, URL: p.url, Title: p.title, Text: p.text})
+				items = append(items, agentresults.Item{Label: label, Tool: resp.Name, URL: p.URL, Title: p.Title, Text: p.Text})
 				into = append(into, p)
 			}
 		}
 	}
 	r.mu.Unlock()
 	for n, path := range r.save(ctx, items...) {
-		into[n].path = path
+		into[n].Path = path
 	}
 	for k, pages := range files {
 		var named []string
 		for _, p := range pages {
 			switch {
-			case p.path == "":
-			case p.url != "":
-				named = append(named, fmt.Sprintf("[%d] %s", p.index, p.path))
+			case p.Path == "":
+			case p.URL != "":
+				named = append(named, fmt.Sprintf("[%d] %s", p.Index, p.Path))
 			default:
-				named = append(named, p.path)
+				named = append(named, p.Path)
 			}
 		}
 		for n := len(named); n > 0; n-- {

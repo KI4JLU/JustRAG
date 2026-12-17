@@ -225,6 +225,9 @@ func (r *subagentRun) run(ctx context.Context, userID string, child agent.Agent,
 			}
 			text = subagentMoreText
 		}
+		for _, p := range w.pages {
+			r.turn.results.restorePages(p.result, p.pages)
+		}
 		for _, c := range w.contents {
 			ev := session.NewEvent(ctx, "resumed")
 			ev.Content, ev.Author = c, child.Name()
@@ -302,7 +305,7 @@ func messageResult(c *genai.Content) (string, bool) {
 // callEnded saves and shows a call's outcome as soon as it ended, which can be
 // long before its siblings: a server that dies meanwhile leaves it finished.
 func (r *subagentRun) callEnded(ctx context.Context, id, name string, result map[string]any) {
-	r.work.result(ctx, id, result)
+	r.work.result(ctx, id, result, r.turn.results.pagesOf(result)...)
 	if ctx.Err() != nil && result["error"] != nil {
 		return
 	}
