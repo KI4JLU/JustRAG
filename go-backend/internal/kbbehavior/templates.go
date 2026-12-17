@@ -75,7 +75,7 @@ func BuiltinTemplates() []AdminTemplate {
 			Description: Texts{DE: r.description.de, EN: r.description.en},
 			Prompt:      Texts{DE: r.prompt.de, EN: r.prompt.en},
 			Cover:       Cover{From: r.coverFrom, To: r.coverTo},
-			Start:       r.start,
+			Start:       r.start, RequiresReasoning: r.requiresReasoning,
 		}})
 	}
 	return out

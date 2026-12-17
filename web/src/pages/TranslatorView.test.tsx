@@ -137,15 +137,47 @@ describe('TranslatorView', () => {
     expect(await screen.findByText('translatorUnavailable')).toBeInTheDocument();
   });
 
-  it('offers both modes by their names and starts in translating, into the admin’s default language', async () => {
-    answer({ ...CONFIG, defaultTargetLanguage: 'fr' });
+  it('offers both modes by their names and starts in translating, into the language opposite the UI', async () => {
+    answer(CONFIG);
     render(<TranslatorView api={makeApi()} />);
     const mode = await screen.findByRole('group', { name: 'translatorMode' });
     expect(mode).toHaveTextContent('translatorModeTranslate');
     expect(mode).toHaveTextContent('translatorModeRephrase');
     expect(screen.getByRole('button', { name: 'translatorModeTranslate' })).toHaveAttribute('aria-pressed', 'true');
-    // The target language button names the language the admin set as the default.
-    expect(await screen.findByRole('button', { name: /translatorTarget: translatorLang_fr/ })).toBeInTheDocument();
+    // Nothing starred and an English UI: the preferred target is German.
+    expect(await screen.findByRole('button', { name: /translatorTarget: translatorLang_de/ })).toBeInTheDocument();
+  });
+
+  it('stars a preferred target in the target menu, without choosing the row, and unstars it again', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    await userEvent.click(await screen.findByRole('button', { name: /translatorTarget: translatorLang_de/ }));
+    const menu = (await screen.findAllByRole('menuitemradio'))[0]!.closest('[role="menu"]') as HTMLElement;
+    // The default is marked as preferred; another language offers its star.
+    expect(within(menu).getByRole('button', { name: 'translatorStarredDefaultTarget: translatorLang_de' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await userEvent.click(within(menu).getByRole('button', { name: 'translatorStarTarget: translatorLang_fr' }));
+    // The menu stays open; the starred language is now the target and the preferred one.
+    expect(within(menu).getByRole('menuitemradio', { name: /translatorLang_fr/ })).toHaveAttribute('aria-checked', 'true');
+    const star = within(menu).getByRole('button', { name: 'translatorUnstarTarget: translatorLang_fr' });
+    expect(star).toHaveAttribute('aria-pressed', 'true');
+    // Starring it again goes back to the default.
+    await userEvent.click(star);
+    expect(within(menu).getByRole('menuitemradio', { name: /translatorLang_de/ })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('turns an English text into the preferred German, a German one into English', async () => {
+    answer(CONFIG);
+    const api = makeApi();
+    vi.mocked(api.detect).mockResolvedValue('en-gb');
+    render(<TranslatorView api={api} />);
+    await userEvent.type(await screen.findByLabelText('translatorText'), 'Good morning, see you soon.');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    await waitFor(() => expect(api.translate).toHaveBeenCalledTimes(1));
+    // Plain English stays "Automatisch"; the target is German all the same, never English.
+    expect(vi.mocked(api.translate).mock.calls[0][0]).toMatchObject({ source: null, target: 'de' });
   });
 
   it('translates a text sentence by sentence and shows the answer', async () => {
@@ -159,8 +191,8 @@ describe('TranslatorView', () => {
     await waitFor(() => expect(api.translate).toHaveBeenCalledTimes(1));
     const request = vi.mocked(api.translate).mock.calls[0][0];
     expect(request.text).toEqual(['Guten Morgen. ', 'Bis bald.']);
-    // The text is detected as German, the admin's default target is German too: source and target
-    // never match, so the target is British English.
+    // The text is detected as German, the preferred target (an English UI) is German too: source
+    // and target never match, so the target is British English.
     expect(request.source).toBe('de');
     expect(request.target).toBe('en-gb');
     expect(request.glossaryIds).toEqual([]);
@@ -401,6 +433,59 @@ describe('TranslatorView', () => {
     expect(screen.queryByRole('region', { name: 'translatorResult' })).toBeNull();
     expect(board).not.toHaveClass('hidden');
     expect(board).toHaveTextContent('## Title');
+  }, TEST_TIMEOUT);
+
+  it('shows pasted HTML rendered with formatting on and raw with it off; sends, edits and copies the code', async () => {
+    window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, userId: 'user-1', live: false, formatted: true }));
+    answer(CONFIG);
+    const api = makeApi();
+    vi.mocked(api.translate).mockImplementation(async (request: TranslateRequest) => ({
+      text: request.text.map((block) => block.replace('Was ist ein IAM-System?', 'What is an IAM system?')),
+      detectedSource: 'de' as const,
+    }));
+    render(<TranslatorView api={api} />);
+    const html = '<h2>Identity and Access Management</h2>\n<div class="accordion-body"><strong>Was ist ein IAM-System?</strong></div>\n';
+    const field = await screen.findByRole('textbox', { name: 'translatorText' });
+    fireEvent.paste(field, { clipboardData: { getData: (type: string) => (type === 'text/plain' ? html : '') } });
+    // Rendered, never parsed as markdown: a heading and bold text, the format named.
+    const source = await screen.findByRole('region', { name: 'translatorText' });
+    expect(within(source).getByRole('heading', { level: 2, name: 'Identity and Access Management' })).toBeInTheDocument();
+    expect(within(source).getByText('Was ist ein IAM-System?').closest('strong')).not.toBeNull();
+    expect(screen.getByText('HTML')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    await waitFor(() => expect(api.translate).toHaveBeenCalledTimes(1), { timeout: SLOW });
+    expect(vi.mocked(api.translate).mock.calls[0][0].text.join('')).toBe(html.trim());
+    // The prompt is told it is HTML.
+    expect(vi.mocked(api.translate).mock.calls[0][0].format).toBe('html');
+    // The result rendered as well.
+    const result = await screen.findByRole('region', { name: 'translatorResult' });
+    const strong = (_: string, element: Element | null) => element?.tagName === 'STRONG' && element.textContent === 'What is an IAM system?';
+    await waitFor(() => expect(within(result).getByText(strong)).toBeInTheDocument());
+    // A word of the rendered result opens the sentence menu, word suggestions included.
+    await userEvent.click(within(result).getByText('system'));
+    expect(await screen.findByRole('button', { name: 'translatorSentenceReplaceWord' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'translatorSentenceClose' }));
+
+    // The clipboard gets the translated code, markup untouched.
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const copies = screen.getAllByRole('button', { name: 'translatorCopy' });
+    await userEvent.click(copies[copies.length - 1]);
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText).toHaveBeenCalledWith(
+      '<h2>Identity and Access Management</h2>\n<div class="accordion-body"><strong>What is an IAM system?</strong></div>',
+    );
+
+    // An edit in the rendered source changes only that text in the code.
+    const heading = within(source).getByText('Identity and Access Management');
+    heading.textContent = 'Identitäts- & Zugriffsverwaltung';
+    fireEvent.input(heading);
+    // Raw: the code as it is, with the edit.
+    await userEvent.click(screen.getByRole('switch', { name: 'translatorFormatted' }));
+    const plain = await screen.findByRole('textbox', { name: 'translatorText' });
+    expect(plain.tagName).toBe('TEXTAREA');
+    expect(plain).toHaveValue(html.replace('Identity and Access Management', 'Identitäts- &amp; Zugriffsverwaltung'));
   }, TEST_TIMEOUT);
 
   it('writes the source formatted while formatting is on, and sends it as markdown', async () => {

@@ -279,15 +279,14 @@ func (*memoryUpload) Close() error { return nil }
 
 // The production builtin imports chat. This fake adapter delegates to the
 // same executor, with the real multipart protocol and file stores.
-func testCodeTool(run func(context.Context, string) (string, error)) mcp.Tool {
+func testCodeTool(run func(context.Context, string) (mcp.ToolResult, error)) mcp.Tool {
 	return mcp.Tool{Name: "code_exec", Description: "Run Python", InputSchema: json.RawMessage(`{"type":"object","properties":{"code":{"type":"string"}}}`),
 		Handler: mcp.ToolHandlerFunc(func(ctx context.Context, raw json.RawMessage) (mcp.ToolResult, error) {
 			var args struct{ Code string }
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return mcp.ToolResult{}, err
 			}
-			result, err := run(ctx, args.Code)
-			return mcp.ToolResult{Text: result}, err
+			return run(ctx, args.Code)
 		})}
 }
 
@@ -301,7 +300,7 @@ func TestAgentDeniedCodeWithTopic(t *testing.T) {
 		cfg[chatApprovalKey] = "false"
 		d.CodeExecutor = &codeexec.Executor{}
 		d.Registry = mcp.NewRegistry()
-		d.Registry.RegisterBuiltin(testCodeTool(func(context.Context, string) (string, error) { calls.Add(1); return "", nil }))
+		d.Registry.RegisterBuiltin(testCodeTool(func(context.Context, string) (mcp.ToolResult, error) { calls.Add(1); return mcp.ToolResult{}, nil }))
 	})
 	question := agentUserMsg("", "Use the topic and calculate")
 	question["forwardedProps"] = map[string]any{"kbId": f.kbID}
@@ -419,7 +418,7 @@ func TestAgentCodeGateWhilePaused(t *testing.T) {
 		d.SiteConfig = cfg
 		d.CodeExecutor = &codeexec.Executor{}
 		d.Registry = mcp.NewRegistry()
-		d.Registry.RegisterBuiltin(testCodeTool(func(context.Context, string) (string, error) { calls.Add(1); return "", nil }))
+		d.Registry.RegisterBuiltin(testCodeTool(func(context.Context, string) (mcp.ToolResult, error) { calls.Add(1); return mcp.ToolResult{}, nil }))
 	})
 	resp, wire := surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "calculate"))
 	f.chatID = resp.Header.Get("X-Chat-Id")

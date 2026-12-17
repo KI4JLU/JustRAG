@@ -36,6 +36,9 @@ type ToolSpec struct {
 	Policy            ToolPolicy
 	// Timeout bounds one call; 0 is DefaultToolTimeout.
 	Timeout time.Duration
+	// NoReserve lets a call run up to the run's own deadline, for an agent
+	// whose runs keep no AnswerReserve.
+	NoReserve bool
 }
 
 // ErrForbiddenTool wraps every policy refusal at dispatch.
@@ -151,6 +154,13 @@ func (t *dispatchTool) result(ctx context.Context, m map[string]any) map[string]
 	if err != nil {
 		return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}
 	}
+	if fn, ok := ctx.Value(resultHookKey{}).(ResultHook); ok && fn != nil {
+		id := ""
+		if c, ok := ctx.(interface{ FunctionCallID() string }); ok {
+			id = c.FunctionCallID()
+		}
+		fn(id, res)
+	}
 	out := map[string]any{"result": res.Text}
 	if len(res.Chunks) > 0 {
 		out["chunks"] = res.Chunks
@@ -159,6 +169,19 @@ func (t *dispatchTool) result(ctx context.Context, m map[string]any) map[string]
 		out["structured"] = res.Structured
 	}
 	return out
+}
+
+// ResultHook receives the whole result of a successful tool call, Meta
+// included, before the model's view of it is built. callID is the call's
+// FunctionCallID, as the AfterTool callback sees it.
+type ResultHook func(callID string, res mcp.ToolResult)
+
+type resultHookKey struct{}
+
+// WithResultHook gives the caller of a run what the model does not see of a
+// tool result. fn may be called concurrently.
+func WithResultHook(ctx context.Context, fn ResultHook) context.Context {
+	return context.WithValue(ctx, resultHookKey{}, fn)
 }
 
 // modelVisibleError returns the error text the model (and, through the
@@ -233,7 +256,11 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 	if err != nil {
 		return mcp.ToolResult{}, fmt.Errorf("adkbridge: marshal args for %q: %w", t.spec.Name, err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, WorkTime(ctx, t.spec.Timeout))
+	limit := t.spec.Timeout
+	if !t.spec.NoReserve {
+		limit = WorkTime(ctx, limit)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if t.spec.Authorize != nil {
 		if err := t.spec.Authorize(callCtx); err != nil {

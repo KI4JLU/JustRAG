@@ -52,8 +52,28 @@ type userFileRef struct {
 
 var _ AttachmentStore = (*PGStore)(nil)
 
-// insertMessageAttachments links ids to messageID in tx, in order.
-func insertMessageAttachments(ctx context.Context, tx pgx.Tx, messageID string, ids []string) error {
+// linkAttachmentsSQL fails on an id without a user_files row: a question must
+// not lose its document unnoticed.
+const linkAttachmentsSQL = `
+		INSERT INTO message_attachments (message_id, user_file_id, position)
+		SELECT $1::uuid, a.user_file_id, a.pos
+		  FROM unnest($2::uuid[], $3::int[]) AS a(user_file_id, pos)
+		ON CONFLICT (message_id, user_file_id) DO NOTHING`
+
+// linkAnswerFilesSQL skips such an id: a finished answer is worth more than
+// the link to a file the user deleted meanwhile. The lock waits for a delete
+// in progress and then skips its row; it is the one the foreign key takes.
+const linkAnswerFilesSQL = `
+		INSERT INTO message_attachments (message_id, user_file_id, position)
+		SELECT $1::uuid, a.user_file_id, a.pos
+		  FROM unnest($2::uuid[], $3::int[]) AS a(user_file_id, pos)
+		  JOIN user_files uf ON uf.id = a.user_file_id
+		   FOR KEY SHARE OF uf
+		ON CONFLICT (message_id, user_file_id) DO NOTHING`
+
+// insertMessageAttachments links ids to messageID, a message of role, in tx,
+// in order.
+func insertMessageAttachments(ctx context.Context, tx pgx.Tx, messageID, role string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -61,11 +81,11 @@ func insertMessageAttachments(ctx context.Context, tx pgx.Tx, messageID string, 
 	for i := range ids {
 		positions[i] = int32(i)
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO message_attachments (message_id, user_file_id, position)
-		SELECT $1::uuid, a.user_file_id, a.pos
-		  FROM unnest($2::uuid[], $3::int[]) AS a(user_file_id, pos)
-		ON CONFLICT (message_id, user_file_id) DO NOTHING`, messageID, ids, positions); err != nil {
+	sql := linkAttachmentsSQL
+	if role == "ai" {
+		sql = linkAnswerFilesSQL
+	}
+	if _, err := tx.Exec(ctx, sql, messageID, ids, positions); err != nil {
 		return fmt.Errorf("AddMessage insert attachments: %w", err)
 	}
 	return nil

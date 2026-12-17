@@ -23,6 +23,9 @@ func TestKBRowResolveRole(t *testing.T) {
 		{"owner", KBRow{ID: "kb", MyRole: str("owner")}, auth.RoleUser, "", kbaccess.RoleOwner, kbaccess.OriginMember, "", true},
 		{"implicit viewer on a published public kb", KBRow{ID: "kb", IsGlobal: true, IsPublished: true}, auth.RoleUser, "", kbaccess.RoleView, kbaccess.OriginPublic, "", false},
 		{"system admin on a public kb", KBRow{ID: "kb", IsGlobal: true}, auth.RoleAdmin, "", kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin, "", true},
+		{"system admin on a shared kb", KBRow{ID: "kb", shared: true}, auth.RoleAdmin, "", kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin, "", true},
+		{"system admin's view row on a shared kb", KBRow{ID: "kb", MyRole: str("view"), shared: true}, auth.RoleAdmin, "", kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin, "", true},
+		{"user's view row on a shared kb", KBRow{ID: "kb", MyRole: str("view"), shared: true}, auth.RoleUser, "", kbaccess.RoleView, kbaccess.OriginMember, "", false},
 		{"owner previews view", KBRow{ID: "kb", MyRole: str("owner")}, auth.RoleUser, kbaccess.RoleView, kbaccess.RoleView, kbaccess.OriginMember, kbaccess.RoleView, false},
 		{"editor cannot preview", KBRow{ID: "kb", MyRole: str("edit")}, auth.RoleUser, kbaccess.RoleView, kbaccess.RoleEdit, kbaccess.OriginMember, "", false},
 	}

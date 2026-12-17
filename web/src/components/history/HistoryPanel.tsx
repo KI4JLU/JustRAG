@@ -193,6 +193,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav, onOpenAgent }) => 
             count={section?.items.length ?? 0}
             sections={sections}
             active={!selecting && item.kind !== 'artifact' && item.id === activeChatId}
+            open={item.kind !== 'artifact' && item.id === activeChatId}
             selecting={selecting}
             selected={selection?.has(item.id) ?? false}
             carried={carried}
@@ -483,13 +484,13 @@ export function NewChatButton({ onStarted }: { onStarted: () => void }) {
 
 
 const HistoryRailRow = memo(function HistoryRailRow({ item, active, overview, onOpen }: Pick<HistoryRowProps, 'item' | 'active' | 'overview' | 'onOpen'>) {
-    const turn = useHistoryTurn(item);
+    const turn = useHistoryTurn(item, active);
     const agentName = (item.source as ChatListEntry).agentName;
     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
     const label = [item.title, agentName, turn.label].filter(Boolean).join(' · ');
     return (
         <li>
-            <HoverPreview content={<HistoryPreview item={item} overview={overview} />}>
+            <HoverPreview content={<HistoryPreview item={item} overview={overview} open={active} />}>
                 <SidebarRailItem onClick={() => onOpen(item)} active={active} aria-label={label} status={turn.status}>
                     {splitLeadingEmoji(item.title).emoji ?? <Icon aria-hidden="true" />}
                 </SidebarRailItem>

@@ -379,3 +379,37 @@ func TestWithApprovalLeavesOtherToolsAndCopies(t *testing.T) {
 		t.Fatalf("approvals orig=%s changed=%s", ApprovalOf(orig), ApprovalOf(changed))
 	}
 }
+
+// The hook gets a call's Meta under the id of the call; the model never does.
+func TestResultHookSeesMeta(t *testing.T) {
+	tl := NewTool(ToolSpec{Name: "calculator"}, func(context.Context, string, string, json.RawMessage) (mcp.ToolResult, error) {
+		return mcp.ToolResult{Text: "report", Meta: map[string]any{mcp.MetaStdout: "printed"}}, nil
+	})
+	got := map[string]any{}
+	ctx := WithResultHook(WithScope(context.Background(), Scope{UserID: "u", KBID: "kb", Role: "view"}),
+		func(callID string, res mcp.ToolResult) { got[callID] = res.Meta[mcp.MetaStdout] })
+	r := newRunner(t, &fakeClient{turns: [][]ai.StreamChunk{
+		{{ToolCallDeltas: []ai.ToolCallDelta{{ID: "call-7", Name: "calculator", Arguments: `{}`}}}, {FinishReason: "tool_calls", Done: true}},
+		{{Content: "ok"}, {FinishReason: "stop", Done: true}},
+	}}, []tool.Tool{tl}, session.InMemoryService())
+	seen := false
+	for ev, err := range r.Run(ctx, "u", "s1", genai.NewContentFromText("go", genai.RoleUser), runCfg()) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Content == nil {
+			continue
+		}
+		for _, p := range ev.Content.Parts {
+			if p.FunctionResponse != nil {
+				seen = true
+				if len(p.FunctionResponse.Response) != 1 || p.FunctionResponse.Response["result"] != "report" {
+					t.Errorf("the model sees %v", p.FunctionResponse.Response)
+				}
+			}
+		}
+	}
+	if !seen || len(got) != 1 || got["call-7"] != "printed" {
+		t.Errorf("hook got %v (tool ran: %v)", got, seen)
+	}
+}

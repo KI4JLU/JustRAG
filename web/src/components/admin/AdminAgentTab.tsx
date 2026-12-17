@@ -8,6 +8,7 @@ import AdminAgentMetricsCard from './AdminAgentMetricsCard';
 import { FooterActions } from './FooterActions';
 import { SECTION_CONFIGS, type SectionId } from './agentSections';
 import { validatePolicyJSON, validateToolsByRouteJSON, previewPolicy, type PolicyEnabledMap } from './policyPreview';
+import { withRoles } from '../../publication/format';
 
 interface AdminAgentTabProps {
     siteConfigs: Record<string, string>;
@@ -1166,6 +1167,25 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                         value={attachmentMaxFileMb(siteConfigs.chat_attachments_max_file_bytes)}
                         onChange={e => setSiteConfigs(prev => ({ ...prev, chat_attachments_max_file_bytes: attachmentMaxFileBytes(e.target.value) }))}
                     />
+
+                    <CheckboxFieldRow
+                        label={t('chatTopicAgentEnabled')}
+                        help={t('chatTopicAgentEnabledHelp')}
+                        width="wide"
+                        checked={siteConfigs.chat_topic_agent_enabled === 'true' || siteConfigs.chat_topic_agent_enabled === '1'}
+                        onCheckedChange={checked => setSiteConfigs(prev => ({ ...prev, chat_topic_agent_enabled: checked ? 'true' : 'false' }))}
+                    />
+
+                    <FieldRow
+                        label={t('chatTopicAgentInlineKbTokens')}
+                        help={t('chatTopicAgentInlineKbTokensHelp')}
+                        type="number"
+                        min={0}
+                        max={200000}
+                        step={1}
+                        value={siteConfigs.chat_topic_agent_inline_kb_tokens || '24000'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, chat_topic_agent_inline_kb_tokens: e.target.value }))}
+                    />
                 </Section>
 
                 <Section title={t('agentSectionCorpusTable')} {...sectionState('corpusTable')}>
@@ -1859,6 +1879,59 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                         step={1}
                         value={siteConfigs.kb_stale_days ?? '180'}
                         onChange={e => setSiteConfigs(prev => ({ ...prev, kb_stale_days: e.target.value }))}
+                    />
+                </Section>
+
+                <Section title={t('agentSectionPublication')} {...sectionState('publication')}>
+                    <FieldRow
+                        label={t('pubCfgMinRatings')}
+                        help={withRoles(t, 'pubCfgMinRatingsHelp')}
+                        type="number"
+                        min={1}
+                        max={1000}
+                        step={1}
+                        value={siteConfigs.publication_min_ratings ?? '15'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_min_ratings: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgMinAverage')}
+                        help={t('pubCfgMinAverageHelp')}
+                        type="number"
+                        min={1}
+                        max={5}
+                        step={0.1}
+                        value={siteConfigs.publication_min_rating_avg ?? '4.0'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_min_rating_avg: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgMaxOpenDays')}
+                        help={t('pubCfgMaxOpenDaysHelp')}
+                        type="number"
+                        min={1}
+                        max={365}
+                        step={1}
+                        value={siteConfigs.publication_feedback_max_open_days ?? '14'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_feedback_max_open_days: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgRatingMaxAge')}
+                        help={t('pubCfgRatingMaxAgeHelp')}
+                        type="number"
+                        min={30}
+                        max={3650}
+                        step={1}
+                        value={siteConfigs.publication_rating_max_age_days ?? '365'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_rating_max_age_days: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgReviewDays')}
+                        help={t('pubCfgReviewDaysHelp')}
+                        type="number"
+                        min={1}
+                        max={90}
+                        step={1}
+                        value={siteConfigs.publication_review_days ?? '14'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_review_days: e.target.value }))}
                     />
                 </Section>
 

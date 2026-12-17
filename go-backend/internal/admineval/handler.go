@@ -176,6 +176,7 @@ var snapshotConfigKeys = []string{
 	"chat_agent_chat_enabled",
 	"chat_supervisor_enabled",
 	"chat_plan_execute_enabled",
+	"chat_topic_agent_enabled",
 	"chat_agentic_enabled",
 	"chat_graph_routing_enabled",
 	"chat_graph_routing_inject_chunks",

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -474,5 +476,55 @@ func TestLibraryTextSource_BinaryIsUnsupported(t *testing.T) {
 		if _, err := s.Text(context.Background(), uf); err != ErrUnsupportedType {
 			t.Errorf("cached=%v: want bare ErrUnsupportedType, got %v", cached, err)
 		}
+	}
+}
+
+// LayoutText spools the blob, runs pdftotext on it and leaves nothing behind.
+func TestLibraryLayoutText(t *testing.T) {
+	bin, tmp := t.TempDir(), t.TempDir()
+	// The file comes before the last argument ("-").
+	script := "#!/bin/sh\nwhile [ $# -gt 1 ]; do f=$1; shift; done\n" + `case "$(cat "$f")" in bad) exit 1;; slow) exec sleep 30;; esac` + "\ncat \"$f\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "pdftotext"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMPDIR", tmp)
+
+	for _, tc := range []struct {
+		name, body, want string
+		fails            bool
+	}{
+		{"Auszug.PDF", "  Zeile 1\n\f  Zeile 2\n\f", "  Zeile 1\n\n  Zeile 2\n\n", false},
+		{"a.docx", "x", "", false},
+		{"b.pdf", "bad", "", true},
+		{"c.pdf", "slow", "", true},
+	} {
+		s, _, uf := libFixture(t, tc.name, tc.body)
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		if tc.body != "slow" {
+			cancel()
+			ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		}
+		got, err := s.LayoutText(ctx, uf)
+		cancel()
+		if got != tc.want || (err != nil) != tc.fails {
+			t.Errorf("%s: %q, %v", tc.name, got, err)
+		}
+		if len(s.sem) != 0 {
+			t.Errorf("%s: parse slot kept", tc.name)
+		}
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+
+	s, _, uf := libFixture(t, "d.pdf", "x")
+	for range cap(s.sem) {
+		s.sem <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := s.LayoutText(ctx, uf); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("busy: %v", err)
 	}
 }

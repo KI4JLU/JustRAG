@@ -21,6 +21,9 @@ import (
 // test-stubbable.
 type CorpusChunkReader interface {
 	GetChunksByFileID(ctx context.Context, kbID, fileID string, dimensions int) ([]vector.FileChunkRow, error)
+	// GetLeafChunksByFileID is the same without RAPTOR summary rows; the
+	// topic agent inlines a file's own text only.
+	GetLeafChunksByFileID(ctx context.Context, kbID, fileID string, dimensions int) ([]vector.FileChunkRow, error)
 }
 
 // CorpusTableParams configures one corpus-table turn.

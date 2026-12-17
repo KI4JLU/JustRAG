@@ -1,8 +1,9 @@
+import { TopicFavoriteButton } from './TopicFavoriteButton';
 import {
-  Trash2, UserPlus, Globe, Pencil, FileText, MessageSquare, Loader2, User, Users, Lock, Settings, Star, Clock, RefreshCw,
+  Trash2, UserPlus, Globe, Pencil, FileText, Loader2, Users, Lock, Settings, Clock, RefreshCw,
 } from 'lucide-react';
 import {
-  ActionMenu, Badge, Button, Card, cardNeutralAccent, CardBand, CardContent, CardFooter, CardHairline, CardMetaItem, CardMetaLabel,
+  ActionMenu, Badge, Card, cardNeutralAccent, CardBand, CardContent, CardFooter, CardHairline, CardMetaItem, CardMetaLabel,
   CardMetaList, CardMetaValue, CardTitle, ScrollingText,
   SortableItemHandle, Tooltip, TooltipContent, TooltipTrigger, type ActionMenuItem,
 } from '@ki4jlu/design-system';
@@ -66,18 +67,45 @@ const VISIBILITY_TONE = { public: 'success', shared: 'primary', personal: 'neutr
 // only you (a lock).
 const VISIBILITY_ICON = { public: Globe, shared: Users, personal: Lock } as const;
 
-function VisibilityBadge({ kb, t }: { kb: KnowledgeBase; t: T }) {
+function VisibilityBadge({ kb, t, sharedBy }: { kb: KnowledgeBase; t: T; sharedBy?: string }) {
   const state = visibilityState(kb);
   const Icon = VISIBILITY_ICON[state];
+  // On a card of a topic somebody else shared: „Geteilt von {name}" in place
+  // of the member count, so the owner takes no meta line of its own. A long
+  // name is cut with an ellipsis; the full text is the tooltip.
+  const label = sharedBy ? t('visibilitySharedBy').replace('{name}', sharedBy) : visibilityBadge(kb, t);
   return (
-    // `shrink-0` (KI-843): in the card footer the chip group is the elastic
-    // half and wraps; the badge keeps its size at the right edge. The legacy
-    // badge rule sets no `flex-shrink`, so the utility is not shadowed.
-    <Badge tone={VISIBILITY_TONE[state]} className="home-view__badge ml-auto shrink-0">
-      <Icon size={10} aria-hidden="true" />
-      {visibilityBadge(kb, t)}
+    // In the card footer the chip group keeps its size; a „Geteilt von" badge
+    // takes the rest of the row and cuts the name (`min-w-0`), the other
+    // badges keep theirs (`shrink-0`). The
+    // legacy badge rule sets no `flex-shrink`, so the utility is not shadowed.
+    <Badge
+      tone={VISIBILITY_TONE[state]}
+      className={`home-view__badge ml-auto ${sharedBy ? 'min-w-0' : 'shrink-0'}`}
+      title={sharedBy ? label : undefined}
+      data-testid="kb-visibility-badge"
+    >
+      <Icon size={10} aria-hidden="true" className="shrink-0" />
+      {sharedBy ? <span className="min-w-0 truncate">{label}</span> : label}
     </Badge>
   );
+}
+
+/**
+ * „Genutzt": the caller's OWN last use (`myLastActivityAt`), „noch nie" when
+ * they never used the topic. Not `lastActivityAt` — that is everyone's, and on
+ * a shared topic it told a reader nothing about their own use.
+ */
+function kbUsedValue(kb: KnowledgeBase, language: Language, t: T): string {
+  return kb.myLastActivityAt ? formatRelativeCoarse(kb.myLastActivityAt, language) : t('kbCardNeverUsed');
+}
+
+/** Who shared a topic the caller does not own, or nothing (own and public topics). */
+function kbSharedBy(kb: KnowledgeBase, currentUserId: string | undefined, t: T): string | undefined {
+  // A global topic has no owner — „Öffentlich" on the badge says whose it is.
+  if (kb.userId === currentUserId || visibilityState(kb) !== 'shared') return undefined;
+  const fullName = `${kb.ownerFirstName || ''} ${kb.ownerLastName || ''}`.trim();
+  return fullName || kb.ownerUsername || t('unknownUser');
 }
 
 // A scent chip shows icon + count only; the full phrase ("36 Dateien") is the
@@ -98,36 +126,33 @@ function CountChip({ icon, n, label }: { icon: React.ReactNode; n: number; label
 }
 
 // KbCardChips is the compact metadata slice on each KB card (improvement #6):
-// up to two scent chips (files · messages) plus the processing chip while
-// files are being ingested. Lucide icons (#2), status tokens (#1).
+// the file scent chip. Files being ingested are a meta line („Wird
+// aktualisiert"), not a chip: the footer hides while the card is hovered, so a
+// chip's tooltip could not be reached, and its text did not fit beside a
+// badge at the narrowest track. Lucide icons (#2), status tokens (#1).
 //
 // NO FRESHNESS CHIP ANY MORE (developer mockup). Its information moved: in
 // the card it is the „Aktualisiert" meta line (`lastIngestedAt`, when content
 // was last successfully ingested — the chip showed the OLDEST file's date); in
 // the list row it is dropped, see the row below for why.
+// NO MESSAGE CHIP: `turnCount` counts every user's turns on every
+// surface, and readers took it for their own chats; the topic's usage is in
+// the KB settings section Feedback.
 /**
- * The card footer's chip group (KI-843): `min-w-0 flex-1 flex-wrap`, so it
- * takes the footer's width left of the badge and WRAPS rather than pushing the
- * badge out of the card. The list row shows its counts in columns instead.
+ * The card footer's chip group: `shrink-0`, one row, never wrapping — a
+ * „Geteilt von" badge beside it gives way instead and cuts the owner's name
+ * (see VisibilityBadge). It fits at the 280px track because every chip is an
+ * icon and a number (the `FooterInsideCardAtNarrowestTrack` and
+ * `LongOwnerNameKeepsChipsOnOneRow` stories). The list row shows its counts
+ * in columns instead.
  */
 function KbCardChips({ kb, t }: { kb: KnowledgeBase; t: T }) {
-  const processing = kb.processingFileCount ?? 0;
   const files = kb.fileCount ?? 0;
-  const messages = kb.turnCount ?? 0;
-  if (files === 0 && messages === 0 && processing === 0) return null;
+  if (files === 0) return null;
   return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-stack-sm">
+    <div className="flex shrink-0 items-center gap-stack-sm">
       {files > 0 && (
         <CountChip icon={<FileText size={12} aria-hidden="true" />} n={files} label={t('kbFilesChip').replace('{n}', String(files))} />
-      )}
-      {messages > 0 && (
-        <CountChip icon={<MessageSquare size={12} aria-hidden="true" />} n={messages} label={t('kbMessagesChip').replace('{n}', String(messages))} />
-      )}
-      {processing > 0 && (
-        <Badge tone="primary" className="home-view__chip">
-          <Loader2 size={12} className="animate-spin" aria-hidden="true" />
-          {t('kbProcessingChip').replace('{n}', String(processing))}
-        </Badge>
       )}
     </div>
   );
@@ -159,12 +184,12 @@ function MetaLine({ icon, label, value, testId, tone }: { icon: React.ReactNode;
 
 
 /**
- * The list view's columns: name (elastic), sources, chats, last activity,
+ * The list view's columns: name (elastic), sources, last activity,
  * sharing, star + menu. Shared by the rows and `KbListHeader`, so the labels
  * stand over their values. Below `md` the count and date columns drop out.
  */
 const KB_ROW_COLUMNS =
-  'grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_8rem_7.5rem_auto] [&>*:nth-child(2)]:max-md:hidden [&>*:nth-child(3)]:max-md:hidden [&>*:nth-child(4)]:max-md:hidden';
+  'grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_4.5rem_8rem_7.5rem_auto] [&>*:nth-child(2)]:max-md:hidden [&>*:nth-child(3)]:max-md:hidden';
 
 /**
  * The same columns with the caller's Berechtigung after the name („Geteiltes
@@ -172,7 +197,7 @@ const KB_ROW_COLUMNS =
  * the date drop out as above.
  */
 const KB_ROW_COLUMNS_WITH_ROLE =
-  'grid grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_8.5rem_4.5rem_4.5rem_8rem_7.5rem_auto] [&>*:nth-child(3)]:max-md:hidden [&>*:nth-child(4)]:max-md:hidden [&>*:nth-child(5)]:max-md:hidden';
+  'grid grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_8.5rem_4.5rem_8rem_7.5rem_auto] [&>*:nth-child(3)]:max-md:hidden [&>*:nth-child(4)]:max-md:hidden';
 
 /** The caller's Berechtigung on a topic as a card's meta line: „Du bist Admin". */
 function KbRoleMetaLine({ kb, t }: { kb: KnowledgeBase; t: T }) {
@@ -208,8 +233,7 @@ export function KbListHeader({ t, showRole = false }: { t: T; showRole?: boolean
       <span>{t('kbListColTopic')}</span>
       {showRole && <span className="text-right md:text-left">{t('kbListColAccess')}</span>}
       <span className="text-right">{t('kbListColSources')}</span>
-      <span className="text-right">{t('kbListColChats')}</span>
-      <span className="text-right">{t('kbListColLastActive')}</span>
+      <span className="text-right">{t('kbListColLastUsed')}</span>
       <span className="text-right">{t('kbListColSharing')}</span>
       <span className="w-14" />
     </div>
@@ -280,13 +304,11 @@ function kbCardActions({
       onSelect: e => onOpenSettings(kb, asMouse(e)),
     });
   }
-  // Owners delete the KB, everyone else only leaves it (useKbRemoval decides
-  // the request and asks first). Disabled while any removal is in flight.
-  // A global topic is left by unsubscribing (useKbRemoval sends exactly that);
-  // its label says so rather than „remove from my view".
-  const removeLabel = visibilityState(kb) === 'public'
-    ? t('unsubscribe')
-    : kb.myRole === 'owner' ? t('delete') : t('removeFromMyView');
+  // Deleting and leaving both need a kb_members row: a system admin who sees
+  // a topic without one (a staged public topic) has nothing to leave.
+  if (!kb.myRole) return items;
+  const removeLabel = (kb.isGlobal || kb.visibility === 'public' || kb.myRole !== 'owner')
+    ? t('leaveTopic') : t('delete');
   items.push({
     label: `${removeLabel}…`,
     icon: <Trash2 size={16} aria-hidden="true" />,
@@ -354,20 +376,13 @@ export function PrivateKbCard({
     />
   );
 
-  // The favorite toggle, on the card's banner and ahead of the row's title:
-  // filled while the topic is a favorite. Its label names what a click does.
-  const favoriteLabel = kb.isFavorite ? t('removeFavorite') : t('addFavorite');
-  const favoriteButton = (className: string, size: number) => (
-    <Button
-      variant="ghost"
-      size="icon"
+  const favoriteButton = (className: string) => (
+    <TopicFavoriteButton
+      t={t}
+      favorite={kb.isFavorite}
       className={className}
-      aria-label={favoriteLabel}
-      title={favoriteLabel}
-      onClick={(e) => { e.stopPropagation(); onToggleFavorite(kb, e); }}
-    >
-      <Star size={size} aria-hidden="true" fill={kb.isFavorite ? 'currentColor' : 'none'} />
-    </Button>
+      onClick={e => onToggleFavorite(kb, e)}
+    />
   );
 
   const nameButton = (
@@ -389,12 +404,11 @@ export function PrivateKbCard({
   /* THE LIST ROW (developer mockup „Hairline", Liste, 30.10.2026): a DS Card
      with the category's colour as its left edge and a faint tint from it
      (grey edge, no tint without a category); the name with the category pill
-     under it, then one column each for sources, chats, last activity and
+     under it, then one column each for sources, last activity and
      sharing, then the star and the ⋯ menu. The columns are `KB_ROW_COLUMNS`,
      which `KbListHeader` labels. */
   if (compact) {
     const files = kb.fileCount ?? 0;
-    const messages = kb.turnCount ?? 0;
     const processing = kb.processingFileCount ?? 0;
     return (
       <Card
@@ -421,15 +435,12 @@ export function PrivateKbCard({
             )
             : <CountChip icon={<FileText size={12} aria-hidden="true" />} n={files} label={t('kbFilesChip').replace('{n}', String(files))} />}
         </div>
-        <div className="flex justify-end">
-          <CountChip icon={<MessageSquare size={12} aria-hidden="true" />} n={messages} label={t('kbMessagesChip').replace('{n}', String(messages))} />
-        </div>
         <span className="truncate text-right text-sm text-on-surface-variant">
-          {formatRelativeCoarse(kb.lastActivityAt || kb.createdAt, language)}
+          {kbUsedValue(kb, language, t)}
         </span>
         <div className="flex justify-end"><VisibilityBadge kb={kb} t={t} /></div>
         <div className="flex items-center justify-end">
-          {favoriteButton('size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant', 16)}
+          {favoriteButton('size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant')}
           {menu}
         </div>
         {/* The drag grip, in the row's left padding beside the name. Last
@@ -478,7 +489,6 @@ export function PrivateKbCard({
             stays visible, since nothing would ever reveal it. */}
         {favoriteButton(
           `size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant${kb.isFavorite ? '' : ' opacity-0 transition-opacity focus-visible:opacity-100 group-hover/kb-card:opacity-100 [@media(hover:none)]:opacity-100'}`,
-          16,
         )}
         {menu}
       </CardBand>
@@ -493,7 +503,9 @@ export function PrivateKbCard({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <CardDescription text={kb.description?.trim() || t('kbHeaderDefault')} />
         <CardContent className={`flex flex-col pb-0 ${AT_REST_FADE}`}>
-          <CardMetaList className="mb-3 min-h-11">
+          {/* Three lines at most (role, Genutzt, Aktualisiert), reserved on
+              every card, so cards of every view have the same size. */}
+          <CardMetaList className="mb-3 min-h-14">
             {/* The meta block (KI-848, developer mockup): „Genutzt" (last use),
                 „Aktualisiert" (`lastIngestedAt`, the last successful ingest —
                 omitted while nothing has been ingested) and, for a topic somebody else owns, who shared it. Values
@@ -505,9 +517,18 @@ export function PrivateKbCard({
               testId="kb-meta-used"
               icon={<Clock aria-hidden="true" />}
               label={t('kbCardUsed')}
-              value={formatRelativeCoarse(kb.lastActivityAt || kb.createdAt, language)}
+              value={kbUsedValue(kb, language, t)}
             />
-            {kb.lastIngestedAt && (
+            {/* While files are being ingested, that replaces „Aktualisiert". */}
+            {(kb.processingFileCount ?? 0) > 0 ? (
+              <MetaLine
+                testId="kb-meta-processing"
+                tone="primary"
+                icon={<Loader2 aria-hidden="true" className="motion-safe:animate-spin" />}
+                label={t('kbCardUpdating')}
+                value={t(kb.processingFileCount === 1 ? 'kbCardUpdatingOne' : 'kbCardUpdatingMany').replace('{n}', String(kb.processingFileCount))}
+              />
+            ) : kb.lastIngestedAt && (
               <MetaLine
                 testId="kb-meta-updated"
                 icon={<RefreshCw aria-hidden="true" />}
@@ -515,31 +536,14 @@ export function PrivateKbCard({
                 value={formatRelativeCoarse(kb.lastIngestedAt, language)}
               />
             )}
-            {/* A global topic has no owner — „Öffentlich" on the badge says whose it is. */}
-            {kb.userId !== currentUserId && visibilityState(kb) !== 'public' && (() => {
-              const fullName = `${kb.ownerFirstName || ''} ${kb.ownerLastName || ''}`.trim();
-              const displayName = fullName || kb.ownerUsername || t('unknownUser');
-              // „von {name}": the words around the name are the muted label, the
-              // name is the bold value — one template, so translators keep the
-              // word order.
-              const [before, after = ''] = t('sharedBy').split('{name}');
-              return (
-                <MetaLine
-                  testId="kb-meta-owner"
-                  icon={<User aria-hidden="true" />}
-                  label={before.trim()}
-                  value={<>{displayName}{after}</>}
-                />
-              );
-            })()}
           </CardMetaList>
         </CardContent>
-        {/* Footer: scent chips left (wrapping when they do not fit), the
+        {/* Footer: scent chips left (one row, never wrapping), the
             visibility badge right — both inside the card at every width the
             grid renders (card KI-843). Hidden while the description shows. */}
         <CardFooter className={`justify-between ${AT_REST_FADE} group-focus-within/kb-card:pointer-events-none group-hover/kb-card:pointer-events-none`}>
           <KbCardChips kb={kb} t={t} />
-          <VisibilityBadge kb={kb} t={t} />
+          <VisibilityBadge kb={kb} t={t} sharedBy={kbSharedBy(kb, currentUserId, t)} />
         </CardFooter>
       </div>
     </Card>

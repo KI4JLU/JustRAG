@@ -179,6 +179,12 @@ type Adjustments struct {
 	Formality string  `json:"formality"`
 	Style     *string `json:"style"`
 	Tone      *string `json:"tone"`
+	// Format is what the text is written in, as the client detected it
+	// (plain, markdown, html, xml, latex, code); nil when it did not say.
+	Format *string `json:"format"`
+	// CodeLanguage names the programming language of a code text, nil when
+	// unknown.
+	CodeLanguage *string `json:"codeLanguage"`
 }
 
 func (a Adjustments) prompt() prompts.Adjustments {
@@ -188,6 +194,12 @@ func (a Adjustments) prompt() prompts.Adjustments {
 	}
 	if a.Tone != nil {
 		p.Tone = *a.Tone
+	}
+	if a.Format != nil {
+		p.Format = *a.Format
+	}
+	if a.CodeLanguage != nil && p.Format == "code" {
+		p.CodeLanguage = *a.CodeLanguage
 	}
 	return p
 }
@@ -204,6 +216,12 @@ func (a *Adjustments) validate() error {
 	}
 	if a.Tone != nil && !prompts.IsTranslatorTone(*a.Tone) {
 		return invalid("unknown tone")
+	}
+	if a.Format != nil && !prompts.IsTranslatorFormat(*a.Format) {
+		return invalid("unknown format")
+	}
+	if a.CodeLanguage != nil && !prompts.IsTranslatorCodeLanguage(*a.CodeLanguage) {
+		return invalid("unknown code language")
 	}
 	return nil
 }

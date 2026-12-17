@@ -100,9 +100,9 @@ func TestStoreAcceptance(t *testing.T) {
 
 	store := policyaccept.NewStore(pool)
 
-	at, err := store.AcceptedAt(ctx, userID, "v1")
-	if err != nil || at != nil {
-		t.Fatalf("AcceptedAt before accept = %v, %v; want nil, nil", at, err)
+	snap, err := store.Snapshot(ctx, userID)
+	if err != nil || snap.Version == nil || *snap.Version != "v1" || len(snap.Acceptances) != 0 {
+		t.Fatalf("Snapshot before accept = %+v, %v; want version v1, no acceptances", snap, err)
 	}
 
 	first, err := store.Accept(ctx, userID, "v1")
@@ -117,18 +117,27 @@ func TestStoreAcceptance(t *testing.T) {
 		t.Fatalf("repeat accept returned %v, want the first time %v", again, first)
 	}
 	setVersion(t, pool, strp(" v2 "))
-	if _, err := store.Accept(ctx, userID, "v2"); err != nil {
+	second, err := store.Accept(ctx, userID, "v2")
+	if err != nil {
 		t.Fatalf("Accept v2: %v", err)
+	}
+	snap, err = store.Snapshot(ctx, userID)
+	if err != nil || snap.Version == nil || *snap.Version != " v2 " {
+		t.Fatalf("Snapshot version = %+v, %v; want the stored \" v2 \"", snap.Version, err)
+	}
+	want := []policyaccept.Acceptance{{Version: "v2", AcceptedAt: second}, {Version: "v1", AcceptedAt: first}}
+	if len(snap.Acceptances) != len(want) {
+		t.Fatalf("Snapshot acceptances = %+v, want %+v", snap.Acceptances, want)
+	}
+	for i, a := range snap.Acceptances {
+		if a.Version != want[i].Version || !a.AcceptedAt.Equal(want[i].AcceptedAt) {
+			t.Fatalf("Snapshot acceptances = %+v, want newest first %+v", snap.Acceptances, want)
+		}
 	}
 
 	n := countRows(t, pool, userID)
 	if n != 2 {
 		t.Fatalf("rows = %d, want 2 (one per version)", n)
-	}
-
-	at, err = store.AcceptedAt(ctx, userID, "v1")
-	if err != nil || at == nil || !at.Equal(first) {
-		t.Fatalf("AcceptedAt v1 = %v, %v; want %v", at, err, first)
 	}
 
 	if _, err := pool.Exec(ctx, `DELETE FROM users WHERE id = $1::uuid`, userID); err != nil {
