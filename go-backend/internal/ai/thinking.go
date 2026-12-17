@@ -21,7 +21,8 @@ type thinkingOffKey struct{}
 // capped helpers of the chat path (condense, classifier, follow-ups, factcheck:
 // thinking spends their small output cap before the answer), and the helpers
 // that widen a search (hypothetical answer, alternative wordings, step-back
-// query: the search waits up to 15 s for each). The planners,
+// query: the search waits up to 15 s for each) and the correction of claims the
+// fact check flagged. The planners,
 // query rewriting and answer generation are left to think.
 //
 // Only a model whose chat_models entry is flagged as reasoning receives the

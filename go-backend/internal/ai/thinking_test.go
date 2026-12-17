@@ -124,6 +124,9 @@ func TestFastTierTasksTurnThinkingOff(t *testing.T) {
 		{"step-back query for the search", func(r *ConfigResolver) {
 			_, _ = GenerateStepBackQuery(ctx, r, "q", "", "de")
 		}, true},
+		{"correction of flagged claims", func(r *ConfigResolver) {
+			_, _ = RefineFlaggedClaims(ctx, r, "q", "answer", "src", []FlaggedClaim{{ClaimText: "c", Reason: "r"}}, prompts.RefineModeSurgical, "", "de", "")
+		}, true},
 		{"query rewriting is left to think", func(r *ConfigResolver) {
 			_, _ = RewriteQuery(ctx, r, "q", "", "de")
 		}, false},

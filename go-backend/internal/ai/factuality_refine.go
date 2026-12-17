@@ -98,7 +98,9 @@ func RefineFlaggedClaims(
 	sys := prompts.FactualityRefineSystemPrompt(lang, mode)
 	user := prompts.FactualityRefineUserPrompt(question, originalAnswer, sourcesBlock, promptClaims)
 
-	res, err := resolver.completionFn(ctx, user, sys, kbID, modelOverride)
+	// The claims and the reasons are given; thinking took most of the time the
+	// user waits for the corrected answer.
+	res, err := resolver.completionFn(WithoutThinking(ctx), user, sys, kbID, modelOverride)
 	if err != nil {
 		observability.RecordFactualityRefine("error")
 		logctx.From(ctx).Warn("factuality_refine: completion failed", "error", err, "mode", string(mode))
