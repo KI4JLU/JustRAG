@@ -32,6 +32,14 @@ const (
 // model must not see rendered chunks whose [n] markers Sources() lacks.
 const agentNoEvidenceText = "Keine relevanten Treffer in den Quellen des Themas."
 
+// filesOnlyInstruction follows the agent's instruction when its topic had
+// nothing for the question but the conversation has files.
+const filesOnlyInstruction = "\nThe attached knowledge base has nothing relevant to this question. Look in the attached files before you answer. If they do not answer it either, say that you found nothing in the knowledge base or in the files. Cite only [n] numbers that a tool result of this answer gives you."
+
+// filesGoneInstruction takes its place when the answer goes on after the files
+// can no longer be opened: not looking is not finding nothing.
+const filesGoneInstruction = "\nThe attached knowledge base has nothing relevant to this question, and the attached files cannot be opened any more. Use what was read from them before, and say that they are not available now."
+
 // agentToolBudgetExhaustedText is the result of an answer-time tool call
 // past the turn's cap.
 const agentToolBudgetExhaustedText = "Werkzeug-Budget für diese Antwort erschöpft: beantworte die Frage jetzt mit dem vorhandenen Kontext."
@@ -43,9 +51,12 @@ type FileCounter func(ctx context.Context, kbID string) (int, error)
 type AgentFlowDeps struct {
 	ResumeAnswer    bool
 	FileInstruction string
-	Instruction     string // agent definition; permits a direct answer without a retriever
-	Model           model.LLM
-	Retriever       *AgentRetriever
+	// HasFiles: the answer agent can open files the user attached. A topic
+	// without a hit is then no dead end.
+	HasFiles    bool
+	Instruction string // agent definition; permits a direct answer without a retriever
+	Model       model.LLM
+	Retriever   *AgentRetriever
 	// Tools are the allowlisted answer-time tools for this route.
 	Tools []tool.Tool
 	// FileCounter, when set, routes a KB with no files to no_files before
@@ -89,6 +100,9 @@ type ActionAvailability func(ctx context.Context, sc adkbridge.Scope, tool strin
 //	Start → retrieve ─found→ answer → sources
 //	                 └no_evidence|no_files→ suggest ⏸ → act ─web_answer→ web_answer
 //	                                                  └no_actions→ dead_end
+//
+// With HasFiles the answer comes next either way: the attached files can hold
+// what the topic does not.
 //
 // suggest pauses with the offered actions; the resume payload is act's
 // input. act ends the turn itself unless the user chose a web search.
@@ -135,7 +149,11 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chat: answer node: %w", err)
 	}
-	retrieve := agentRetrieveNode(retriever, deps.FileCounter)
+	filesOnly := ""
+	if deps.HasFiles {
+		filesOnly = deps.Instruction + filesOnlyInstruction
+	}
+	retrieve := agentRetrieveNode(retriever, deps.FileCounter, filesOnly)
 	sources := agentSourcesNode(retriever)
 
 	edges := workflow.Concat(
@@ -200,13 +218,18 @@ func deadEndEdges(retrieve workflow.Node, deps AgentFlowDeps) ([]workflow.Edge, 
 
 // agentRetrieveNode runs the production retrieval floor for the question
 // (the node input) and routes found / no_evidence / no_files. Its output is
-// the question, which the answer node receives as user content.
-func agentRetrieveNode(r *AgentRetriever, files FileCounter) workflow.Node {
+// the question, which the answer node receives as user content. With filesOnly,
+// a search without a hit is answered under that instruction.
+func agentRetrieveNode(r *AgentRetriever, files FileCounter, filesOnly string) workflow.Node {
 	return workflow.NewEmittingFunctionNode("retrieve",
 		func(ctx agent.Context, q string, emit func(*session.Event) error) (string, error) {
 			route, query, err := agentRetrieveRoute(ctx, r, files, q)
 			if err != nil {
 				return "", err
+			}
+			if filesOnly != "" && route != adkbridge.RouteFound {
+				r.answerWith(filesOnly)
+				route = adkbridge.RouteFound
 			}
 			ev := session.NewEvent(ctx, ctx.InvocationID())
 			ev.Routes = []string{route}
