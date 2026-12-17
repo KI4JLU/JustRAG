@@ -29,6 +29,12 @@ describe('subtitlesText', () => {
     );
   });
 
+  it('leaves the speakers out when their names are off („Sprechernamen“)', () => {
+    expect(subtitlesText(segments, 'srt', false)).toBe(
+      '1\n00:00:00,000 --> 00:00:04,500\nGuten Morgen.\n\n2\n00:00:04,500 --> 00:00:09,250\nWillkommen.\n',
+    );
+  });
+
   it('writes WebVTT: the header, no numbers, dots in the times', () => {
     expect(subtitlesText(segments, 'vtt')).toBe(
       'WEBVTT\n\n00:00:00.000 --> 00:00:04.500\nAnna: Guten Morgen.\n\n00:00:04.500 --> 00:00:09.250\nWillkommen.\n',

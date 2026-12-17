@@ -139,6 +139,18 @@ export interface TemplateInput {
   structure: TemplateBlock[];
 }
 
+/** A layout of the full transcript the user saved under a name (ki-chat's own „Formatierungen“). */
+export interface SavedFormat {
+  id: string;
+  name: string;
+  speakers: boolean;
+  timestamps: boolean;
+  avatars: boolean;
+  bubbles: boolean;
+  anonymize: boolean;
+  order: 'chronological' | 'speaker';
+}
+
 /** What the model wrote for a transcript by a template. */
 export interface Summary {
   /** The finished summary as Markdown. */
@@ -268,6 +280,14 @@ export interface TranscriptionApi {
    * `null`); nothing is stored. Absent while the server has no route for it: the button is then off.
    */
   previewTemplate?(structure: TemplateBlock[], transcriptId: string | null, signal?: AbortSignal): Promise<string[]>;
+  /**
+   * The user's own layouts of the full transcript (ki-chat: `/req/transcription/formats`). All three
+   * are absent while the server has no route for them: the presets work, saving one's own is off.
+   */
+  listFormats?(signal?: AbortSignal): Promise<SavedFormat[]>;
+  /** Saves a layout under a name — a new one, or (with `id`) a change of one; answers with it. */
+  saveFormat?(format: Omit<SavedFormat, 'id'> & { id?: string }): Promise<SavedFormat>;
+  deleteFormat?(id: string): Promise<void>;
   /** The job's audio, for the player; the session's header goes with the request. */
   fetchAudio(id: string, signal?: AbortSignal): Promise<Blob>;
   /** Also answers when the job is gone already. */

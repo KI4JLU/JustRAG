@@ -22,6 +22,7 @@ import { ResultSkeleton } from './TranscriptionSkeletons';
 import type { Segment, TranscriptFile, TranscriptionApi } from './types';
 import { usePlayerLabels } from './usePlayerLabels';
 import { useSummary } from './useSummary';
+import { useTranscriptFormat } from './useTranscriptFormat';
 import { useTranscriptionResult } from './useTranscriptionResult';
 
 export interface ResultViewProps {
@@ -117,6 +118,7 @@ function ReadyResult({ api, tab, transcriptId, name, language, files, segments, 
   const blocks = useMemo(() => buildBlocks(segments), [segments]);
   // Kept here, not in the Export tab, so a summary stays when the tab changes.
   const summary = useSummary(api, transcriptId);
+  const formatting = useTranscriptFormat(api);
   // The transcript's length: its files' after each other.
   const duration = files.reduce((sum, file) => sum + file.duration, 0);
   // The files as the player plays them, one after the other on one time line.
@@ -221,7 +223,9 @@ function ReadyResult({ api, tab, transcriptId, name, language, files, segments, 
           segments={segments}
           blocks={blocks}
           speakerName={speakerName}
+          colorOf={colorOf}
           summary={summary}
+          formatting={formatting}
         />
       </TabsContent>
     </>

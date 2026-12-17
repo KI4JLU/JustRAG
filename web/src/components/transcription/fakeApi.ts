@@ -10,6 +10,7 @@ import {
   type Job,
   type JobCreate,
   type JobResult,
+  type SavedFormat,
   type SpeakerCount,
   type Summary,
   type Template,
@@ -123,6 +124,8 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
   const answersPerStage = options.answersPerStage ?? 2;
   const summaryMs = options.summaryMs ?? 900;
   const templates = new Map(FAKE_TEMPLATES.map((template) => [template.id, template]));
+  // The user's own layouts of the full transcript, in memory.
+  const formats = new Map<string, SavedFormat>();
   const jobs = new Map<string, Job>((options.jobs ?? []).map((job) => [job.id, job]));
   const answers = new Map<string, number>();
   /** The voices' colours each job was created with (voice id → key), in the order of the voices. */
@@ -333,6 +336,21 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
         participants: speakersOf(transcript.result.segments),
         duration: `${Math.floor(length / 60)} Min.`,
       });
+    },
+
+    async listFormats() {
+      return [...formats.values()];
+    },
+
+    async saveFormat(input) {
+      const id = input.id ?? `format-${formats.size + 1}`;
+      const saved = { ...input, id };
+      formats.set(id, saved);
+      return saved;
+    },
+
+    async deleteFormat(id) {
+      formats.delete(id);
     },
 
     async previewTemplate(structure, transcriptId, signal) {
