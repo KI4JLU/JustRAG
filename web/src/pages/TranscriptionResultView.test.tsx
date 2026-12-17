@@ -329,13 +329,20 @@ describe('TranscriptionResultView: the Export tab', () => {
   /** Chooses a document in the list of the tab (the summary starts it). */
   const choose = (name: RegExp) => userEvent.click(screen.getByRole('button', { name }));
 
-  it('starts with the full text as Word, the preview being the record it is made from', async () => {
+  /** The full text's statements in the preview, as cards (the Atlas proposal). */
+  const statements = () => within(screen.getByRole('list', { name: 'transcriptionExportFull' })).getAllByRole('listitem');
+
+  // ORACLE: the Atlas proposal and ki-chat's „Dialog (Standard)“ — a card per statement with the speaker's
+  // name and its time over the text; the formatting named on its strip.
+  it('starts with the full text as Word, in the default formatting: a card per statement, named and timed', async () => {
     const downloads = captureDownloads();
     await openExport();
     await choose(/transcriptionExportFull/);
-    const preview = screen.getByLabelText('transcriptionExportPreview');
-    // A line with the time and the speaker, the text under it.
-    expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen und herzlich willkommen/);
+    expect(screen.getByRole('button', { name: /transcriptionFormatPreset_dialog/ })).toBeInTheDocument();
+    const first = statements()[0]!;
+    expect(first).toHaveTextContent('Frau Becker');
+    expect(first).toHaveTextContent('[00:00:00]');
+    expect(first).toHaveTextContent(/Guten Morgen und herzlich willkommen/);
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
     await waitFor(() => expect(downloads.names).toEqual(['Sitzung.docx']));
     expect(downloads.blobs.at(-1)?.type).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
@@ -352,16 +359,15 @@ describe('TranscriptionResultView: the Export tab', () => {
     expect(downloads.blobs.at(-1)?.type).toBe('application/pdf');
 
     await pickFormat('Markdown');
-    const preview = screen.getByLabelText('transcriptionExportPreview');
-    expect(preview.textContent).toMatch(/^# Sitzung\n\n\*\*Frau Becker\*\* \[00:00:00\]\n\nGuten Morgen/);
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
     await waitFor(() => expect(downloads.names).toEqual(['Sitzung.pdf', 'Sitzung.md']));
+    expect(await readBlob(downloads.blobs.at(-1)!)).toMatch(/^# Sitzung\n\n\*\*Frau Becker\*\* \[00:00:00\]\n\nGuten Morgen/);
 
+    // ki-chat's record: the time and the speaker as a head line, the text under it.
     await pickFormat('TXT');
-    expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker: Guten Morgen/);
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
     await waitFor(() => expect(downloads.names).toEqual(['Sitzung.pdf', 'Sitzung.md', 'Sitzung.txt']));
-    expect(await readBlob(downloads.blobs.at(-1)!)).toBe(preview.textContent);
+    expect(await readBlob(downloads.blobs.at(-1)!)).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen/);
   });
 
   it('makes subtitles in SRT from the segments, and in WebVTT when chosen', async () => {
@@ -383,12 +389,28 @@ describe('TranscriptionResultView: the Export tab', () => {
     await waitFor(() => expect(downloads.names).toEqual(['Sitzung.srt', 'Sitzung.vtt']));
   });
 
+  // ORACLE: the Atlas proposal — „Sprechernamen“ in a strip under the subtitles' preview title, on at first.
+  it('writes the subtitles with or without the speakers, as „Sprechernamen“ says', async () => {
+    await openExport();
+    await userEvent.click(screen.getByRole('button', { name: /transcriptionExportSubtitles/ }));
+    const names = screen.getByRole('checkbox', { name: 'transcriptionFormatSpeakers' });
+    expect(names).toBeChecked();
+    const preview = screen.getByLabelText('transcriptionExportPreview');
+    expect(preview.textContent).toContain('Frau Becker: Guten Morgen');
+    await userEvent.click(names);
+    expect(preview.textContent).not.toContain('Frau Becker:');
+    expect(preview.textContent).toMatch(/^1\n00:00:00,000 --> 00:00:07,500\nGuten Morgen/);
+  });
+
   it('offers the raw data as JSON only, with the file, its language and the segments', async () => {
     const downloads = captureDownloads();
     await openExport();
     await userEvent.click(screen.getByRole('button', { name: /transcriptionExportRaw/ }));
-    // One format: nothing to choose.
-    expect(screen.queryByRole('button', { name: 'transcriptionExportChooseFormat' })).toBeNull();
+    // One format, still shown in the row the chevron opens (the Atlas proposal), chosen.
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportChooseFormat' }));
+    const formats = screen.getByRole('group', { name: 'transcriptionExportChooseFormat' });
+    expect(within(formats).getAllByRole('button').map((b) => b.textContent)).toEqual(['JSON']);
+    expect(within(formats).getByRole('button', { name: 'JSON' })).toHaveAttribute('aria-pressed', 'true');
     const data = JSON.parse(screen.getByLabelText('transcriptionExportPreview').textContent ?? '') as {
       filename: string;
       language: string;
@@ -401,13 +423,79 @@ describe('TranscriptionResultView: the Export tab', () => {
     await waitFor(() => expect(downloads.names).toEqual(['Sitzung.json']));
   });
 
-  it('copies what the preview shows and says so', async () => {
+  it('copies the full text as its formatting lays it out, and says so', async () => {
     await openExport();
     await choose(/transcriptionExportFull/);
-    const text = screen.getByLabelText('transcriptionExportPreview').textContent;
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportCopy' }));
-    expect(copyToClipboard).toHaveBeenCalledWith(text);
+    expect(String(copyToClipboard.mock.calls.at(-1)?.[0])).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen/);
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('transcriptionCopied'));
+  });
+
+  describe('the formatting', () => {
+    async function adjust(apiOverride?: Partial<TranscriptionApi>) {
+      renderResult({}, 'job-1', apiOverride);
+      await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
+      await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewExport' }));
+      await choose(/transcriptionExportFull/);
+      await userEvent.click(screen.getByRole('button', { name: /transcriptionFormatPreset_dialog/ }));
+      expect(screen.getByRole('heading', { name: 'transcriptionFormatEditorTitle' })).toBeInTheDocument();
+    }
+    const back = () => userEvent.click(screen.getByRole('button', { name: 'transcriptionFormatBack' }));
+    const copied = async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportCopy' }));
+      return String(copyToClipboard.mock.calls.at(-1)?.[0]);
+    };
+
+    // ORACLE: ki-chat's presets (ExportManager.js): „Lesefassung“ names without times, „Mit Zeitcodes“ times
+    // without names, „Nur Fließtext“ neither; the one in use is marked.
+    it('lays the text out by a preset, on screen and in the copy', async () => {
+      await adjust();
+      expect(screen.getByRole('button', { name: /transcriptionFormatPreset_dialog/, pressed: true })).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: /transcriptionFormatPreset_reading/ }));
+      await back();
+      expect(screen.getByRole('button', { name: /transcriptionFormatPreset_reading/ })).toBeInTheDocument();
+      expect(await copied()).toMatch(/^Frau Becker:\nGuten Morgen/);
+
+      await userEvent.click(screen.getByRole('button', { name: /transcriptionFormatPreset_reading/ }));
+      await userEvent.click(screen.getByRole('button', { name: /transcriptionFormatPreset_timecodes/ }));
+      await back();
+      expect(await copied()).toMatch(/^\[00:00:00\]:\nGuten Morgen/);
+
+      await userEvent.click(screen.getByRole('button', { name: /transcriptionFormatPreset_timecodes/ }));
+      await userEvent.click(screen.getByRole('button', { name: /transcriptionFormatPreset_plain/ }));
+      await back();
+      expect(await copied()).toMatch(/^Guten Morgen/);
+    });
+
+    it('anonymises the speakers, groups them, and leaves one out — a custom formatting', async () => {
+      await adjust();
+      await userEvent.click(screen.getByRole('switch', { name: 'transcriptionFormatAnonymize' }));
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionFormatOrderSpeaker' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Herr Aydin', pressed: true }));
+      expect(screen.getByRole('button', { name: 'Herr Aydin', pressed: false })).toBeInTheDocument();
+      await back();
+      expect(screen.getByRole('button', { name: /transcriptionFormatCustom/ })).toBeInTheDocument();
+      const text = await copied();
+      // Grouped (ki-chat): the speaker over all their statements, each with its own time.
+      expect(text).toMatch(/^transcriptionFormatAnonymous:\n\[00:00:00\] Guten Morgen/);
+      expect(text).not.toContain('Herr Aydin');
+      expect(text).not.toContain('Frau Becker');
+    });
+
+    it('saves the formatting as one\u2019s own where the server keeps it, and offers it off elsewhere', async () => {
+      await adjust();
+      await userEvent.type(screen.getByRole('textbox', { name: 'transcriptionFormatName' }), 'Mein Protokoll');
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionFormatSave' }));
+      expect(await screen.findByRole('button', { name: 'Mein Protokoll' })).toBeInTheDocument();
+      expect(toastMock.success).toHaveBeenCalledWith('transcriptionFormatSaved');
+    });
+
+    it('offers saving one\u2019s own off, and says why, while the server cannot keep it', async () => {
+      await adjust({ listFormats: undefined, saveFormat: undefined, deleteFormat: undefined });
+      const save = screen.getByRole('button', { name: 'transcriptionFormatSave' });
+      expect(save).toBeDisabled();
+      expect(save).toHaveAccessibleDescription('transcriptionFormatSaveSoon');
+    });
   });
 });
 

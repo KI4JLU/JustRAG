@@ -1,12 +1,14 @@
 import { useId, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronUp, ClosedCaption, Code, Copy, Download, MessagesSquare, RefreshCw, Summary } from 'lucide-react';
+import { ChevronDown, ChevronRight, ChevronUp, ClosedCaption, Code, Copy, Download, MessagesSquare, RefreshCw, SlidersHorizontal, Summary } from 'lucide-react';
 import {
   Alert,
   AlertAction,
   AlertDescription,
   Button,
   ButtonGroup,
+  ButtonGroupSeparator,
   Card,
+  Checkbox,
   CardStrip,
   Eyebrow,
   Grid,
@@ -17,6 +19,7 @@ import {
   ItemDescription,
   ItemMedia,
   ItemTitle,
+  Label,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -25,13 +28,17 @@ import { copyToClipboard } from '../../utils/clipboard';
 import { blockTitle, type SpeakerBlock } from './blocks';
 import { documentDocx, documentPdf, markdownPlainText } from './exportDocuments';
 import { jsonText, subtitlesText } from './exportFormats';
-import { downloadBlob, fileNameWith, recordText, transcriptMarkdown, transcriptText } from './exportText';
+import { downloadBlob, fileNameWith } from './exportText';
+import { FormatEditor } from './FormatEditor';
+import { FormattedTranscript } from './FormattedTranscript';
+import { formatBlocks, formattedMarkdown, formattedText } from './transcriptFormat';
 import { SummaryPane } from './SummaryPane';
 import { TemplateEditor } from './TemplateEditor';
 import { TemplatePicker } from './TemplatePicker';
 import { newTemplateDraft, templateDraft, type TemplateDraft } from './templateDraft';
 import type { Segment } from './types';
 import type { SummaryController } from './useSummary';
+import type { FormatController } from './useTranscriptFormat';
 
 type DocumentId = 'summary' | 'full' | 'subtitles' | 'raw';
 type ExportFormat = 'docx' | 'pdf' | 'markdown' | 'txt' | 'srt' | 'vtt' | 'json';
@@ -82,8 +89,12 @@ export interface ExportPanelProps {
   segments: readonly Segment[];
   blocks: readonly SpeakerBlock[];
   speakerName: (block: SpeakerBlock) => string;
+  /** The speaker's colour, as a CSS colour (`speakerColor`). */
+  colorOf: (block: SpeakerBlock) => string;
   /** The summary of this result: its templates and what the model wrote. */
   summary: SummaryController;
+  /** The full transcript's layout (ki-chat's „Formatierung“). */
+  formatting: FormatController;
   /**
    * The example before the user has a transcript (`/transcription/export`, the Atlas proposal): a notice
    * over the preview, „(Beispiel)" in its title, the summary offered but not written, and no download
@@ -129,7 +140,19 @@ const DOCUMENT_KEYS: Record<DocumentId, string> = {
  * summary, which starts the tab, is written by a model from a template (`SummaryPane`) and saved
  * like the full text.
  */
-export function ExportPanel({ filename, language, duration, segments, blocks, speakerName, summary, sample = false, onAddAudio }: ExportPanelProps) {
+export function ExportPanel({
+  filename,
+  language,
+  duration,
+  segments,
+  blocks,
+  speakerName,
+  colorOf,
+  summary,
+  formatting,
+  sample = false,
+  onAddAudio,
+}: ExportPanelProps) {
   const { t, language: uiLanguage } = useTheme();
   const toast = useToast();
   const { showConfirm } = useModalContext();
@@ -143,6 +166,11 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
   const [choosingTemplate, setChoosingTemplate] = useState(false);
   // „Neue Vorlage“ / „Anpassen“: the editor takes the whole tab until the template is saved or left.
   const [editing, setEditing] = useState<TemplateDraft | null>(null);
+  // „Ändern“ on the full text's formatting: „Formatierung anpassen“ takes the whole tab until left.
+  const [adjustingFormat, setAdjustingFormat] = useState(false);
+  // „Sprechernamen" over the subtitles: the speaker before each cue, or the words alone.
+  const [subtitleNames, setSubtitleNames] = useState(true);
+  const subtitleNamesId = useId();
   const format = formats[document];
   const title = blockTitle(filename);
 
@@ -170,15 +198,18 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
     if (confirmed) summary.generate();
   };
 
+  // The full text as its formatting lays it out: the preview, and what its files and the copy are made from.
+  const formatted = formatBlocks(blocks, formatting.format, speakerName, (n) => t('transcriptionFormatAnonymous').replace('{n}', String(n)));
+  const formatName = formatting.own?.name ?? (formatting.preset ? t(`transcriptionFormatPreset_${formatting.preset}`) : t('transcriptionFormatCustom'));
+
   /** What the preview shows and the copy takes: the text of the document in the chosen format. */
   const preview = (() => {
     if (document === 'summary') return format === 'txt' ? markdownPlainText(summaryMarkdown) : summaryMarkdown;
-    if (document === 'subtitles') return subtitlesText(segments, format === 'vtt' ? 'vtt' : 'srt');
+    if (document === 'subtitles') return subtitlesText(segments, format === 'vtt' ? 'vtt' : 'srt', subtitleNames);
     if (document === 'raw') return jsonText({ filename, language, duration }, segments);
-    if (format === 'markdown') return transcriptMarkdown(title, blocks, speakerName);
-    if (format === 'txt') return transcriptText(blocks, speakerName);
-    // Word and PDF are formatted files: their preview is the record they are made from.
-    return recordText(blocks, speakerName);
+    if (format === 'markdown') return formattedMarkdown(title, formatted);
+    // TXT, and the record Word and PDF are made from (a block's head line is set bold there).
+    return formattedText(formatted);
   })();
 
   /** The file of the chosen format: Word and PDF are made on demand, the others are the preview. */
@@ -234,6 +265,18 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
   );
 
   const options = FORMATS[document];
+
+  if (adjustingFormat) {
+    return (
+      <FormatEditor
+        formatting={formatting}
+        blocks={blocks}
+        speakerName={speakerName}
+        colorOf={colorOf}
+        onBack={() => setAdjustingFormat(false)}
+      />
+    );
+  }
 
   if (editing) {
     // What the placeholders stand for in the editor's preview: this transcript's own facts.
@@ -357,15 +400,57 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
         </CardStrip>
         {document === 'summary' ? (
           <SummaryPane controller={summary} onChangeTemplate={() => setChoosingTemplate(true)} sample={sample} />
+        ) : document === 'full' ? (
+          <>
+            {/* The Atlas proposal: the formatting as the summary's template — a framed button on the tinted
+                strip, „Ändern“ opening „Formatierung anpassen“. */}
+            <CardStrip tone="muted" className="flex flex-col gap-2">
+              <Eyebrow tone="muted">{t('transcriptionFormatLabel')}</Eyebrow>
+              <Button type="button" variant="outline" className="w-full justify-start" onClick={() => setAdjustingFormat(true)}>
+                <SlidersHorizontal aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
+                <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold">{formatName}</span>
+                <span className="flex shrink-0 items-center gap-1 text-sm text-primary">
+                  {t('transcriptionTemplateChange')}
+                  <ChevronRight aria-hidden="true" className="size-4" />
+                </span>
+              </Button>
+            </CardStrip>
+            <div
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region must take the keyboard focus to be scrolled by it
+              tabIndex={0}
+              role="region"
+              aria-label={t('transcriptionExportPreview')}
+              className="min-h-0 flex-1 overflow-auto p-6"
+            >
+              <FormattedTranscript blocks={formatted} format={formatting.format} colorOf={colorOf} />
+            </div>
+          </>
         ) : (
-          <pre
-            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region must take the keyboard focus to be scrolled by it
-            tabIndex={0}
-            aria-label={t('transcriptionExportPreview')}
-            className="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-6 font-mono text-sm text-on-surface"
-          >
-            {preview}
-          </pre>
+          <>
+            {document === 'subtitles' && (
+              // The Atlas proposal: a strip under the preview's title with the subtitles' one choice.
+              <CardStrip tone="muted" className="flex flex-wrap items-center gap-6 py-3.5">
+                <span className="inline-flex items-center gap-2.5">
+                  <Checkbox
+                    id={subtitleNamesId}
+                    checked={subtitleNames}
+                    onCheckedChange={(next) => setSubtitleNames(next === true)}
+                  />
+                  <Label htmlFor={subtitleNamesId} className="cursor-pointer text-sm font-normal text-on-surface">
+                    {t('transcriptionFormatSpeakers')}
+                  </Label>
+                </span>
+              </CardStrip>
+            )}
+            <pre
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region must take the keyboard focus to be scrolled by it
+              tabIndex={0}
+              aria-label={t('transcriptionExportPreview')}
+              className="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-6 font-mono text-sm text-on-surface"
+            >
+              {preview}
+            </pre>
+          </>
         )}
         <CardStrip divider="top" tone="muted" className="mt-auto flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -378,7 +463,7 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
               summary.summary === null && <span className="text-xs text-on-surface-variant">{t('transcriptionSummaryNotCreated')}</span>
             )}
           </div>
-          {options.length > 1 && formatsOpen && (
+          {formatsOpen && (
             // The formats of the document, one pick each (DS Button `chip`, `aria-pressed`); the preview
             // follows the choice, on the example too.
             <div id={formatsId} role="group" aria-label={t('transcriptionExportChooseFormat')} className="flex flex-wrap gap-2">
@@ -403,19 +488,21 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
                 <Download aria-hidden="true" className="size-4" />
                 {t('transcriptionExportDownload').replace('{format}', FORMAT_LABELS[format])}
               </Button>
-              {options.length > 1 && (
-                // Opens and closes the row of formats above (a disclosure: `aria-expanded`, `aria-controls`).
-                <Button
-                  type="button"
-                  size="icon"
-                  aria-label={t('transcriptionExportChooseFormat')}
-                  aria-expanded={formatsOpen}
-                  aria-controls={formatsOpen ? formatsId : undefined}
-                  onClick={() => setFormatsOpen((open) => !open)}
-                >
-                  {formatsOpen ? <ChevronUp aria-hidden="true" className="size-4" /> : <ChevronDown aria-hidden="true" className="size-4" />}
-                </Button>
-              )}
+              {/* The Atlas proposal: a thin rule in the text colour, then the 44px chevron — for every document,
+                  so the row of formats shows what a file is made as, even when there is one (JSON). */}
+              <ButtonGroupSeparator className="bg-on-primary/30" />
+              {/* Opens and closes the row of formats above (a disclosure: `aria-expanded`, `aria-controls`). */}
+              <Button
+                type="button"
+                size="icon"
+                className="w-11"
+                aria-label={t('transcriptionExportChooseFormat')}
+                aria-expanded={formatsOpen}
+                aria-controls={formatsOpen ? formatsId : undefined}
+                onClick={() => setFormatsOpen((open) => !open)}
+              >
+                {formatsOpen ? <ChevronUp aria-hidden="true" className="size-4" /> : <ChevronDown aria-hidden="true" className="size-4" />}
+              </Button>
             </ButtonGroup>
             <Button type="button" variant="outline" size="control" disabled={sample || preview === ''} onClick={() => void copy()}>
               <Copy aria-hidden="true" className="size-4" />

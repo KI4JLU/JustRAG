@@ -209,10 +209,11 @@ export const ExportTab: Story = {
   play: async ({ canvas }) => {
     await canvas.findByRole('list', { name: 'Transkript' });
     await userEvent.click(canvas.getByRole('tab', { name: 'Export' }));
-    // The summary starts the tab; the full text next, as Word: its preview is the record it is made from.
+    // The summary starts the tab; the full text next, as Word: a card per statement, its formatting named above.
     await userEvent.click(canvas.getByRole('button', { name: /Volltext-Transkript/ }));
-    const preview = await canvas.findByLabelText('Vorschau', { selector: 'pre' });
-    await expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen/);
+    await expect(canvas.getByRole('button', { name: /Dialog \(Standard\)/ })).toBeInTheDocument();
+    const statements = within(canvas.getByRole('list', { name: 'Volltext-Transkript' })).getAllByRole('listitem');
+    await expect(statements[0]).toHaveTextContent(/Frau Becker\s*\[00:00:00\]\s*Guten Morgen/);
     await expect(canvas.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeEnabled();
 
     // PDF from the row of formats the chevron beside the button shows.
@@ -220,6 +221,7 @@ export const ExportTab: Story = {
     await expect(await canvas.findByRole('button', { name: 'Als PDF herunterladen' })).toBeInTheDocument();
 
     await userEvent.click(canvas.getByRole('button', { name: /Untertitel/ }));
+    const preview = await canvas.findByLabelText('Vorschau', { selector: 'pre' });
     await waitFor(() => expect(preview.textContent).toMatch(/^1\n00:00:00,000 --> 00:00:07,500/));
     await expect(canvas.getByRole('button', { name: 'Als SRT herunterladen' })).toBeInTheDocument();
 
@@ -251,5 +253,21 @@ export const Summary: Story = {
     // One bold word per section of the template (three sections).
     await expect(await canvas.findAllByText('Evaluation', { selector: 'strong' }, { timeout: 5000 })).toHaveLength(3);
     await expect(canvas.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeEnabled();
+  },
+};
+
+/** „Formatierung anpassen“ (the Atlas proposal, ki-chat): presets, switches, order, speakers, and the text as it then looks. */
+export const Formatting: Story = {
+  play: async ({ canvas }) => {
+    await canvas.findByRole('list', { name: 'Transkript' });
+    await userEvent.click(canvas.getByRole('tab', { name: 'Export' }));
+    await userEvent.click(canvas.getByRole('button', { name: /Volltext-Transkript/ }));
+    await userEvent.click(canvas.getByRole('button', { name: /Dialog \(Standard\)/ }));
+    await expect(canvas.getByRole('heading', { name: 'Formatierung anpassen' })).toBeInTheDocument();
+    // „Lesefassung“: names, no times — the preview beside it follows at once.
+    await userEvent.click(canvas.getByRole('button', { name: /Lesefassung/ }));
+    const statements = within(canvas.getByRole('list', { name: 'Volltext-Transkript' })).getAllByRole('listitem');
+    await expect(statements[0]).toHaveTextContent('Frau Becker');
+    await expect(statements[0]).not.toHaveTextContent('[00:00:00]');
   },
 };

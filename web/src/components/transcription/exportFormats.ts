@@ -26,13 +26,14 @@ export const vttTime = (seconds: number): string => clock(seconds, '.');
  * Subtitles from the segments, one cue each. A named speaker leads the cue (`Anna: text`); a
  * segment without text is left out, and the cues are numbered by what is left.
  */
-export function subtitlesText(segments: readonly Segment[], format: SubtitleFormat): string {
+export function subtitlesText(segments: readonly Segment[], format: SubtitleFormat, names = true): string {
   const time = format === 'srt' ? srtTime : vttTime;
   const cues = segments
     .filter((segment) => segment.text.trim() !== '')
     .map((segment) => {
       const end = segment.end > segment.start ? segment.end : segment.start + MIN_CUE_SECONDS;
-      const text = segment.speaker?.trim() ? `${segment.speaker.trim()}: ${segment.text.trim()}` : segment.text.trim();
+      // „Sprechernamen" (the Atlas proposal): the speaker before the words, or the words alone.
+      const text = names && segment.speaker?.trim() ? `${segment.speaker.trim()}: ${segment.text.trim()}` : segment.text.trim();
       return { start: segment.start, end, text };
     });
   if (format === 'srt') {
