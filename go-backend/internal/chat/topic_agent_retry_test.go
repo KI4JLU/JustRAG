@@ -191,6 +191,10 @@ func shownText(t *testing.T, out string) string {
 	return text
 }
 
+// notePad is a preamble longer than topicAgentPreambleLimit, so it streams
+// before the call that follows it.
+var notePad = strings.Repeat("Ich prüfe die Quellen gründlich und vergleiche die Angaben. ", 8)
+
 // A preamble stays in front of the normal answer, without the numbers of
 // sources that answer does not have; the model is asked as on any normal turn.
 func TestQuestionTurnWithPreambleFallsBack(t *testing.T) {
@@ -201,14 +205,16 @@ func TestQuestionTurnWithPreambleFallsBack(t *testing.T) {
 		turns [][]ai.StreamChunk
 		want  string
 	}{
-		"plain":               {[][]ai.StreamChunk{say("Ich suche weiter."), emptyTurn(), emptyTurn()}, "Ich suche weiter."},
-		"cites later sources": {[][]ai.StreamChunk{searchTurn(), say("Laut [1, 4] und [4] fehlt etwas [2]."), emptyTurn(), emptyTurn()}, "Laut [1] und fehlt etwas [2]."},
+		"plain":               {[][]ai.StreamChunk{say(notePad + "Ich suche weiter."), emptyTurn(), emptyTurn()}, notePad + "Ich suche weiter.\n\n"},
+		"cites later sources": {[][]ai.StreamChunk{searchTurn(), say(notePad + "Laut [1, 4] und [4] fehlt etwas [2]."), emptyTurn(), emptyTurn()}, notePad + "Laut [1] und fehlt etwas [2].\n\n"},
+		// Held text that a call follows never reaches the screen.
+		"short preamble is dropped": {[][]ai.StreamChunk{say("Ich suche weiter."), emptyTurn(), emptyTurn()}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()}, c.turns...)
 			out := tw.send(t, sendMessageRequest{Message: simpleQuestion})
 			ans := storedAnswer(t, tw.h.store)
-			if want := c.want + "\n\nStandard answer [1]."; ans.Content != want || shownText(t, out) != want || len(ans.Sources) != 3 {
+			if want := c.want + "Standard answer [1]."; ans.Content != want || shownText(t, out) != want || len(ans.Sources) != 3 {
 				t.Errorf("stored %q, shown %q with %d sources, want %q", ans.Content, shownText(t, out), len(ans.Sources), want)
 			}
 			if answerBody(t, tw) != answerBody(t, off) || strings.Contains(out, `"error"`) {
@@ -373,8 +379,8 @@ func TestQuestionTurnSurvivesAHangingModelCall(t *testing.T) {
 	}
 }
 
-// Endless tool arguments next to a preamble: cut by size, and the answer
-// follows the preamble after a blank line.
+// Endless tool arguments next to a preamble: cut by size. A short preamble is
+// dropped; one past the limit stays, the answer follows after a blank line.
 func TestQuestionTurnCutsHugeToolArguments(t *testing.T) {
 	huge := []ai.StreamChunk{{Content: "Ich suche."},
 		{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "c", Name: "kb_search", Arguments: strings.Repeat("x", topicAgentMaxToolArgBytes+1)}}},
@@ -384,8 +390,14 @@ func TestQuestionTurnCutsHugeToolArguments(t *testing.T) {
 	p.Questions = true
 	var rec topicRecorder
 	res, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
-	if got := strings.Join(rec.content, ""); err != nil || got != "Ich suche.\n\nOk." || res.ToolCalls != 0 {
+	if got := strings.Join(rec.content, ""); err != nil || got != "Ok." || res.ToolCalls != 0 {
 		t.Errorf("err = %v, content = %q, %d tool calls", err, got, res.ToolCalls)
+	}
+	long := append([]ai.StreamChunk{{Content: notePad}}, huge[1:]...)
+	fc = &agentFakeClient{turns: [][]ai.StreamChunk{long, agentTextTurn("Ok.")}}
+	rec = topicRecorder{}
+	if _, err = topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(), p, rec.onContent, rec.onStep); err != nil || strings.Join(rec.content, "") != notePad+"\n\nOk." {
+		t.Errorf("long preamble: err = %v, content = %q", err, rec.content)
 	}
 
 	// Document mode has no such limit.
@@ -451,10 +463,11 @@ func TestQuestionTurnEndlessFirstReply(t *testing.T) {
 		loop  ai.StreamChunk
 		want  string // "" = the turn ends with an error
 	}{
-		"preamble, then tool arguments": {[]ai.StreamChunk{{Content: "Ich suche weiter."}}, arg, "Ich suche weiter.\n\nRetry answer [1]."},
-		"tool arguments":                {nil, arg, "Retry answer [1]."},
-		"newlines":                      {nil, ai.StreamChunk{Content: "\n"}, "Retry answer [1]."},
-		"half an answer, then nothing":  {[]ai.StreamChunk{{Content: "Der Satz beträgt"}}, thought, ""},
+		"preamble, then tool arguments":      {[]ai.StreamChunk{{Content: "Ich suche weiter."}}, arg, "Retry answer [1]."},
+		"long preamble, then tool arguments": {[]ai.StreamChunk{{Content: notePad}}, arg, notePad + "\n\nRetry answer [1]."},
+		"tool arguments":                     {nil, arg, "Retry answer [1]."},
+		"newlines":                           {nil, ai.StreamChunk{Content: "\n"}, "Retry answer [1]."},
+		"half an answer, then nothing":       {[]ai.StreamChunk{{Content: "Der Satz beträgt"}}, thought, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()})
@@ -607,7 +620,7 @@ func (s *settledAnswers) SettleTurnAnswer(_ context.Context, _ pgx.Tx, _ string,
 // The fallback of an async turn commits the normal answer, and the snapshot a
 // reconnecting client gets is the same text.
 func TestQuestionFallbackInAnAsyncTurn(t *testing.T) {
-	preamble := append([]ai.StreamChunk{{Content: "Siehe [4]."}}, topicToolTurn("call-2", "calculator", `{"expression":"1"}`)...)
+	preamble := append([]ai.StreamChunk{{Content: notePad + "Siehe [4]."}}, topicToolTurn("call-2", "calculator", `{"expression":"1"}`)...)
 	tw, _, _ := questionWiring(t, topicWiringOpts{reg: laterHits()}, searchTurn(), preamble, emptyTurn(), emptyTurn())
 	ctx, cancel := context.WithTimeout(kbaccess.WithAccess(auth.WithUser(context.Background(), &auth.Claims{ID: "user1", Role: "user"}),
 		&kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: "kb1", Sources: kbaccess.SourcePermissions{ViewerSeeCitations: true}}, Role: kbaccess.RoleView}), 10*time.Second)
@@ -620,7 +633,7 @@ func TestQuestionFallbackInAnAsyncTurn(t *testing.T) {
 	if err != nil || len(store.answers) != 1 {
 		t.Fatalf("err = %v, %d answers", err, len(store.answers))
 	}
-	const want = "Siehe.\n\nStandard answer [1]."
+	want := notePad + "Siehe.\n\nStandard answer [1]."
 	if got := store.answers[0]; got.Content != want || len(got.Sources) != 3 || shown() != want {
 		t.Errorf("committed %q with %d sources, shown %q", got.Content, len(got.Sources), shown())
 	}
@@ -655,7 +668,7 @@ func TestPlainRetryAsksForTheAnswer(t *testing.T) {
 // A normal answer that is empty, too, is no answer: the turn ends with an
 // error and stores nothing, with or without a preamble on the screen.
 func TestQuestionFallbackWithoutTextFails(t *testing.T) {
-	preamble := append([]ai.StreamChunk{{Content: "Ich suche weiter."}}, searchTurn()...)
+	preamble := append([]ai.StreamChunk{{Content: notePad}}, searchTurn()...)
 	for name, turns := range map[string][][]ai.StreamChunk{
 		"no preamble": {emptyTurn(), emptyTurn()},
 		"preamble":    {preamble, emptyTurn(), emptyTurn()},

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"google.golang.org/adk/v2/agent"
@@ -171,8 +172,15 @@ const (
 	topicAgentResultCap   = 16 << 10
 	topicAgentResultFrame = 512
 	topicAgentChunkFrame  = 64
-	topicAgentApp         = "topic_agent"
-	topicAgentName        = "topic_agent"
+	// topicAgentPreambleLimit is how many runes of a question turn's response
+	// are held back before they stream. A model writes notes ("I check the
+	// sources first") before a tool call in the same response; held text that a
+	// call follows is dropped, so the notes never reach the answer. A real
+	// answer is past the limit within a sentence or two, or ends without a
+	// call, and streams from there on.
+	topicAgentPreambleLimit = 400
+	topicAgentApp           = "topic_agent"
+	topicAgentName          = "topic_agent"
 	// topicAgentStepsSpentText is the result of a tool call past the budget of
 	// steps or calls (the tool does not run).
 	topicAgentStepsSpentText = "Step budget spent: answer now with what you have."
@@ -291,19 +299,51 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		content(text)
 	}
+	// A question turn holds the start of each response back (see
+	// topicAgentPreambleLimit). A document turn writes at once.
+	var held strings.Builder
+	heldRunes := 0
+	released := false // the current response passed the limit and streams
+	endHold := func(keep bool) {
+		text := held.String()
+		held.Reset()
+		heldRunes, released = 0, false
+		if keep && text != "" {
+			write(text)
+		}
+	}
+	emit := func(text string) {
+		if !p.Questions || released {
+			write(text)
+			return
+		}
+		held.WriteString(text)
+		if heldRunes += utf8.RuneCountInString(text); heldRunes > topicAgentPreambleLimit {
+			text = held.String()
+			held.Reset()
+			released = true
+			write(text)
+		}
+	}
 	show := func(c *genai.Content, partial bool) {
 		text := answerText(c)
 		if partial {
 			if text != "" {
 				streamed = true
-				write(text)
+				emit(text)
 			}
 			return
 		}
 		// The final response repeats what its partials streamed; only a
 		// response without partials is shown from it.
 		if !streamed && text != "" {
-			write(text)
+			emit(text)
+		}
+		if p.Questions {
+			// Held text that a call follows is a preamble: dropped, it counts
+			// as never written. In the final retry the calls are ignored, so
+			// the text is the answer.
+			endHold(retrying || !hasFunctionCall(c))
 		}
 		// Text written next to tool calls (a preamble) is set off from the
 		// next response's text by a blank line, emitted only before more
@@ -328,6 +368,11 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		show(ev.Content, ev.Partial)
 	}
+	// Held text of a response that did not end: kept only when the reply was
+	// cut in its answer (it is the answer's start, as it was when it streamed);
+	// otherwise it is dropped, a preamble before a call that never came whole,
+	// or the start of a turn that fails and shows no half answer.
+	endHold(runErr == nil || errors.Is(runErr, adkbridge.ErrAnswerCut))
 	// Only on a question turn. A reply cut in its answer is not asked for again:
 	// a second answer would follow half of the first.
 	cut := errors.Is(runErr, adkbridge.ErrStreamCut) && !errors.Is(runErr, adkbridge.ErrAnswerCut)
@@ -359,6 +404,8 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 					show(resp.Content, resp.Partial)
 				}
 			}
+			// In the retry, text next to a cut call is the answer.
+			endHold(retryErr == nil || errors.Is(retryErr, adkbridge.ErrStreamCut))
 			if errors.Is(retryErr, adkbridge.ErrStreamCut) && !errors.Is(retryErr, adkbridge.ErrAnswerCut) {
 				// Without text it counts as empty. With text it was cut in a
 				// tool call, which does not count here.
