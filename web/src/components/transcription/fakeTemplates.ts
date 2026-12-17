@@ -12,12 +12,10 @@ export const FAKE_TEMPLATES: Template[] = [
     name: 'Standard-Protokoll',
     description: 'Das standardmäßige HAWKI-Ergebnisprotokoll.',
     builtIn: true,
+    // The Atlas proposal's library: „Zusammenfassung · To-dos".
     structure: [
-      {
-        type: 'section',
-        heading: '',
-        instruction: 'Erstelle ein professionelles Ergebnisprotokoll mit Thema, Teilnehmern, Kernaussagen, Beschlüssen und offenen Punkten.',
-      },
+      { type: 'section', heading: 'Zusammenfassung', instruction: 'Fasse das Gespräch in einem professionellen Ergebnisprotokoll zusammen.' },
+      { type: 'section', heading: 'To-dos', instruction: 'Liste die offenen Punkte mit verantwortlicher Person.' },
     ],
   },
   {
@@ -61,27 +59,17 @@ export const FAKE_TEMPLATES: Template[] = [
     ],
   },
   {
-    id: 'mein-interview-format',
-    name: 'Mein Interview-Format',
-    description: 'Benutzerdefiniertes Format für strukturierte Interviews.',
-    builtIn: true,
-    structure: [
-      { type: 'heading', level: 1, text: '{{title}}' },
-      { type: 'text', text: 'Datum: {{date}} · {{participants}}' },
-      { type: 'section', heading: 'Zusammenfassung', instruction: 'Fasse das Gespräch in 3–4 Sätzen zusammen.' },
-      { type: 'section', heading: 'Wichtigste Entscheidungen', instruction: 'Liste alle Entscheidungen als Stichpunkte.' },
-      { type: 'section', heading: 'Offene Aufgaben', instruction: 'Extrahiere To-dos mit verantwortlicher Person.' },
-    ],
-  },
-  {
     id: 'eigene-vorlage',
-    name: 'Vorlesung kurz',
-    description: 'Meine Vorlage für Vorlesungsmitschriften.',
+    // The Atlas proposal's example of an own template.
+    name: 'Mein Sitzungsprotokoll',
+    description: 'Meine Vorlage für Sitzungsprotokolle.',
     builtIn: false,
     structure: [
       { type: 'heading', level: 1, text: '{{title}}' },
-      { type: 'section', heading: 'Thema', instruction: 'Nenne das Thema der Vorlesung in einem Satz.' },
-      { type: 'section', heading: 'Begriffe', instruction: 'Liste die eingeführten Fachbegriffe mit einer kurzen Erklärung.' },
+      { type: 'text', text: 'Datum: {{date}} · {{participants}}' },
+      { type: 'section', heading: 'Zusammenfassung', instruction: 'Fasse die Sitzung in 3–4 Sätzen zusammen.' },
+      { type: 'section', heading: 'Entscheidungen', instruction: 'Liste die getroffenen Entscheidungen als Stichpunkte.' },
+      { type: 'section', heading: 'Aufgaben', instruction: 'Liste die Aufgaben mit verantwortlicher Person.' },
     ],
   },
 ];

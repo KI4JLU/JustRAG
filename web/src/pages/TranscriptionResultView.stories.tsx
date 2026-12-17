@@ -197,7 +197,14 @@ export const NotFound: Story = {
   },
 };
 
-/** The Export tab: what to export, its preview, the download; the format is chosen on the button. */
+/** Chooses a format in the row the chevron beside the download shows, opening the row when it is shut. */
+async function chooseFormat(canvas: ReturnType<typeof within>, name: string): Promise<void> {
+  const chevron = canvas.getByRole('button', { name: 'Format wählen' });
+  if (chevron.getAttribute('aria-expanded') !== 'true') await userEvent.click(chevron);
+  await userEvent.click(within(canvas.getByRole('group', { name: 'Format wählen' })).getByRole('button', { name }));
+}
+
+/** The Export tab: what to export, its preview, the download; the format is chosen beside the button. */
 export const ExportTab: Story = {
   play: async ({ canvas }) => {
     await canvas.findByRole('list', { name: 'Transkript' });
@@ -208,18 +215,16 @@ export const ExportTab: Story = {
     await expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen/);
     await expect(canvas.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeEnabled();
 
-    // PDF from the menu of the button.
-    await userEvent.click(canvas.getByRole('button', { name: 'Format wählen' }));
-    await userEvent.click(await within(document.body).findByRole('menuitemradio', { name: 'PDF' }));
+    // PDF from the row of formats the chevron beside the button shows.
+    await chooseFormat(canvas, 'PDF');
     await expect(await canvas.findByRole('button', { name: 'Als PDF herunterladen' })).toBeInTheDocument();
 
     await userEvent.click(canvas.getByRole('button', { name: /Untertitel/ }));
     await waitFor(() => expect(preview.textContent).toMatch(/^1\n00:00:00,000 --> 00:00:07,500/));
     await expect(canvas.getByRole('button', { name: 'Als SRT herunterladen' })).toBeInTheDocument();
 
-    // WebVTT from the same menu.
-    await userEvent.click(canvas.getByRole('button', { name: 'Format wählen' }));
-    await userEvent.click(await within(document.body).findByRole('menuitemradio', { name: 'WebVTT' }));
+    // WebVTT from the same row.
+    await chooseFormat(canvas, 'WebVTT');
     await waitFor(() => expect(preview.textContent).toMatch(/^WEBVTT\n\n00:00:00\.000 --> 00:00:07\.500/));
     await expect(canvas.getByRole('button', { name: 'Als WebVTT herunterladen' })).toBeInTheDocument();
 
@@ -239,8 +244,8 @@ export const Summary: Story = {
     await userEvent.click(await canvas.findByRole('button', { name: /Standard-Protokoll/ }));
     // „Ändern“ opens the templates in the place of the preview: the card of one and its „Verwenden“.
     await expect(await canvas.findByRole('heading', { name: 'Vorlage wählen' })).toBeInTheDocument();
-    await userEvent.click(canvas.getByRole('button', { name: 'Vorlage Mein Interview-Format verwenden' }));
-    await expect(await canvas.findByText('Wichtigste Entscheidungen')).toBeInTheDocument();
+    await userEvent.click(canvas.getByRole('button', { name: 'Vorlage Meeting-Protokoll verwenden' }));
+    await expect(await canvas.findByText('Beschlüsse')).toBeInTheDocument();
 
     await userEvent.click(canvas.getByRole('button', { name: 'Zusammenfassung erstellen' }));
     // One bold word per section of the template (three sections).

@@ -65,6 +65,13 @@ describe('the translation routes', () => {
     expect(match('/translator')).toEqual({ view: 'translator' });
   });
 
+  // Oracle: docs/ui-views.md — `/transcription/export` is the export on an example, a fixed path
+  // matched before a transcript's id; a transcript's own export keeps its id in front.
+  it('matches the example export before a transcript of that name', () => {
+    expect(match('/transcription/export')).toEqual({ view: 'transcription-export' });
+    expect(match('/transcription/group-1/export')).toEqual({ view: 'transcription-result', transcriptId: 'group-1', tab: 'export' });
+  });
+
   it('matches a glossary invite link and hands over its token', () => {
     expect(match('/join-glossary/AbCdEf0123456789AbCdEf0123456789AbCdEf012'))
       .toEqual({ view: 'join-glossary', token: 'AbCdEf0123456789AbCdEf0123456789AbCdEf012' });

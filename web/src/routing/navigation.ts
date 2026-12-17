@@ -8,7 +8,7 @@ import { fromShortId, toShortId } from './shortId';
 export type PageView =
   | 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator'
   | 'terms' | 'privacy' | 'accessibility' | 'changelog'
-  | 'notifications' | 'transcription';
+  | 'notifications' | 'transcription' | 'transcription-export';
 
 /** The views of one transcript, each its own URL: the preview is the plain path, the others a segment after it. */
 export type TranscriptionTab = 'preview' | 'edit' | 'export';
@@ -86,6 +86,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/join-glossary/$token': return { view: 'join-glossary', token: params.token };
     case '/notifications': return { view: 'notifications' };
     case '/transcription': return { view: 'transcription' };
+    case '/transcription/export': return { view: 'transcription-export' };
     case '/transcription/$transcriptId':
     case '/transcription/$transcriptId/edit':
     case '/transcription/$transcriptId/export':
@@ -161,6 +162,7 @@ export function useAppNavigate(): AppNavigate {
       case 'translator': void navigate({ to: '/translator', replace }); return;
       case 'notifications': void navigate({ to: '/notifications', replace }); return;
       case 'transcription': void navigate({ to: '/transcription', replace }); return;
+      case 'transcription-export': void navigate({ to: '/transcription/export', replace }); return;
       case 'transcription-result': {
         const params = { transcriptId: target.transcriptId };
         if (target.tab === 'edit') void navigate({ to: '/transcription/$transcriptId/edit', params, replace });

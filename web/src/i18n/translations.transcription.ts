@@ -356,14 +356,53 @@ export const transcriptionTranslations = {
         en: 'Will be written by your template “{name}”.',
     },
     transcriptionSummaryCreate: { de: 'Zusammenfassung erstellen', en: 'Create summary' },
-    transcriptionSummaryRecreate: { de: 'Neu erstellen', en: 'Create again' },
+    transcriptionSummaryRecreate: { de: 'Neu generieren', en: 'Generate again' },
     transcriptionSummaryWillContain: { de: 'Das wird erstellt', en: 'What will be made' },
-    transcriptionSummaryWorking: { de: 'Die Zusammenfassung wird erstellt …', en: 'Writing the summary…' },
+    transcriptionSummaryWorking: { de: 'Zusammenfassung wird erstellt', en: 'Writing the summary' },
+    transcriptionSummaryWorkingHint: {
+        de: 'Je nach Länge des Transkripts dauert das einen Moment.',
+        en: 'Depending on the length of the transcript, this takes a moment.',
+    },
     transcriptionSummaryFailed: {
         de: 'Die Zusammenfassung konnte nicht erstellt werden. Bitte versuche es erneut.',
         en: 'The summary could not be made. Please try again.',
     },
     transcriptionSummaryNotCreated: { de: 'Zusammenfassung noch nicht erstellt', en: 'Summary not created yet' },
+    // The button at the end of the preview's title (the Atlas proposal): writes a finished summary again.
+    transcriptionPreviewRefresh: { de: 'Vorschau aktualisieren', en: 'Refresh preview' },
+    transcriptionSummaryRegenerate: { de: 'Zusammenfassung neu generieren', en: 'Generate the summary again' },
+    transcriptionSummaryRegenerateTitle: { de: 'Zusammenfassung neu generieren?', en: 'Generate the summary again?' },
+    transcriptionSummaryRegenerateConfirm: {
+        de: 'Die Zusammenfassung (erstellt {time}) wird durch eine neue nach der Vorlage „{name}“ ersetzt. Das lässt sich nicht rückgängig machen.',
+        en: 'The summary (made {time}) is replaced by a new one from the template “{name}”. This cannot be undone.',
+    },
+    transcriptionSummaryRegenerateAction: { de: 'Neu generieren', en: 'Generate again' },
+    // The Export tab before the user has a transcript (`/transcription/export`): an example, as in the Atlas proposal.
+    transcriptionExportDescription: {
+        de: 'Exportiere das Transkript als Zusammenfassung, Volltext, Untertitel oder Rohdaten.',
+        en: 'Export the transcript as a summary, full text, subtitles or raw data.',
+    },
+    transcriptionSampleTitle: { de: 'Beispielinhalt.', en: 'Example content.' },
+    transcriptionSampleNotice: {
+        de: 'Du hast noch keine Audiodatei, darum zeigt die Vorschau ein Beispieltranskript. Vorlagen und Formatierungen, die du jetzt anlegst, gelten für alle künftigen Transkripte.',
+        en: 'You have no audio file yet, so the preview shows an example transcript. Templates and formatting you set up now apply to all future transcripts.',
+    },
+    transcriptionSampleAddAudio: { de: 'Audio hinzufügen', en: 'Add audio' },
+    transcriptionSamplePreview: { de: 'Vorschau · {document} (Beispiel)', en: 'Preview · {document} (example)' },
+    transcriptionSampleDownloadLater: {
+        de: 'Herunterladen ist möglich, sobald ein Transkript existiert',
+        en: 'You can download once a transcript exists',
+    },
+    transcriptionSampleSummaryHint: {
+        de: 'Mit dem Beispieltranskript nach deiner Vorlage „{name}“ – so siehst du, was die Vorlage erzeugt.',
+        en: 'From the example transcript with your template “{name}” – so you see what the template makes.',
+    },
+    transcriptionSampleSummaryCaption: { de: 'Beispiel · wird nicht gespeichert', en: 'Example · not saved' },
+    transcriptionSampleSummaryCreate: { de: 'Beispiel-Zusammenfassung erstellen', en: 'Create example summary' },
+    transcriptionSampleSummarySoon: {
+        de: 'Die Beispiel-Zusammenfassung ist bald verfügbar.',
+        en: 'The example summary will be available soon.',
+    },
     transcriptionExportFull: { de: 'Volltext-Transkript', en: 'Full transcript' },
     transcriptionExportFullHint: { de: 'Wort für Wort, mit Sprechern', en: 'Word for word, with speakers' },
     transcriptionExportSubtitles: { de: 'Untertitel', en: 'Subtitles' },
