@@ -262,6 +262,12 @@ export interface TranscriptionApi {
    * summary is then offered but off.
    */
   createSampleSummary?(templateId: string, signal?: AbortSignal): Promise<Summary>;
+  /**
+   * „Vorschau testen" in the template editor: what the model writes for each AI section of a template
+   * not yet saved, in order, from an excerpt of the transcript (of the Export tab's example when
+   * `null`); nothing is stored. Absent while the server has no route for it: the button is then off.
+   */
+  previewTemplate?(structure: TemplateBlock[], transcriptId: string | null, signal?: AbortSignal): Promise<string[]>;
   /** The job's audio, for the player; the session's header goes with the request. */
   fetchAudio(id: string, signal?: AbortSignal): Promise<Blob>;
   /** Also answers when the job is gone already. */

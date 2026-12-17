@@ -669,11 +669,46 @@ describe('TranscriptionResultView: the summary', () => {
       expect(screen.getByRole('heading', { name: 'transcriptionTemplateEditorTitle' })).toBeInTheDocument();
       expect(nameField()).toHaveValue('transcriptionTemplateNewName');
       expect(blockItems()).toHaveLength(3);
-      // The preview: the transcript's own title in the heading, and what the section is told to write.
+      // The preview: the transcript's own title in the heading, and the section not written yet (ki-chat).
       expect(screen.getByRole('heading', { name: 'Sitzung', level: 1 })).toBeInTheDocument();
-      expect(screen.getByText('transcriptionTemplateModelWrites')).toBeInTheDocument();
+      expect(screen.getByText('transcriptionTemplateNotGenerated')).toBeInTheDocument();
       // The picker is gone while editing.
       expect(screen.queryByRole('heading', { name: 'transcriptionTemplateDialogTitle' })).toBeNull();
+    });
+
+    // ORACLE: ki-chat's template editor — „Vorschau testen" fills each AI section of the preview with what the
+    // model writes from an excerpt (here the fake server's text), under the notice that it is a test.
+    it('tests the preview: each AI section filled in, after a wait', async () => {
+      await openNew();
+      expect(screen.getByText('transcriptionTemplatePreviewNotice')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplatePreviewTest' }));
+      expect(await screen.findByText(/hier steht, was das Modell dazu im Gespräch gefunden hat/)).toBeInTheDocument();
+      expect(screen.queryByText('transcriptionTemplateNotGenerated')).toBeNull();
+      // Writing one section again is not there yet: its ↻ is off.
+      expect(screen.getByRole('button', { name: 'transcriptionTemplateRegenerateSection' })).toBeDisabled();
+    });
+
+    it('offers the test preview off, and says why, while the server cannot write it', async () => {
+      renderResult({ summaryMs: 5 }, 'job-1', { previewTemplate: undefined });
+      await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
+      await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewExport' }));
+      await change();
+      await userEvent.click(screen.getByText('transcriptionTemplateNew').closest('button')!);
+      const test = screen.getByRole('button', { name: 'transcriptionTemplatePreviewTest' });
+      expect(test).toBeDisabled();
+      expect(test).toHaveAccessibleDescription('transcriptionTemplatePreviewSoon');
+      // Instead of a note to click it, each section says what it is told to write.
+      expect(screen.getByText('transcriptionTemplateModelWrites')).toBeInTheDocument();
+      expect(screen.queryByText('transcriptionTemplateNotGenerated')).toBeNull();
+    });
+
+    it('drops a tested section once its instruction changes: it no longer says what the draft writes', async () => {
+      await openNew();
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplatePreviewTest' }));
+      await screen.findByText(/hier steht, was das Modell dazu im Gespräch gefunden hat/);
+      await userEvent.type(screen.getByRole('textbox', { name: 'transcriptionTemplateInstruction' }), ' Kurz.');
+      expect(screen.queryByText(/hier steht, was das Modell dazu im Gespräch gefunden hat/)).toBeNull();
+      expect(screen.getByText('transcriptionTemplateNotGenerated')).toBeInTheDocument();
     });
 
     it('saves it as the template in use, and the tab shows the summary of it', async () => {
@@ -718,6 +753,14 @@ describe('TranscriptionResultView: the summary', () => {
       expect(within(blockItems()[0]!).getByRole('button', { name: /transcriptionTemplateMoveUp/ })).toBeDisabled();
       await userEvent.click(within(blockItems()[2]!).getByRole('button', { name: /transcriptionTemplateRemoveBlock/ }));
       expect(blockItems()).toHaveLength(3);
+    });
+
+    // ORACLE: the Atlas proposal — each block card has a grip (⠿) to drag it, beside its arrows.
+    it('gives every block a grip to drag it by, named after the block', async () => {
+      await openNew();
+      for (const item of blockItems()) {
+        expect(within(item).getByRole('button', { name: /^transcriptionTemplateDrag: / })).toBeInTheDocument();
+      }
     });
 
     it('puts a fact at the cursor of the field last used', async () => {
