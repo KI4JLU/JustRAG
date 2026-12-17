@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { recordedDuration } from './recordedDuration';
 import { useAudioRecorder } from './useAudioRecorder';
 
 // ORACLES: the browser's events written out (a track that ends, a recorder that stops with one chunk);
@@ -56,6 +57,31 @@ describe('useAudioRecorder', () => {
     const file = onInterrupted.mock.calls[0][0] as File;
     expect(file.name).toMatch(/^Aufnahme .+\.webm$/);
     expect(trackStop).toHaveBeenCalled();
+  });
+
+  // ORACLE: the clock the recorder reads (`performance.now`, 0 at the start, 4.5 s when stop is asked) — a
+  // browser's WebM names no length, so the player needs this one. The browser reports the stop later (here
+  // 3.5 s later): that wait is not recorded audio.
+  it('remembers how long the recording is, for the player of a file that names no length', async () => {
+    let clock = 1000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    class LateRecorder extends FakeRecorder {
+      override stop() {
+        clock = 9000;
+        super.stop();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', LateRecorder);
+    const { result } = renderHook(() => useAudioRecorder((at) => `Aufnahme ${at}`));
+    await act(() => result.current.start());
+    clock = 5500;
+    let file: File | null = null;
+    await act(async () => {
+      file = await result.current.stop();
+    });
+    expect(recordedDuration(file)).toBeCloseTo(4.5);
+    expect(recordedDuration(new File(['x'], 'other.mp3'))).toBeUndefined();
+    now.mockRestore();
   });
 
   it('only says it was interrupted when the microphone ends while nothing records', async () => {
