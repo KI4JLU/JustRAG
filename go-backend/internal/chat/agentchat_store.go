@@ -48,8 +48,16 @@ func bindAgentKB(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, chatID stri
 	if bound != "" {
 		return errAgentKBMismatch
 	}
-	_, err = tx.Exec(ctx, `UPDATE chats SET kb_id = $2 WHERE id = $1`, chatID, sc.KBID)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE chats SET kb_id = $2 WHERE id = $1`, chatID, sc.KBID); err != nil {
+		return fmt.Errorf("bind agent thread: %w", err)
+	}
+	// The usage trigger (migration 0141) counts a chat on insert, when this one
+	// had no topic. Its earlier messages stay uncounted: they were not about it.
+	if _, err := tx.Exec(ctx, `INSERT INTO kb_usage_daily (kb_id, day, chats) VALUES ($1, now()::date, 1)
+		ON CONFLICT (kb_id, day) DO UPDATE SET chats = kb_usage_daily.chats + 1`, sc.KBID); err != nil {
+		return fmt.Errorf("count agent thread for its topic: %w", err)
+	}
+	return nil
 }
 
 // GetAgentChats returns an owner's history for one agent, including threads

@@ -490,9 +490,9 @@ function AuthenticatedAppInner() {
     onOpenTopic: searchNav.openTopic,
     onOpenSource: (source) => { void searchNav.openSource(source); },
     onOpenChat: target => {
-      if (target.type === 'agent') {
-        if (agent) navigateTo({ view: 'chat', chatId: target.chatId });
-      } else void searchNav.openChat(target);
+      // The search lists an agent chat only where it opens, also read-only.
+      if (target.type === 'agent') navigateTo({ view: 'chat', chatId: target.chatId });
+      else void searchNav.openChat(target);
     },
     // The topic first, then its settings: `?topic=` sits on the topic's URL,
     // and a navigation to another topic drops it (see useTopicSettings).
