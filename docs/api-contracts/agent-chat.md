@@ -98,7 +98,15 @@ returns 409 `message_anchor_changed`; a refused request changes nothing. Indepen
 - The new turn continues the failed run: its finished calls, their sources and numbers, and the files it handed over
   stay, in the model's history and in the steps. The text it had begun is dropped, and the failed answer is removed once the new turn is admitted.
 - A call without a result gets an error result that says it was interrupted. A sub-agent that had ended before its
-  siblings keeps its result. A run that had finished no call is asked its question again.
+  siblings keeps its result. A run that had finished no call, and no step of a sub-agent, is asked its question again.
+- A sub-agent that was still working saves its messages (without thinking) and every finished call as it goes. The
+  result of an interrupted `Agent` call names a `resume` value: `Agent` with it goes on from there. So does any
+  sub-agent call with the same task, which is the only way for a plugin's `delegate_` tools; a plugin sub-agent only goes
+  on in the plugin revision it started in. A general-purpose sub-agent has new step and tool limits; a
+  plugin sub-agent counts on, as its steps count per chat. It needs the tool's usual approval again.
+  Its finished steps stay under the interrupted call, the new ones are under the new call.
+- The saved rows are no part of the agent log. They outlive a pause and a failed run, and go when the answer is
+  written, the turn is stopped or the chat gets a new question.
 - The turn has a new time budget and new tool caps; the chat's step count goes on. `agent_worked` counts all attempts.
 - The agent log records `agent.retry` with the failed run's `reason` and `continued`.
 - A failed or stopped answer also shows the sources and files it had, as far as the server could save them.

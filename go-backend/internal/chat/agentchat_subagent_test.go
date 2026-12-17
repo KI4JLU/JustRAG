@@ -91,7 +91,7 @@ func TestAgentToolRefusals(t *testing.T) {
 	props := &agentChatProps{agent: &def, subagents: newSubagentTurn(nil, "", nil, web)}
 	tl := (&AgentChatHandler{}).agentToolFor(props, nil, web, []tool.Tool{namedTool("web_search", adkbridge.ApprovalAlways)})
 	var started int
-	tl.start = func(agent.Context, string) (map[string]any, error) {
+	tl.start = func(agent.Context, string, string) (map[string]any, error) {
 		started++
 		return map[string]any{"result": "ok"}, nil
 	}

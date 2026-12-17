@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
@@ -72,6 +73,7 @@ type subagentTurn struct {
 	allowance *subagentAllowance
 	slots     chan struct{}
 	web       *agentWebTurn // the main agent's: the source book
+	progress  *turnProgress // nil saves nothing for a retry
 }
 
 // newSubagentTurn keeps its counts in web's, which a pause checkpoints.
@@ -103,6 +105,16 @@ type subagentRun struct {
 	// plugin and commit name a plugin sub-agent's revision.
 	plugin, commit string
 	steps          *callSteps // nil for a plugin sub-agent, which has its own limit
+	// sources are the topic sources it found, nil for a plugin sub-agent.
+	sources *subagentSources
+	// resume names the interrupted call whose work it goes on with, "" for
+	// one that had the same prompt, if there is one.
+	resume string
+	work   *subagentWork
+	// mu guards what follows: calls of one response end in parallel.
+	mu sync.Mutex
+	// ended are the calls whose outcome is a step already.
+	ended map[string]bool
 	// log turns the child's events into rows exactly as a stored answer does.
 	log answerStepBuilder
 	// skills maps a running load_skill call to its skill.
@@ -112,7 +124,7 @@ type subagentRun struct {
 // execute waits for a free place, builds the sub-agent (build also checks
 // again that it may still run), runs it on prompt in a session of its own and returns its final text as the tool result. Every failure is a
 // result too: the calling agent goes on without it.
-func (r *subagentRun) execute(ctx agent.Context, prompt string, build func() (agent.Agent, error)) (map[string]any, error) {
+func (r *subagentRun) execute(ctx agent.Context, prompt string, build func(ctx context.Context) (agent.Agent, error)) (map[string]any, error) {
 	select {
 	case r.turn.slots <- struct{}{}:
 		defer func() { <-r.turn.slots }()
@@ -123,7 +135,20 @@ func (r *subagentRun) execute(ctx agent.Context, prompt string, build func() (ag
 	if limit < minSubagentTime {
 		return map[string]any{"error": "There is no time left for a sub-agent. Answer with what you have."}, nil
 	}
-	child, err := build()
+	var err error
+	if r.work, err = newSubagentWork(ctx, r.turn.progress, r.callID, r.actor, r.commit, prompt, r.resume); errors.Is(err, errNoSavedWork) {
+		return map[string]any{"error": noSavedWorkText}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if w := r.work; w != nil {
+		if r.sources != nil && w.sources != nil {
+			r.sources.add(w.sources.all())
+		}
+		w.sources = r.sources
+	}
+	workCtx := context.WithValue(context.WithValue(ctx, subagentWorkKey{}, r.work), subagentRunKey{}, r)
+	child, err := build(workCtx)
 	if err != nil {
 		var visible *mcp.VisibleError
 		if errors.As(err, &visible) {
@@ -138,7 +163,7 @@ func (r *subagentRun) execute(ctx agent.Context, prompt string, build func() (ag
 	status := subagentFailed
 	// Deferred, so that a panic in the run still ends it in the protocol.
 	defer func() { r.end(ctx, status) }()
-	runCtx, cancel := context.WithTimeout(ctx, limit)
+	runCtx, cancel := context.WithTimeout(workCtx, limit)
 	defer cancel()
 	text, err := r.run(runCtx, ctx.UserID(), child, prompt)
 	switch {
@@ -158,6 +183,7 @@ func (r *subagentRun) execute(ctx agent.Context, prompt string, build func() (ag
 		return subagentFailure(status, "The sub-agent ended without a result.", ""), nil
 	}
 	status = subagentOK
+	r.work.finished(ctx, text)
 	return map[string]any{"result": text}, nil
 }
 
@@ -185,6 +211,31 @@ func (r *subagentRun) run(ctx context.Context, userID string, child agent.Agent,
 		return "", fmt.Errorf("sub-agent session: %w", err)
 	}
 	input := genai.NewContentFromText(prompt, genai.RoleUser)
+	if w := r.work; w.resumed() {
+		text := subagentResumeText
+		more := r.resume != "" && strings.TrimSpace(prompt) != "" && !slices.Contains(w.tasks, pgxutil.Text(prompt))
+		if report := w.report(); report != "" {
+			if !more {
+				return report, nil
+			}
+			text = subagentMoreText
+		}
+		for _, c := range w.contents {
+			ev := session.NewEvent(ctx, "resumed")
+			ev.Content, ev.Author = c, child.Name()
+			if c.Role == genai.RoleUser && !hasResponse(c) {
+				ev.Author = "user"
+			}
+			if err := sessions.AppendEvent(ctx, created.Session, ev); err != nil {
+				return "", fmt.Errorf("restore sub-agent: %w", err)
+			}
+		}
+		if more {
+			text += "\n\n" + prompt
+		}
+		input = genai.NewContentFromText(text, genai.RoleUser)
+	}
+	r.work.task(ctx, prompt, input)
 	for ev, err := range rn.Run(ctx, userID, created.Session.ID(), input, agent.RunConfig{StreamingMode: agent.StreamingModeSSE}) {
 		if err != nil {
 			if cut := (*cutOffError)(nil); text == "" && errors.As(err, &cut) {
@@ -201,11 +252,30 @@ func (r *subagentRun) run(ctx context.Context, userID string, child agent.Agent,
 		if t, final := messageResult(ev.Content); final {
 			text = t
 		}
+		if ev.Content.Role == genai.RoleModel {
+			r.work.message(ctx, ev.Content)
+		}
 		for _, p := range ev.Content.Parts {
+			if p != nil && p.FunctionResponse != nil {
+				// Most are saved already, as each call ended (toolCallBudget).
+				r.callEnded(ctx, p.FunctionResponse.ID, p.FunctionResponse.Name, p.FunctionResponse.Response)
+				continue
+			}
 			r.observe(ctx, p)
 		}
 	}
 	return text, ctx.Err()
+}
+
+type subagentRunKey struct{}
+
+func subagentRunFrom(ctx context.Context) *subagentRun {
+	r, _ := ctx.Value(subagentRunKey{}).(*subagentRun)
+	return r
+}
+
+func hasResponse(c *genai.Content) bool {
+	return slices.ContainsFunc(c.Parts, func(p *genai.Part) bool { return p != nil && p.FunctionResponse != nil })
 }
 
 // messageResult is the visible text of a model message without tool calls.
@@ -223,10 +293,31 @@ func messageResult(c *genai.Content) (string, bool) {
 	return strings.TrimSpace(b.String()), true
 }
 
+// callEnded saves and shows a call's outcome as soon as it ended, which can be
+// long before its siblings: a server that dies meanwhile leaves it finished.
+func (r *subagentRun) callEnded(ctx context.Context, id, name string, result map[string]any) {
+	r.work.result(ctx, id, result)
+	if ctx.Err() != nil && result["error"] != nil {
+		return
+	}
+	r.mu.Lock()
+	seen := r.ended[id]
+	if r.ended == nil {
+		r.ended = map[string]bool{}
+	}
+	r.ended[id] = true
+	r.mu.Unlock()
+	if !seen {
+		r.observe(ctx, &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: id, Name: name, Response: result}})
+	}
+}
+
 // observe records one part of the child's work as a nested step: its tool
 // calls, their outcome and the skills it loaded. Its thinking and its task
 // list stay its own.
 func (r *subagentRun) observe(ctx context.Context, p *genai.Part) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	var id string
 	switch {
 	case p == nil || p.Thought:

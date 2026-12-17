@@ -250,6 +250,12 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			old := hooks.retry.state
 			state.ToolDecisions, state.QuestionReplies, state.AutoApprovedToolCallIDs = old.ToolDecisions, old.QuestionReplies, old.AutoApprovedToolCallIDs
 		}
+		if err == nil && hooks.retry == nil && !props.resumeAnswer && props.agent != nil {
+			// A new question: nobody goes on with what an earlier run left.
+			if err := dropSavedWork(ctx, tx, turn.ChatID, toolResultKind, subagentWorkKind); err != nil {
+				return state, err
+			}
+		}
 		if props.resumeAnswer {
 			state.ToolDecisions = claimedToolDecisions(in.Resume, msg)
 			state.QuestionReplies = questionReplies(msg)
@@ -473,7 +479,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		if err != nil {
 			return err
 		}
-		props.progress = &turnProgress{store: h.d.Store, turnID: turn.ID, book: book, files: codeTurn}
+		props.progress = &turnProgress{store: h.d.Store, turnID: turn.ID, book: book, files: codeTurn, resumable: props.retry != nil || len(in.Resume) > 0}
 		if props.retry != nil {
 			props.progress.worked = props.retry.prior.WorkedMs
 		}
@@ -585,7 +591,12 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 			worked.DurationMs += props.retry.prior.WorkedMs
 		}
 		if sc.AgentID != "" {
-			if err := dropToolResults(ctx, tx, turn.ChatID); err != nil {
+			kinds := []string{toolResultKind}
+			if len(interrupts) == 0 {
+				// A paused answer can still resume an interrupted sub-agent.
+				kinds = append(kinds, subagentWorkKind)
+			}
+			if err := dropSavedWork(ctx, tx, turn.ChatID, kinds...); err != nil {
 				return err
 			}
 		}

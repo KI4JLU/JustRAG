@@ -254,6 +254,7 @@ func TestPGCheckpointFenceAndSweep(t *testing.T) {
 			_, err = store.cancel(ctx, user, chatID, turn.ID)
 			require.NoError(t, err)
 		}
+		saveWork(t, pool, chatID)
 		_, err = pool.Exec(ctx, `UPDATE chat_turns SET lease_until = now() - interval '1 second' WHERE id = $1`, turn.ID)
 		require.NoError(t, err)
 		_, err = store.checkpoint(ctx, owner, bad)
@@ -281,7 +282,24 @@ func TestPGCheckpointFenceAndSweep(t *testing.T) {
 			require.Equal(t, Interrupted, got.Reason)
 		}
 		require.EqualValues(t, 1, got.CompletionRevision)
+		// Only a failed answer is retried.
+		require.Equal(t, !cancelled, workSaved(t, pool, chatID))
 	}
+}
+
+func saveWork(t *testing.T, pool *pgxpool.Pool, chatID string) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), `INSERT INTO harness_plugin_events(chat_id, actor, kind, details) SELECT $1, 'a', k, '{}' FROM unnest($2::text[]) k`, chatID, append([]string{"kept"}, savedWorkKinds...))
+	require.NoError(t, err)
+}
+
+// workSaved reports whether the saved work is there; other rows always stay.
+func workSaved(t *testing.T, pool *pgxpool.Pool, chatID string) bool {
+	t.Helper()
+	var n int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM harness_plugin_events WHERE chat_id = $1`, chatID).Scan(&n))
+	require.Contains(t, []int{1, 3}, n)
+	return n == 3
 }
 
 func TestPGCancelVersusCommit(t *testing.T) {
@@ -298,6 +316,7 @@ func TestPGCancelVersusCommit(t *testing.T) {
 			chatID := seedChat(t, pool, user)
 			turn, owner, err := store.admit(ctx, storedAdmission(user, chatID, ordering), 2, time.Minute)
 			require.NoError(t, err)
+			saveWork(t, pool, chatID)
 			var cancelErr, settleErr error
 			var requested cancelState
 			request := func() { requested, cancelErr = store.cancel(ctx, user, chatID, turn.ID) }
@@ -335,6 +354,7 @@ func TestPGCancelVersusCommit(t *testing.T) {
 			require.NoError(t, settleErr)
 			got, err := store.get(ctx, user, chatID, turn.ID)
 			require.NoError(t, err)
+			require.Equal(t, got.Status != Stopped, workSaved(t, pool, chatID))
 			switch requested.Status {
 			case Running:
 				require.NotNil(t, requested.CancelRequestedAt)

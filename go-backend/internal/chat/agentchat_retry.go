@@ -112,7 +112,14 @@ func (r *agentRetry) takeOver(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope
 			saved[id] = map[string]any{"answers": answers}
 		}
 	}
-	closing, done := closeOpenCalls(events, saved)
+	resumable, err := resumableSubagents(ctx, tx, chatID)
+	if err != nil {
+		return err
+	}
+	closing, interrupted, done := closeOpenCalls(events, saved, resumable)
+	if err := keepSubagentWork(ctx, tx, chatID, interrupted); err != nil {
+		return err
+	}
 	r.continues = done || r.parentRunID != ""
 	if !r.continues {
 		// Nothing was done: the question is asked again, so its first copy goes.
@@ -149,7 +156,7 @@ func (r *agentRetry) takeOver(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope
 	if !removed {
 		return &agui.InputError{Status: http.StatusConflict, Code: "message_anchor_changed"}
 	}
-	return dropToolResults(ctx, tx, chatID)
+	return dropSavedWork(ctx, tx, chatID, toolResultKind)
 }
 
 const eventRunSQL = `body->'customMetadata'->>'` + adkbridge.SessionRunMetadata + `'`
@@ -174,29 +181,31 @@ func runEvents(ctx context.Context, tx pgx.Tx, userID, chatID string, runs []str
 // The run's own events have the results of one response only once all its
 // calls ended, so a search or a sub-agent that is done would be lost with a
 // sibling that is not. The rows go when the answer is written.
-const toolResultKind = "agent.tool_result"
+const toolResultKind = chatturn.ToolResultKind
 
 func (p *turnProgress) result(ctx context.Context, callID string, result map[string]any) {
 	if p == nil || callID == "" || result == nil {
 		return
 	}
-	// First the numbers the result cites.
-	p.save(ctx, true)
+	// First the numbers the result cites; without them it is worth nothing.
+	if !p.save(ctx, true) {
+		return
+	}
 	raw, err := json.Marshal(map[string]any{"call_id": callID, "result": result})
 	if err == nil {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subagentSaveTimeout)
 		defer cancel()
 		_, err = p.store.pool.Exec(saveCtx, `INSERT INTO harness_plugin_events(chat_id,actor,kind,details)
-			SELECT chat_id,'',$2,$3 FROM chat_turns WHERE id=$1`, p.turnID, toolResultKind, pgxutil.JSONB(raw))
+			SELECT chat_id,'',$2,$3 FROM chat_turns WHERE id=$1 AND status='running' FOR SHARE`, p.turnID, toolResultKind, pgxutil.JSONB(raw))
 	}
 	if err != nil {
 		logctx.From(ctx).Warn("agentchat: save tool result", "error", err)
 	}
 }
 
-func dropToolResults(ctx context.Context, tx pgx.Tx, chatID string) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM harness_plugin_events WHERE chat_id=$1 AND kind=$2`, chatID, toolResultKind); err != nil {
-		return fmt.Errorf("drop saved tool results: %w", err)
+func dropSavedWork(ctx context.Context, tx pgx.Tx, chatID string, kinds ...string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM harness_plugin_events WHERE chat_id=$1 AND kind=ANY($2)`, chatID, kinds); err != nil {
+		return fmt.Errorf("drop saved work: %w", err)
 	}
 	return nil
 }
@@ -220,14 +229,21 @@ func savedToolResults(ctx context.Context, tx pgx.Tx, chatID string) (map[string
 }
 
 // closeOpenCalls returns one event of results per event that made calls which
-// have none: a model refuses a history with an open call. done reports whether
-// the run had finished any call.
-func closeOpenCalls(events []*session.Event, saved map[string]map[string]any) (closing []*session.Event, done bool) {
-	settled := map[string]bool{}
+// have none: a model refuses a history with an open call. interrupted are the
+// calls among them whose sub-agent (resumable) can go on; done reports whether
+// the run had finished any call or any step of those.
+func closeOpenCalls(events []*session.Event, saved map[string]map[string]any, resumable map[string]bool) (closing []*session.Event, interrupted map[string]bool, done bool) {
+	interrupted = map[string]bool{}
+	// A result settles the call before it: a later one may have its id again.
+	open := map[string]*genai.FunctionCall{}
 	for _, ev := range events {
 		for _, p := range ev.Content.Parts {
-			if p != nil && p.FunctionResponse != nil && !frameworkCall(p.FunctionResponse.Name) && !awaitsApproval(p.FunctionResponse) {
-				settled[p.FunctionResponse.ID] = true
+			switch {
+			case p == nil:
+			case p.FunctionCall != nil && p.FunctionCall.ID != "" && !frameworkCall(p.FunctionCall.Name) && open[p.FunctionCall.ID] == nil:
+				open[p.FunctionCall.ID] = p.FunctionCall
+			case p.FunctionResponse != nil && !frameworkCall(p.FunctionResponse.Name) && !awaitsApproval(p.FunctionResponse):
+				delete(open, p.FunctionResponse.ID)
 				done = true
 			}
 		}
@@ -236,14 +252,16 @@ func closeOpenCalls(events []*session.Event, saved map[string]map[string]any) (c
 		out := session.Event{InvocationID: ev.InvocationID, Author: ev.Author, Branch: ev.Branch}
 		content := &genai.Content{Role: genai.RoleUser}
 		for _, p := range ev.Content.Parts {
-			if p == nil || p.FunctionCall == nil || p.FunctionCall.ID == "" || frameworkCall(p.FunctionCall.Name) || settled[p.FunctionCall.ID] {
+			if p == nil || p.FunctionCall == nil || open[p.FunctionCall.ID] != p.FunctionCall {
 				continue
 			}
 			call := p.FunctionCall
-			settled[call.ID] = true
 			result := map[string]any{"error": interruptedCallText}
 			if r, ok := saved[call.ID]; ok {
 				result, done = r, true
+			} else if resumable[call.ID] {
+				result, done = resumeHint(call.Name, call.ID), true
+				interrupted[call.ID] = true
 			}
 			content.Parts = append(content.Parts, &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: call.ID, Name: call.Name, Response: result}})
 		}
@@ -252,7 +270,7 @@ func closeOpenCalls(events []*session.Event, saved map[string]map[string]any) (c
 			closing = append(closing, &out)
 		}
 	}
-	return closing, done
+	return closing, interrupted, done
 }
 
 // frameworkCall reports ADK's own calls, which are no part of the model's history.
@@ -305,6 +323,9 @@ type turnProgress struct {
 	book   *AgentRetriever
 	files  *codeexec.Turn // may be nil
 	worked int64
+	// resumable: the run goes on with an earlier one, which can have left
+	// interrupted sub-agents.
+	resumable bool
 
 	mu               sync.Mutex
 	at               time.Time
@@ -314,29 +335,30 @@ type turnProgress struct {
 
 // save writes the progress when something was added and the last save is long
 // enough ago; now skips that wait. A failure costs a later retry some numbers
-// or files, not this answer.
-func (p *turnProgress) save(ctx context.Context, now bool) {
+// or files, not this answer. It reports whether everything is saved.
+func (p *turnProgress) save(ctx context.Context, now bool) bool {
 	if p == nil {
-		return
+		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	state := p.state()
 	prompt := state.Prompt != ""
 	if len(state.Sources) == p.sources && len(state.Outputs) == p.outputs && prompt == p.prompt {
-		return
+		return true
 	}
 	// The floor's prompt and a file are worth a save at once.
 	if !now && time.Since(p.at) < progressInterval && len(state.Outputs) == p.outputs && prompt == p.prompt {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subagentSaveTimeout)
 	defer cancel()
 	if err := saveProgress(ctx, p.store.pool, p.turnID, state); err != nil {
 		logctx.From(ctx).Warn("agentchat: save run progress", "error", err)
-		return
+		return false
 	}
 	p.at, p.sources, p.outputs, p.prompt = time.Now(), len(state.Sources), len(state.Outputs), prompt
+	return true
 }
 
 func (p *turnProgress) state() *codeResume {
@@ -358,8 +380,13 @@ func saveProgress(ctx context.Context, db pgxutil.Querier, turnID string, state 
 	if err != nil {
 		return fmt.Errorf("encode run progress: %w", err)
 	}
-	if _, err := db.Exec(ctx, `UPDATE chat_turns SET agent_code_resume=$2 WHERE id=$1 AND status<>'finished'`, turnID, pgxutil.JSONB(raw)); err != nil {
+	// A run that was given up must not change what its retry read.
+	tag, err := db.Exec(ctx, `UPDATE chat_turns SET agent_code_resume=$2 WHERE id=$1 AND status='running'`, turnID, pgxutil.JSONB(raw))
+	if err != nil {
 		return fmt.Errorf("save run progress: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("save run progress: the turn has ended")
 	}
 	return nil
 }

@@ -275,8 +275,12 @@ func (b *toolCallBudget) afterModel(_ agent.Context, resp *model.LLMResponse, _ 
 // afterTool caps the result and notes a repeated one.
 func (b *toolCallBudget) afterTool(ctx agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
 	out, outErr := capAgentToolResult(ctx, t, args, result, err)
-	if b.progress != nil && !b.child && outErr == nil && out["error"] == nil {
-		b.progress.result(ctx, ctx.FunctionCallID(), out)
+	if b.progress != nil && outErr == nil && out != nil {
+		if run := subagentRunFrom(ctx); b.child && run != nil {
+			run.callEnded(ctx, ctx.FunctionCallID(), t.Name(), out)
+		} else if !b.child && out["error"] == nil {
+			b.progress.result(ctx, ctx.FunctionCallID(), out)
+		}
 	}
 	return b.noteRepeat(ctx, t, args, result, out, err, outErr)
 }
