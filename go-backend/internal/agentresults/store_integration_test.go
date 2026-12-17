@@ -93,7 +93,9 @@ func setup(t *testing.T) (*Store, *memFiles, string) {
 	var user string
 	require.NoError(t, pool.QueryRow(t.Context(), `INSERT INTO users(username,password_hash) VALUES($1,'x') RETURNING id::text`, "results-"+uuid.NewString()).Scan(&user))
 	t.Cleanup(func() {
-		_, err := pool.Exec(context.Background(), `DROP SCHEMA `+schema+` CASCADE`)
+		// The drop locks chats for the foreign key. Taking that lock first keeps
+		// it from deadlocking with another package that deletes chats.
+		_, err := pool.Exec(context.Background(), `BEGIN; LOCK TABLE public.chats IN ACCESS EXCLUSIVE MODE; DROP SCHEMA `+schema+` CASCADE; COMMIT`)
 		require.NoError(t, err)
 		_, err = pool.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, user)
 		require.NoError(t, err)
@@ -226,9 +228,12 @@ func TestSweepExpiresQuietChats(t *testing.T) {
 	// A turn that starts right now holds the chat's row.
 	tx, err := s.pool.Begin(ctx)
 	require.NoError(t, err)
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // done below
 	_, err = tx.Exec(ctx, `SELECT 1 FROM chats WHERE id=$1 FOR UPDATE`, quiet)
 	require.NoError(t, err)
-	_, err = s.Sweep(ctx)
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err = s.Sweep(bounded)
 	require.NoError(t, err)
 	require.Equal(t, 2, files.count())
 	require.NoError(t, tx.Rollback(ctx))

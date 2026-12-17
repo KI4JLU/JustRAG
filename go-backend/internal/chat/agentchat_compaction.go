@@ -457,16 +457,31 @@ func (h *AgentChatHandler) fitRestored(ctx context.Context, c *agentCompactor, r
 		return fmt.Errorf("read restored results: %w", err)
 	}
 	for _, ev := range restored {
-		content := ev.Content
+		content, kept := ev.Content, ev.CustomMetadata[resultPagesKey]
+		if kept != nil {
+			var pages map[string][]savedPage
+			raw, err := json.Marshal(kept)
+			if err == nil {
+				err = json.Unmarshal(raw, &pages)
+			}
+			if err != nil {
+				return fmt.Errorf("decode restored pages: %w", err)
+			}
+			for _, p := range content.Parts {
+				if p != nil && p.FunctionResponse != nil {
+					c.results.restorePages(p.FunctionResponse.Response, pages[p.FunctionResponse.ID])
+				}
+			}
+		}
 		c.results.fitBatch(ctx, ev, batchBudget(c.settings.window))
-		if ev.Content == content {
+		if ev.Content == content && kept == nil {
 			continue
 		}
 		raw, err := json.Marshal(ev.Content)
 		if err != nil {
 			return fmt.Errorf("encode restored results: %w", err)
 		}
-		if _, err := h.d.Store.pool.Exec(ctx, `UPDATE adk_events SET body=jsonb_set(body,'{content}',$5)
+		if _, err := h.d.Store.pool.Exec(ctx, `UPDATE adk_events SET body=jsonb_set(body #- ARRAY['customMetadata','`+resultPagesKey+`'],'{content}',$5)
 			WHERE app_name=$1 AND user_id=$2 AND session_id=$3 AND id=$4`, agentChatApp, sc.UserID, sc.ChatID, ev.ID, pgxutil.JSONB(raw)); err != nil {
 			return fmt.Errorf("fit restored results: %w", err)
 		}
@@ -485,9 +500,6 @@ func (h *AgentChatHandler) agentRunner(ctx context.Context, cfg runner.Config, p
 			props.subagents.results, props.subagents.batchBytes = props.results, batchBudget(c.settings.window)
 		}
 		if props.retry != nil && props.retry.newRunID != "" {
-			for _, p := range props.retry.pages {
-				c.results.restorePages(p.result, p.pages)
-			}
 			if err := h.fitRestored(ctx, c, props.retry.newRunID); err != nil {
 				return nil, err
 			}

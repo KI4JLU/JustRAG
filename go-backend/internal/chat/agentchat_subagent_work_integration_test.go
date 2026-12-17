@@ -448,6 +448,34 @@ func (s longHangingSearch) SearchWith(ctx context.Context, query string, o resea
 // each of them saved on its own: the retry's first request and the resumed
 // sub-agent's keep to it, and name the files with the full texts.
 func TestRetryFitsRestoredResults(t *testing.T) {
+	t.Run("once", func(t *testing.T) { testRetryFitsRestoredResults(t, false) })
+	t.Run("after a retry that died at once", func(t *testing.T) { testRetryFitsRestoredResults(t, true) })
+}
+
+// takeOverAndCrash is a retry whose server dies between its admission and its
+// first step: the failed run's events are its own, and it failed like that one.
+func takeOverAndCrash(t *testing.T, f *asyncAgentFixture) {
+	t.Helper()
+	ctx := t.Context()
+	var runID string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT r.id::text FROM agent_runs r JOIN chat_turns t ON t.id=r.chat_turn_id WHERE t.chat_id=$1`, f.chatID).Scan(&runID))
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // committed below
+	events, err := runEvents(ctx, tx, f.userID, f.chatID, []string{runID})
+	require.NoError(t, err)
+	saved, pages, err := savedToolResults(ctx, tx, f.chatID)
+	require.NoError(t, err)
+	resumable, err := resumableSubagents(ctx, tx, f.chatID)
+	require.NoError(t, err)
+	closing, interrupted, _ := closeOpenCalls(events, saved, resumable)
+	require.NoError(t, keepSubagentWork(ctx, tx, f.chatID, interrupted))
+	require.NoError(t, appendClosing(ctx, tx, f.userID, f.chatID, runID, events, closing, pages))
+	require.NoError(t, dropSavedWork(ctx, tx, f.chatID, toolResultKind))
+	require.NoError(t, tx.Commit(ctx))
+}
+
+func testRetryFitsRestoredResults(t *testing.T, crashAgain bool) {
 	search := &hangingSearch{query: "b3", started: make(chan struct{})}
 	model := &subagentModel{}
 	model.turns = [][]ai.StreamChunk{
@@ -469,10 +497,14 @@ func TestRetryFitsRestoredResults(t *testing.T) {
 	set := withResults(t, longHangingSearch{search}, nil)
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: model.stream}, func(d *AgentChatDeps) { set(d) })
 	startAndCrash(t, f, search, 2, "w1", "w2")
+	if crashAgain {
+		takeOverAndCrash(t, f)
+	}
 
 	resp, wire := retryAnswer(t, f, chatMessages(t, f)[1].ID)
 	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
 	require.NotNil(t, resumed.Load(), "the sub-agent started over")
+	require.Zero(t, f.count(t, `SELECT count(*) FROM adk_events WHERE session_id=$1 AND body->'customMetadata' ? $2`, f.chatID, resultPagesKey))
 	// Each page has its file, with the address a later answer cites.
 	require.Zero(t, f.count(t, `SELECT count(*) FROM harness_saved_results WHERE chat_id=$1 AND tool='web_search' AND url=''`, f.chatID))
 	for name, tc := range map[string]struct {
