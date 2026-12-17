@@ -30,7 +30,7 @@ const codeExecInputSchema = `{
 // NewCodeExec builds the code_exec tool. run is codeexec.Executor.Run; nil
 // means that no sandbox is configured. enabled is asked on every call, so the
 // switch works without a restart; nil means off.
-func NewCodeExec(run func(ctx context.Context, code string) (string, error), enabled func(context.Context) bool) mcp.Tool {
+func NewCodeExec(run func(ctx context.Context, code string) (mcp.ToolResult, error), enabled func(context.Context) bool) mcp.Tool {
 	refuse := func(msg string) (mcp.ToolResult, error) {
 		return mcp.ToolResult{}, &mcp.VisibleError{Msg: msg}
 	}
@@ -60,11 +60,7 @@ func NewCodeExec(run func(ctx context.Context, code string) (string, error), ena
 			if len(args.Code) > codeExecMaxBytes {
 				return refuse("The code did not run: it is larger than 256 KB.")
 			}
-			text, err := run(ctx, args.Code)
-			if err != nil {
-				return mcp.ToolResult{}, err
-			}
-			return mcp.ToolResult{Text: text}, nil
+			return run(ctx, args.Code)
 		}),
 	}
 }

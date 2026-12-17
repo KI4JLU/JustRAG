@@ -24,6 +24,11 @@ func TestTypeCategories(t *testing.T) {
 		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
 		TypeResearchCompleted: CategoryProcessing, TypeResearchFailed: CategoryProcessing,
 		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
+		TypeFeedbackReceived: CategoryTopics, TypeFeedbackResolved: CategoryTopics, TypeRatingRequested: CategoryTopics,
+		TypeKBUpdateDue: CategoryTopics, TypeTechReportReceived: CategoryProcessing, TypeTechReportReviewing: CategoryProcessing, TypeTechReportResolved: CategoryProcessing,
+		TypePublicationProposed: CategoryTopics, TypePublicationReviewRequest: CategoryTopics,
+		TypePublicationRecommendation: CategoryTopics, TypePublicationReviewDue: CategoryTopics,
+		TypePublicationAccepted: CategoryTopics, TypePublicationDeclined: CategoryTopics,
 	}
 	if len(AllTypes) != len(want) {
 		t.Fatalf("AllTypes has %d types, contract lists %d", len(AllTypes), len(want))
@@ -69,6 +74,8 @@ func TestValidatePreferences(t *testing.T) {
 		{"unknown type", []Preference{{"x", DeliveryOff}}, false},
 		{"unknown delivery", []Preference{{TypeKBShared, "push"}}, false},
 		{"duplicate", []Preference{{TypeKBShared, DeliveryOff}, {TypeKBShared, DeliveryInApp}}, false},
+		{"no setting", []Preference{{TypeTechReportReceived, DeliveryEmail}}, false},
+		{"update has one", []Preference{{TypeTechReportResolved, DeliveryEmail}}, true},
 	}
 	for _, c := range cases {
 		if err := validatePreferences(c.prefs); (err == nil) != c.ok {

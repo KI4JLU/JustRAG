@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,7 +15,10 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/aibudget"
+	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/observability"
@@ -122,17 +126,20 @@ func messageTextError(userID, message string) string {
 // `?route=auto`. ResolveKBViaRouter is fail-open at every step — on
 // disabled gate, missing lister, LLM error, or below-threshold
 // confidence, it returns the original kbID unchanged so the rest of
-// the pipeline behaves identically. The override happens before the
-// chat-level permission check so the resolved KB is the one whose
-// access is validated downstream.
-func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, userID, kbID, message string) (context.Context, string) {
+// the pipeline behaves identically.
+//
+// The requested KB passed the route gate (kbaccess.RequireKBUse); the
+// router's pick did not. So the pick is taken only when the caller may use
+// it the same way (routedKBUsable) — otherwise the turn stays on the
+// requested KB — and this runs before the chat row and the usage record.
+func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, user *auth.Claims, kbID, message string) (context.Context, string) {
 	if r.URL.Query().Get("route") != "auto" {
 		return ctx, kbID
 	}
 	resolvedKBID, _, rerr := ResolveKBViaRouter(
 		ctx, h.aiResolver, h.siteConfigReader,
 		h.kbRouterCandidates,
-		userID, kbID, message,
+		user.ID, kbID, message,
 		true,
 	)
 	if rerr != nil {
@@ -141,9 +148,42 @@ func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, userID, kbI
 	if resolvedKBID == "" || resolvedKBID == kbID {
 		return ctx, kbID
 	}
+	if !h.routedKBUsable(ctx, user, resolvedKBID) {
+		logctx.From(ctx).Info("rag.kb_router.refused",
+			"requested_kb_id", kbID, "resolved_kb_id", resolvedKBID)
+		return ctx, kbID
+	}
 	logctx.From(ctx).Info("rag.kb_router.override",
 		"requested_kb_id", kbID, "resolved_kb_id", resolvedKBID)
 	return logctx.WithKB(ctx, resolvedKBID), resolvedKBID
+}
+
+// routedKBUsable applies kbaccess.MayUse — the check RequireKBUse makes —
+// to the router's pick: a membership (not only the public view) and not a
+// self-joined reader of a staged topic. Fails closed: without a KB access
+// store, for a missing KB or on a lookup error the pick is not taken.
+func (h *Handler) routedKBUsable(ctx context.Context, user *auth.Claims, kbID string) bool {
+	if h.kbAccess == nil {
+		return false
+	}
+	kb, err := h.kbAccess.GetKBByID(ctx, kbID)
+	if err != nil || kb == nil {
+		if err != nil {
+			logctx.From(ctx).Warn("kb_router: load routed kb", "error", err, "resolved_kb_id", kbID)
+		}
+		return false
+	}
+	memberRole, err := h.kbAccess.GetKBRole(ctx, kbID, user.ID)
+	if err != nil {
+		logctx.From(ctx).Warn("kb_router: routed kb role", "error", err, "resolved_kb_id", kbID)
+		return false
+	}
+	ok, err := kbaccess.MayUse(ctx, h.kbAccess, kb, user.Role, memberRole, user.ID)
+	if err != nil {
+		logctx.From(ctx).Warn("kb_router: routed kb use check", "error", err, "resolved_kb_id", kbID)
+		return false
+	}
+	return ok
 }
 
 // resolveOrCreateChat returns the chat ID to use for this turn and the
@@ -503,6 +543,24 @@ func resolveReasoningLevel(body sendMessageRequest) string {
 	return body.ReasoningLevel
 }
 
+// turnReasoningLevel is the reasoning level of a turn in chatID of kbID: the
+// one the request asked for (resolveReasoningLevel), raised to "medium" when
+// the role the chat answers in requires reasoning (kbbehavior.ReasoningLevelFor).
+// A failed read keeps the requested level.
+func (h *Handler) turnReasoningLevel(ctx context.Context, body sendMessageRequest, kbID, chatID string) string {
+	level := resolveReasoningLevel(body)
+	if level != "" || kbID == "" {
+		return level
+	}
+	required, err := h.store.ChatRoleRequiresReasoning(ctx, kbID, chatID)
+	if err != nil {
+		logctx.From(ctx).Warn("chat.send: reading whether the role requires reasoning failed; using the turn's level",
+			"error", err, "chat_id", chatID, "kb_id", kbID)
+		return level
+	}
+	return kbbehavior.ReasoningLevelFor(level, required)
+}
+
 // resolveGraphRouting computes the AP-C4 graph-traversal decision and
 // the matched subgraph chunk IDs. Telemetry: emits
 // `rag_graph_routing_chunks_injected_total` with the appropriate
@@ -615,6 +673,16 @@ type chatResponseParams struct {
 	// degenerate guard, history, citation validation, follow-up questions
 	// and [DONE] stay. False everywhere on the KB paths.
 	library bool
+	// topicAgent, when non-nil, answers the turn with the topic agent
+	// (chat_topic_agent_enabled) instead of the answer model; its
+	// Instruction, History and Question are filled from shapeAnswer here.
+	// nil on every other path.
+	topicAgent *topicAgentParams
+	// topicInline is how many leading sources are inlined topic rule files:
+	// whole documents, so their streamed and stored Content is capped (R8).
+	topicInline int
+	// topicAgentOut receives the agent's result for the turn log; may be nil.
+	topicAgentOut *topicAgentTurn
 }
 
 // handleTransformFollowUp answers a transform follow-up ("kannst du das als
@@ -669,7 +737,7 @@ func (h *Handler) handleTransformFollowUp(
 		kbID:               kbID,
 		lang:               lang,
 		userMessage:        body.Message,
-		reasoningLevel:     resolveReasoningLevel(body),
+		reasoningLevel:     h.turnReasoningLevel(ctx, body, kbID, chatID),
 		webSearch:          body.WebSearch,
 		userMsgID:          userMsg.ID,
 		chatCtx:            chatCtx,
@@ -705,7 +773,11 @@ const librarySourceSnippetRunes = 600
 // p.chatCtx.Sources.
 func (p chatResponseParams) wireSources() []ChatSource {
 	if !p.library {
-		return capWireSources(p.chatCtx.Sources)
+		out := capWireSources(p.chatCtx.Sources)
+		if p.topicInline > 0 {
+			out = capLeadingSources(out, p.topicInline)
+		}
+		return out
 	}
 	out := make([]ChatSource, len(p.chatCtx.Sources))
 	copy(out, p.chatCtx.Sources)
@@ -741,6 +813,17 @@ func capWireSources(sources []ChatSource) []ChatSource {
 	return out
 }
 
+// capLeadingSources returns a copy of sources whose first n entries have
+// their Content capped to librarySourceSnippetRunes.
+func capLeadingSources(sources []ChatSource, n int) []ChatSource {
+	out := make([]ChatSource, len(sources))
+	copy(out, sources)
+	for i := range out[:min(n, len(out))] {
+		out[i].Content = truncateRunes(out[i].Content, librarySourceSnippetRunes)
+	}
+	return out
+}
+
 // enrichResponseSources stamps freshness dates onto the turn's sources. A
 // library turn has no `files` rows to look up (its sources carry UserFileID,
 // never FileID), so it is skipped there (P3-R5).
@@ -769,10 +852,20 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 
 // executeStreamingAnswer shares answer generation, the guard, persistence
 // and post-response work across the standard and orchestrator paths.
-func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream, p chatResponseParams) error {
+//
+// A topic-agent turn (p.topicAgent) whose agent cannot be built returns an
+// error wrapping errTopicAgentNotStarted having written nothing (no frame,
+// no [DONE]), so the caller can answer on the standard path. Once the agent
+// started, every failure ends the turn like a failed stream.
+func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream, p chatResponseParams) (err error) {
 	stream.start(ctx)
-	defer stream.stop()
-	defer stream.done(ctx)
+	defer func() {
+		if errors.Is(err, errTopicAgentNotStarted) {
+			return // the caller answers the turn on the standard path
+		}
+		stream.done(ctx)
+		stream.stop()
+	}()
 	deep := p.deepOrchestrator != nil
 
 	// Legacy deep chat replays its progress before opening metadata. The
@@ -793,19 +886,26 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	enhancedQuery := p.chatCtx.EnhancedQuery
 	systemPrompt := p.chatCtx.SystemPrompt
 
-	stream.writeOpeningFrames(ctx, sources, enhancedQuery, p.chatID, p.userMsgID, p.chatCtx.Conflicts)
-	for _, evt := range attachmentEvents {
-		stream.emit(ctx, evt)
-	}
-
-	// Replay any trajectory events that were buffered during
-	// PrepareChatContext (CRAG branch decisions, etc.) so the
-	// frontend's reasoning panel sees them in order. An early-opened turn
-	// already streamed them live.
-	if !deep && !stream.live {
-		for _, evt := range p.bufferedTrajectory {
+	openTurn := func() {
+		stream.writeOpeningFrames(ctx, sources, enhancedQuery, p.chatID, p.userMsgID, p.chatCtx.Conflicts)
+		for _, evt := range attachmentEvents {
 			stream.emit(ctx, evt)
 		}
+
+		// Replay any trajectory events that were buffered during
+		// PrepareChatContext (CRAG branch decisions, etc.) so the
+		// frontend's reasoning panel sees them in order. An early-opened turn
+		// already streamed them live.
+		if !deep && !stream.live {
+			for _, evt := range p.bufferedTrajectory {
+				stream.emit(ctx, evt)
+			}
+		}
+	}
+	// The topic agent opens the turn once it is built: until then the turn
+	// may still go to the standard path, which opens it itself.
+	if p.topicAgent == nil {
+		openTurn()
 	}
 
 	// Stream AI completion. Mirror the tryDeepChat branch's conditional
@@ -836,20 +936,50 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	// user's per-turn webSearch switch) and then the per-route allowlist
 	// (W6-R8), narrowing dispatcher and catalog together so the catalog
 	// projection and the dispatch boundary can never drift apart.
-	answerTools, useAnswerTools := h.answerToolsForTurn(ctx, answerToolsInput{
-		kbID:              p.kbID,
-		lang:              p.lang,
-		queryType:         p.queryType,
-		isGlobalSynthesis: p.isGlobalSynthesis,
-		webSearch:         p.webSearch,
-		library:           p.library,
-	}, func(pl map[string]any) { stream.emit(ctx, pl) })
+	// The topic agent brings its own tools.
+	var answerTools answerToolSet
+	var useAnswerTools bool
+	if p.topicAgent == nil {
+		answerTools, useAnswerTools = h.answerToolsForTurn(ctx, answerToolsInput{
+			kbID:              p.kbID,
+			lang:              p.lang,
+			queryType:         p.queryType,
+			isGlobalSynthesis: p.isGlobalSynthesis,
+			webSearch:         p.webSearch,
+			library:           p.library,
+		}, func(pl map[string]any) { stream.emit(ctx, pl) })
+	}
 	catalog := answerTools.catalog
 	// A route restriction can filter the catalog down to empty; running the
 	// tool loop with zero tools would be pointless scaffolding, so that case
 	// falls through to the plain streaming answer below instead.
 	runAnswerTools := shouldRunAnswerToolsLoop(useAnswerTools, catalog)
-	if runAnswerTools {
+	answerModel := h.answerModel(ctx, p.kbID)
+	var agentRes topicAgentResult
+	if p.topicAgent != nil {
+		var aerr error
+		agentRes, aerr = h.streamTopicAgentAnswer(ctx, genCtx, stream, p, systemPrompt, openTurn, streamEmit)
+		if aerr != nil && !guard.tripped() {
+			if cerr := ctx.Err(); cerr != nil {
+				// The turn was cancelled (client gone, async cancel): end
+				// it, do not answer it again on the standard path.
+				return stream.fail(ctx, "AI stream interrupted", cerr)
+			}
+			if errors.Is(aerr, errTopicAgentNotStarted) {
+				return aerr // nothing written yet
+			}
+			logctx.From(ctx).Error("chat.send: run topic agent", "error", aerr, "chat_id", p.chatID, "kb_id", p.kbID)
+			return stream.fail(ctx, "failed to run AI stream", aerr)
+		}
+		// Retrieved chunks the agent cited from join the sources after the
+		// turn's own (topicAgentRun.numberChunks numbered them so).
+		if len(agentRes.Sources) > 0 {
+			enrichSourceDates(ctx, h.fileDates, agentRes.Sources)
+			p.chatCtx.Sources = append(p.chatCtx.Sources, agentRes.Sources...)
+			sources = p.wireSources()
+			stream.emit(ctx, map[string]any{"sources": sources})
+		}
+	} else if runAnswerTools {
 		answerTrace := answerToolSteps(func(pl map[string]any) { stream.emit(ctx, pl) })
 		shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, answerTools.systemPrompt(systemPrompt), p.history, p.userMessage)
 		err := RunAnswerWithTools(genCtx, AnswerToolsParams{
@@ -919,6 +1049,10 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 			"chat_id", p.chatID, "kb_id", p.kbID,
 			"limit", guard.tracker.Limit(), "run_length", guard.tracker.RunLength())
 	}
+	var answerFiles []string // written by the topic agent's code
+	if p.topicAgent != nil {
+		fullResponse, answerFiles = h.finishTopicAgentAnswer(ctx, stream, p, fullResponse, agentRes)
+	}
 
 	toolCallsThisTurn := 0
 	if rec := ToolCallRecorderFromContext(ctx); rec != nil {
@@ -967,6 +1101,8 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
 		Trajectory:      steps.stored(),
+		Diagnostics:     completionDiagnostics(answerModel, streamStart),
+		AttachmentIDs:   answerFiles,
 	}
 	if deep || stream.async != nil {
 		answer.StructuredTable = p.chatCtx.StructuredTable
@@ -1033,7 +1169,13 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 
 	nonStreamStart := time.Now()
 	shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, systemPrompt, p.history, p.userMessage)
-	result, err := ai.GenerateCompletionWithHistory(ctx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel != "")
+	genCtx := ctx
+	if p.reasoningLevel == "" {
+		// Reasoning off means off: a reasoning-flagged model thinks by default.
+		genCtx = ai.WithoutThinking(ctx)
+	}
+	answerModel := h.answerModel(ctx, p.kbID)
+	result, err := ai.GenerateAnswer(genCtx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel)
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: generate completion", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to generate response")
@@ -1077,6 +1219,7 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 		Reasoning:       reasoningPtr,
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
+		Diagnostics:     completionDiagnostics(answerModel, nonStreamStart),
 	})
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: save AI message", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)

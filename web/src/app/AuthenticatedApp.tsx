@@ -5,6 +5,7 @@ import type { ChatEntry, KnowledgeBase } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
 import { ModalProvider } from '../contexts/ModalContext';
+import { ComposerDraftsProvider } from '../contexts/ComposerDraftsContext';
 import { useToast } from '../contexts/ToastContext';
 import type { KbCoreContextValue } from '../contexts/KbCoreContext';
 import type { KbChatContextValue } from '../contexts/KbChatContext';
@@ -36,6 +37,7 @@ import { useWebSources } from '../hooks/useWebSources';
 import { useViewState } from '../hooks/useViewState';
 import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAppNavigate, useAppRoute } from '../routing/navigation';
+import { PUBLIC_PATHS } from '../routing/legal';
 import { useKbSettings } from '../hooks/useKbSettings';
 import { useKbLifecycle } from '../hooks/useKbLifecycle';
 import { openTopicSettings, useTopicSettings } from '../hooks/useTopicSettings';
@@ -48,6 +50,7 @@ import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
+import { ChatCopyRoute } from '../components/publication/ChatCopyRoute';
 import { ChatTurnSession } from '../chatTurns/ChatTurnSession';
 import { useChatTurns } from '../chatTurns/context';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
@@ -61,13 +64,14 @@ import { TopicModals } from '../components/topics/TopicModals';
 // Lazy load heavy components
 const KbSettingsPanel = lazy(() => import('../components/kbSettings/KbSettingsPanel').then(module => ({ default: module.KbSettingsPanel })));
 
-import { LegalPage } from '../pages/LegalPage';
 import { PolicyAcceptanceGate } from '../components/shell/PolicyAcceptanceDialog';
 import { JoinInviteDialog } from '../components/shell/JoinInviteDialog';
 import { JoinGlossaryDialog } from '../components/shell/JoinGlossaryDialog';
 import { viewportHeight } from '../utils/viewport';
 import { chatWebSearchRequestField } from '../utils/chatWebSearch';
 import { kbSourceRights } from '../utils/kbAccess';
+import { RatingRequestHost } from '../components/publication/TopicRatingDialog';
+import { ReleaseNotesHost } from '../components/changelog/ReleaseNotesHost';
 
 // Lazy Loaded Components
 
@@ -78,26 +82,11 @@ const LoadingFallback = () => (
 );
 
 export default function AuthenticatedApp() {
-  /* `ToastProvider` and `ToastContainer` used to be here, inside
-   * `ModalProvider`. They moved up to App.tsx's root (card KI-740) because
-   * this component is only the AUTHENTICATED half of the tree, and
-   * `LegalPage` — rendered by `Login` on the unauthenticated route — calls
-   * `useToast()`, so the legal pages threw before login. They are NOT
-   * duplicated here: exactly one provider and one container exist in the
-   * tree, and a nested second provider would split the toast store in two.
-   *
-   * `ModalProvider` stays. It has the identical shape — mounted on the
-   * authenticated half only — but no current trigger: the app components
-   * `Login` renders are `Footer`, `FieldRow` and `LegalPage` (everything
-   * else in it comes from @ki4jlu/design-system), and none of those three,
-   * nor `AppUpdateProvider`, imports `contexts/ModalContext` at all. Every
-   * `useModalContext()` call site sits inside this authenticated tree —
-   * `grep -rn "useModalContext()" src` is the check, and it is a grep and
-   * not a number here on purpose, so it cannot go stale. Moving the
-   * provider anyway would have been a second, unmotivated change in the
-   * KI-740 diff. If an unauthenticated surface ever does need a confirm
-   * dialog, it has the same latent bug and the same fix applies.
-   */
+  /* The toast provider sits at the root (AppRoot), not here: the public
+   * pages outside this tree (the login, the legal pages, the password setup)
+   * toast too, and a second provider would split the store in two.
+   * `ModalProvider` stays here: every `useModalContext()` call site is inside
+   * this signed-in tree (`grep -rn "useModalContext()" src`). */
   const { user } = useAuth();
 
   return (
@@ -153,6 +142,7 @@ function AuthenticatedAppInner() {
    * it, by its breadcrumb or the browser's back, returns to the KB-Übersicht,
    * and any other navigation closes it. */
   const router = useRouter();
+  const currentLocation = useCallback(() => router.history.location.href, [router]);
   const advanced = (useLocation().state as { ragSettingsKb?: { id: string; name: string } } | undefined)?.ragSettingsKb ?? null;
   const openAdvancedSettings = useCallback((kb: { id: string; name: string }) => {
     router.history.push(router.history.location.href, { ragSettingsKb: { id: kb.id, name: kb.name } });
@@ -178,8 +168,31 @@ function AuthenticatedAppInner() {
 
   const historyWrites = useRef<ChatHistoryWrites>(null);
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
+  // The server refused a send with kb_join_required: the caller holds no
+  // membership (any more). A member falls back to the public view; a system
+  // admin or superadmin keeps their rung's role and gets the join bar too.
+  // The refusal also says the topic is published now — a system admin may
+  // have opened it while it was staged.
+  const onJoinRequired = useCallback((refusedKb: KnowledgeBase) => {
+    // By id: a re-read of the topic (settings save, refetch) while the send
+    // was in flight replaces the object, not the topic.
+    setCurrentKb(current => current?.id === refusedKb.id
+      ? {
+          ...current, myRole: undefined, isPublished: true, chatReadOnly: false,
+          ...(current.roleOrigin === 'systemAdmin' || current.roleOrigin === 'superadmin'
+            ? {} : { roleOrigin: 'public', effectiveRole: 'view' }),
+        }
+      : current);
+  }, []);
+  // The server refused a send as read-only (kb_not_published_readonly): the
+  // topic was staged since it was loaded; show the chat read-only.
+  const onReadOnly = useCallback((refusedKb: KnowledgeBase) => {
+    setCurrentKb(current => current?.id === refusedKb.id ? { ...current, chatReadOnly: true } : current);
+  }, []);
   const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({
+    onJoinRequired,
+    onReadOnly,
     userId: user?.id,
     onOpenRunningTurn: openRunningTurn,
     chatVisible: onTopic,
@@ -352,6 +365,7 @@ function AuthenticatedAppInner() {
   const joinInvite = useJoinInvite({
     openKbById: kbMgmt.handleOpenKbById,
     refreshKbs: () => kbMgmt.fetchKBs({ silent: true }),
+    joinTopic: kbMgmt.joinTopic,
   });
 
   // The glossary invite link, the same way: resolved once signed in, joined only on accept.
@@ -373,6 +387,7 @@ function AuthenticatedAppInner() {
     openKbById: kbMgmt.handleOpenKbById,
     previewSource: webTools.handlePreviewSource,
     openChatRoute,
+    currentLocation,
   });
 
   // Lifecycle effects
@@ -448,7 +463,9 @@ function AuthenticatedAppInner() {
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
-    onViewLegal: (page) => navigateTo({ view: page }),
+    // A new tab: the legal pages are public, outside this tree, so the same tab
+    // would unmount the app with its unsent drafts and running answers.
+    onViewLegal: (page) => { window.open(router.buildLocation({ to: PUBLIC_PATHS[page] }).href, '_blank', 'noopener'); },
     onOpenTopic: searchNav.openTopic,
     onOpenSource: (source) => { void searchNav.openSource(source); },
     onOpenChat: (target) => { void searchNav.openChat(target); },
@@ -458,18 +475,19 @@ function AuthenticatedAppInner() {
       kbMgmt.handleSelectKB(kb);
       openTopicSettings(section);
     },
+    onOpenTopicSettingsById: searchNav.openTopicSettingsById,
     onOpenRagSettings: openAdvancedSettings,
   };
 
-  const subscribedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
+  const joinedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
   const sectionOf = useMemo<ChatHistoryHost['sectionOf']>(() => {
-    const ids = new Set(subscribedKey.split(','));
+    const ids = new Set(joinedKey.split(','));
     return c => topicSection({
       isPublic: c.kbVisibility === 'public',
       isOwner: c.kbRole === 'owner',
-      isSubscribed: ids.has(c.kbId),
+      isJoined: ids.has(c.kbId),
     });
-  }, [subscribedKey]);
+  }, [joinedKey]);
 
   /* The sidebar's chat history: every topic's chats in one list, on every
    * view. A chat of the open topic is selected in place; any other is opened
@@ -543,10 +561,6 @@ function AuthenticatedAppInner() {
         </div>
       </div>
     );
-  }
-
-  if (view === 'terms' || view === 'privacy' || view === 'accessibility') {
-    return <LegalPage page={view} onBack={goHome} siteConfigs={siteConfigs} />;
   }
 
   /* The overview pages and the topic view share ONE shell (`AppFrame`),
@@ -634,7 +648,9 @@ function AuthenticatedAppInner() {
 
   let active: AppChromeView | null = null;
   let main: ReactNode;
-  if (view === 'notifications') {
+  if (route.view === 'feedback-copy' || route.view === 'tech-report-copy') {
+    main = <ChatCopyRoute route={route} />;
+  } else if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;
   } else if (view === 'files') {
@@ -649,7 +665,7 @@ function AuthenticatedAppInner() {
     active = 'discover';
     main = (
       <DiscoverView
-        onSubscriptionChange={() => { kbMgmt.fetchKBs(); }}
+        onJoinTopic={kbMgmt.joinTopic}
         onOpenKbById={kbMgmt.handleOpenKbById}
         catalogRevision={topicSettingsRevision}
       />
@@ -706,6 +722,7 @@ function AuthenticatedAppInner() {
     /* `AppFrame` reads both contexts on every view: `useAppNav` for its nav
        rows and user menu, `useKbSearch` for the search palette. */
     <AppNavProvider value={appNav}>
+      <ComposerDraftsProvider value={chat.draft}>
       <KbSearchProvider value={kbSearch}>
         <ChatLoadingStatus loading={onTopic && openingChat} />
         <ChatHistoryStore
@@ -714,11 +731,15 @@ function AuthenticatedAppInner() {
           topicRevision={chat.historySnapshot.revision}
           currentKb={currentKb}
           ref={historyWrites}
-          subscribedKey={subscribedKey}
+          joinedKey={joinedKey}
         >
           <AppFrame active={active} topic={topic}>
             {main}
           </AppFrame>
+          {/* The rating dialog a `rating_requested` notification opens, over any view. */}
+          <RatingRequestHost />
+          {/* A release notification's notes, over any view. */}
+          <ReleaseNotesHost />
           {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}
           <ChatSwitchShortcut
             composer={chat.textareaRef}
@@ -741,6 +762,7 @@ function AuthenticatedAppInner() {
           onClose={joinInvite.close}
           onAddFavorite={() => void joinInvite.addFavorite()}
           onOpenKb={() => void joinInvite.openKb()}
+          onJoinPublic={() => void joinInvite.joinPublic()}
         />
         <JoinGlossaryDialog
           invite={joinGlossary.invite}
@@ -750,6 +772,7 @@ function AuthenticatedAppInner() {
           onOpen={joinGlossary.open}
         />
       </KbSearchProvider>
+      </ComposerDraftsProvider>
     </AppNavProvider>
   );
 }

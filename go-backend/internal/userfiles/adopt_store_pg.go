@@ -50,7 +50,7 @@ func (s *PGAdoptStore) UserExists(ctx context.Context, userID string) (bool, err
 
 func (s *PGAdoptStore) FindBySHA(ctx context.Context, ownerID, sha string) (*UserFile, error) {
 	f, err := scanFile(s.pool.QueryRow(ctx,
-		`SELECT `+fileCols+` FROM user_files WHERE owner_user_id = $1::uuid AND sha256 = $2`, ownerID, sha))
+		`SELECT `+fileCols+` FROM user_files WHERE id = (SELECT id FROM ordinary_user_file_hashes WHERE owner_user_id = $1::uuid AND sha256 = $2)`, ownerID, sha))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
