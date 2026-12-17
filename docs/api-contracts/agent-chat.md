@@ -72,6 +72,49 @@ These identifiers are in the JSON `error` field. KB role previews return
 `409 not_available_in_preview`. Other input, pause and capacity errors follow
 the existing AG-UI and async contracts.
 
+### Fork, regenerate and edit
+
+`POST /api/chats/{id}/branch` creates an independent agent chat for the same
+owner, agent and optional topic. A bound topic requires current view access (403 after revocation).
+The JSON body is `{"messageId":"<source message UUID>"}` or `{}` for an empty
+branch. HTTP 201 returns the new chat row with `id`, `branchedFromChatId`,
+`type: "agent"`, `agentId`, `kbId`, and the selected message's new
+`copiedMessageId`. An empty branch omits `copiedMessageId`.
+
+| Action | Branch at | Next POST to `/api/agents/{agentId}/agui/chat` |
+| --- | --- | --- |
+| Fork | The chosen answer or question | Open the returned chat. For a follow-up send `{"threadId":"<new chat id>","messages":[{"id":"q1","role":"user","content":"Follow-up"}],"forwardedProps":{"parentId":"<copiedMessageId>"}}`. |
+| Regenerate an answer | Its user question | Send `{"threadId":"<new chat id>","forwardedProps":{"regenerateOfMessageId":"<copiedMessageId>"}}`. The server reads the stored question and its existing attachment links and creates one new answer beneath it. |
+| Edit a question | Its parent answer, or `{}` for the first question | Send the edited text as a new user message using the fork follow-up shape. Omit `parentId` for the first question in an empty branch. Pass any attachments for the edited question through `forwardedProps.attachmentIds` as on a normal send. |
+
+Both anchor fields take a message UUID from the destination chat. Each send
+uses at most one anchor. Regeneration takes an unanswered user message at
+the tip of the thread and accepts an empty or omitted `messages` array.
+Resume requests use the usual interrupt protocol. A stale anchor returns
+409 with `error: "message_anchor_changed"`. A missing or foreign regenerate
+question returns 404 with `error: "question_not_found"`. Malformed or
+incompatible anchor fields return 400 with `error: "invalid_message_anchor"`.
+The agent POST supports the usual quoted `Idempotency-Key` for a send retry.
+
+The branch copies the selected message and its ancestors, with new message
+IDs, remapped parent links and links to their attached files. Its own ADK
+session keeps the selected answers' raw run events, including tool calls,
+results and the parent invocations of resumed approvals. Compaction cards
+survive when their coverage fits the copied history, even if the card was
+written after the cut. The model and context view use the copied history,
+including copied questions whose answers are outside the path and the committed
+partial text of stopped answers. Regeneration supplies its stored question once.
+The branch inherits the source chat's current agent step count. Chat-wide tool grants and the
+paused-limit flag start fresh. The current agent step limit still applies.
+Run replay, historical approval badges and per-chat plugin execution records
+stay with the chat that executed the turns. Stored message trajectories travel
+with their messages.
+
+Branching a queued or running turn or an agent awaiting approval returns
+HTTP 409 with `code: "agent_branch_busy"`. The owner can retry when the turn
+settles or the approval is resolved or expires. Unknown, unowned and
+unsupported source chats and messages outside the source chat return 404.
+
 ### Historical chats and current send access
 
 With the global gate on, use `GET /api/chats/{id}` for a deep link and

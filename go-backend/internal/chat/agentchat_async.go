@@ -77,7 +77,7 @@ func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	msg, err := agui.PrepareInput(ctx, agentChatApp, h.d.Sessions, h.d.Runs, sc, &in)
+	msg, err := h.prepareAgentMessage(ctx, sc, &in, props, hooks)
 	if err != nil {
 		if resume {
 			// A matching request may have claimed the pause after preflight.
@@ -182,7 +182,7 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			if err := checkAttachmentOwners(ctx, tx, sc.UserID, props.attachmentIDs); err != nil {
 				return "", err
 			}
-			return h.insertAgentQuestion(ctx, tx, chatID, question, hooks, props.attachmentIDs)
+			return h.admitAgentQuestion(ctx, tx, chatID, question, hooks, props)
 		}
 		event := usage.Event{KbID: sc.KBID, UserID: sc.UserID, APIKeyID: auth.APIKeyIDFromContext(ctx), Surface: usage.SurfaceWeb}
 		admit.RecordUsage = func(ctx context.Context, tx pgx.Tx) error { return usage.Insert(ctx, tx, event) }
@@ -232,18 +232,55 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 	return admit
 }
 
-func (h *AgentChatHandler) insertAgentQuestion(ctx context.Context, tx pgx.Tx, chatID, question string, hooks *agentChatHooks, attachments []string) (string, error) {
+func (h *AgentChatHandler) prepareAgentMessage(ctx context.Context, sc adkbridge.Scope, in *types.RunAgentInput, props agentChatProps, hooks *agentChatHooks) (*genai.Content, error) {
+	if props.regenerateID == "" {
+		return agui.PrepareInput(ctx, agentChatApp, h.d.Sessions, h.d.Runs, sc, in)
+	}
+	var text string
+	var attached bool
+	err := h.d.Store.pool.QueryRow(ctx, `SELECT content,parent_message_id,
+		EXISTS (SELECT 1 FROM message_attachments WHERE message_id=m.id)
+		FROM messages m WHERE chat_id=$1 AND id=$2 AND role='user'`, in.ThreadID, props.regenerateID).
+		Scan(&text, &hooks.parentMsgID, &attached)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, &agui.InputError{Status: http.StatusNotFound, Code: "question_not_found"}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read stored agent question: %w", err)
+	}
+	if attached && !h.codeAvailable(ctx, props.agent) {
+		return nil, &agui.InputError{Status: http.StatusConflict, Code: "code_exec_unavailable"}
+	}
+	return genai.NewContentFromText(text, genai.RoleUser), nil
+}
+
+func (h *AgentChatHandler) admitAgentQuestion(ctx context.Context, tx pgx.Tx, chatID, question string, hooks *agentChatHooks, props agentChatProps) (string, error) {
+	// Independent sessions have one event stream. Check an explicit anchor
+	// under the admission lock so a stale tab cannot append to an older path.
+	anchor := props.parentID
+	if props.regenerateID != "" {
+		anchor = props.regenerateID
+	}
 	var parent string
-	err := tx.QueryRow(ctx, `SELECT id::text FROM messages WHERE chat_id = $1 AND (role <> 'ai' OR content <> '')
-		ORDER BY created_at DESC, id DESC LIMIT 1`, chatID).Scan(&parent)
-	switch {
-	case err == nil:
-		hooks.parentMsgID = &parent
-	case !errors.Is(err, pgx.ErrNoRows):
+	err := tx.QueryRow(ctx, `SELECT m.id::text FROM messages m WHERE m.chat_id=$1 AND
+		CASE WHEN $2 THEN NOT EXISTS (
+			SELECT 1 FROM messages child WHERE child.chat_id=m.chat_id AND child.parent_message_id=m.id)
+		ELSE m.role <> 'ai' OR m.content <> '' END
+		ORDER BY m.created_at DESC, m.id DESC LIMIT 1`, chatID, anchor != "").Scan(&parent)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("find agent question parent: %w", err)
 	}
+	if anchor != "" && anchor != parent {
+		return "", &agui.InputError{Status: http.StatusConflict, Code: "message_anchor_changed"}
+	}
+	if props.regenerateID != "" {
+		return props.regenerateID, nil
+	}
+	if parent != "" {
+		hooks.parentMsgID = &parent
+	}
 	params := agentQuestionParams(chatID, question, hooks.parentMsgID)
-	params.AttachmentIDs = attachments
+	params.AttachmentIDs = props.attachmentIDs
 	row, err := h.d.Store.AddMessageTx(ctx, tx, params)
 	if err != nil {
 		return "", err

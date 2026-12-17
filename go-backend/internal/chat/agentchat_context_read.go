@@ -123,16 +123,14 @@ func (s *contextSnapshot) loadToolUse(ctx context.Context, tx pgx.Tx, sc adkbrid
 
 func (s *contextSnapshot) loadActiveEvents(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope) error {
 	args := []any{agentChatApp, sc.UserID, sc.ChatID}
-	q := `SELECT e.body FROM adk_events e WHERE e.app_name=$1 AND e.user_id=$2 AND e.session_id=$3`
+	q := `WITH unfinished AS (` + unfinishedAgentTurns + `) SELECT e.body FROM adk_events e WHERE e.app_name=$1 AND e.user_id=$2 AND e.session_id=$3`
 	for _, r := range s.latest {
 		q += uncoveredEvents("e.ts", "e.body->>'invocationId'", r, &args)
 	}
 	// Match the committed-history projection used by the independent runner.
 	q += ` AND e.body->'content' IS NOT NULL AND e.body #> '{actions,compaction}' IS NULL
 		AND (e.body->>'author'='user' OR NOT EXISTS (
-			SELECT 1 FROM agent_runs r JOIN chat_turns t ON t.id=r.chat_turn_id
-			WHERE r.app_name=$1 AND r.user_id=$2::text::uuid AND r.thread_id=$3
-				AND r.id::text=(e.body #>> '{customMetadata,justrag.detachedRunId}') AND t.status NOT IN ('running','finished')
+			SELECT 1 FROM unfinished WHERE run_id=e.body #>> '{customMetadata,justrag.detachedRunId}'
 		))`
 	rows, err := tx.Query(ctx, q, args...)
 	if err != nil {
@@ -142,14 +140,11 @@ func (s *contextSnapshot) loadActiveEvents(ctx context.Context, tx pgx.Tx, sc ad
 	if err != nil {
 		return err
 	}
-	// A stopped turn contributes its committed partial answer, which has no
-	// ADK event row and belongs to the default branch and isolation scope.
+	// Transcript-only questions and stopped replies belong to the default scope.
 	args = args[:3]
-	q = `SELECT a.id::text, a.content, COALESCE(t.finished_at,a.created_at)
-		FROM agent_runs r JOIN chat_turns t ON t.id=r.chat_turn_id JOIN messages a ON a.id=t.answer_message_id
-		WHERE r.app_name=$1 AND r.user_id=$2 AND r.thread_id=$3 AND t.status='stopped' AND a.content<>''`
+	q = `SELECT id,author,content,at FROM (` + agentHistoryProjection + `) p WHERE visible`
 	if r := s.latest[[2]string{}]; r != nil {
-		q += uncoveredEvents("COALESCE(t.finished_at,a.created_at)", "''::text", r, &args)
+		q += uncoveredEvents("at", "''::text", r, &args)
 	}
 	rows, err = tx.Query(ctx, q, args...)
 	if err != nil {
@@ -157,12 +152,12 @@ func (s *contextSnapshot) loadActiveEvents(ctx context.Context, tx pgx.Tx, sc ad
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, answer string
+		var id, author, content string
 		var at time.Time
-		if err := rows.Scan(&id, &answer, &at); err != nil {
+		if err := rows.Scan(&id, &author, &content, &at); err != nil {
 			return err
 		}
-		s.events = append(s.events, transcriptEvent(id, "answer", genai.RoleModel, stoppedHistoryMarker+answer, at))
+		s.events = append(s.events, projectedTranscriptEvent(id, author, content, at))
 	}
 	return rows.Err()
 }

@@ -167,39 +167,69 @@ func transcriptEvent(id, author string, role genai.Role, text string, at time.Ti
 // uncommitted assistant reply into future prompts.
 type agentSessionHistory struct{ db pgxutil.Querier }
 
+// Both the model and context accounting project one committed partial answer
+// for a stopped run and hide uncommitted assistant events from failed runs.
+const unfinishedAgentTurns = `SELECT r.id::text AS run_id,t.status,a.content,COALESCE(t.finished_at,a.created_at) AS at,a.id::text AS answer_id
+	FROM agent_runs r JOIN chat_turns t ON t.id=r.chat_turn_id JOIN messages a ON a.id=t.answer_message_id
+	WHERE r.app_name=$1 AND r.user_id=$2::text::uuid AND r.thread_id=$3 AND t.status NOT IN ('running','finished')
+	UNION ALL
+	SELECT b.run_id::text,a.turn_status,a.content,b.partial_at,a.id::text
+	FROM (` + branchRunRecords + `) b JOIN messages a ON a.id=b.answer_id
+	WHERE b.session_id=$3 AND b.partial_at IS NOT NULL AND a.chat_id=$3::text::uuid`
+
+// A copied question without its answer has no run in the branch. Project its
+// transcript until regeneration admits an answer and ADK supplies the live input.
+const agentHistoryProjection = `SELECT run_id,answer_id AS id,'answer' AS author,content,at,
+	status='stopped' AND content<>'' AS visible FROM (` + unfinishedAgentTurns + `) u
+	UNION ALL
+	SELECT '',q.id::text,'user',q.content,q.created_at,true
+	FROM messages q WHERE q.chat_id=$3::text::uuid AND q.role='user'
+		AND EXISTS (SELECT 1 FROM adk_sessions s WHERE s.app_name=$1 AND s.user_id=$2
+			AND s.id=$3 AND s.state ? '` + branchRunsKey + `')
+		AND NOT EXISTS (
+			SELECT 1 FROM messages a WHERE a.chat_id=q.chat_id AND a.parent_message_id=q.id AND a.role='ai')`
+
+func projectedTranscriptEvent(id, author, content string, at time.Time) *session.Event {
+	if author == "user" {
+		return transcriptEvent(id, author, genai.RoleUser, content, at)
+	}
+	return transcriptEvent(id, author, genai.RoleModel, stoppedHistoryMarker+content, at)
+}
+
 func (h agentSessionHistory) Project(ctx context.Context, req *session.GetRequest, stored []*session.Event) ([]*session.Event, error) {
-	rows, err := h.db.Query(ctx, `SELECT r.id::text, t.status, a.content, COALESCE(t.finished_at,a.created_at), a.id::text
-		FROM agent_runs r JOIN chat_turns t ON t.id=r.chat_turn_id JOIN messages a ON a.id=t.answer_message_id
-		WHERE r.app_name=$1 AND r.user_id=$2 AND r.thread_id=$3 AND t.status NOT IN ('running','finished')`, req.AppName, req.UserID, req.SessionID)
+	rows, err := h.db.Query(ctx, agentHistoryProjection, req.AppName, req.UserID, req.SessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	current, parent := adkbridge.SessionRun(ctx)
 	unfinished := map[string]bool{}
-	var stopped []*session.Event
+	var projected []*session.Event
 	for rows.Next() {
-		var run, status, answer, id string
+		var run, id, author, content string
+		var visible bool
 		var at time.Time
-		if err := rows.Scan(&run, &status, &answer, &at, &id); err != nil {
+		if err := rows.Scan(&run, &id, &author, &content, &at, &visible); err != nil {
 			return nil, err
 		}
-		if run == current || run == parent {
-			continue
+		if run != "" {
+			if run == current || run == parent {
+				continue
+			}
+			unfinished[run] = true
 		}
-		unfinished[run] = true
-		if status == string(chatturn.Stopped) && answer != "" {
-			stopped = append(stopped, transcriptEvent(id, "answer", genai.RoleModel, stoppedHistoryMarker+answer, at))
+		if visible {
+			projected = append(projected, projectedTranscriptEvent(id, author, content, at))
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(unfinished) == 0 {
+	if len(unfinished) == 0 && len(projected) == 0 {
 		return stored, nil
 	}
 	stored = slices.DeleteFunc(stored, func(ev *session.Event) bool {
 		return unfinished[adkbridge.EventRun(ev)] && ev.Actions.Compaction == nil && ev.Author != "user"
 	})
-	return sortAgentHistory(req, append(stored, stopped...)), nil
+	return sortAgentHistory(req, append(stored, projected...)), nil
 }
