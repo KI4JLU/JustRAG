@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -181,5 +183,75 @@ func TestValidateJudgeReportFlags(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("%s: err = %v, want containing %q", tc.name, err, tc.wantErr)
 		}
+	}
+}
+
+func TestJudgeReportClearsStaleCoverageOnFailure(t *testing.T) {
+	rep := judgeReportFixture()
+	rep.Questions[2].Judge.Coverage = ptr(1)
+	fc := &fakeJudgeCompleter{
+		replies: map[string]string{"alpha question": `{"covered":[true,true,true,true]}`},
+		fail:    map[string]bool{"gamma question": true},
+	}
+	judgeReportAnswers(context.Background(), fc, rep)
+	if rep.Questions[2].Judge.Coverage != nil {
+		t.Error("stale coverage survived a failed judge call")
+	}
+	if rep.Questions[2].Judge.Answer != "answer C" {
+		t.Error("answer lost")
+	}
+	if m := rep.Aggregate.MeanCoverage; m == nil || *m != 1 {
+		t.Errorf("mean = %v, want only A's score", m)
+	}
+}
+
+func TestJudgeReportStopsWhenCancelled(t *testing.T) {
+	rep := judgeReportFixture()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fc := &fakeJudgeCompleter{}
+	res := judgeReportAnswers(ctx, fc, rep)
+	if fc.calls != 0 || res.Failed != 0 {
+		t.Errorf("calls=%d failed=%d, want none after cancel", fc.calls, res.Failed)
+	}
+}
+
+func TestValidateJudgeReportFlagsAliases(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "r.json")
+	if err := os.WriteFile(in, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sym := filepath.Join(dir, "sym.json")
+	if err := os.Symlink(in, sym); err != nil {
+		t.Fatal(err)
+	}
+	hard := filepath.Join(dir, "hard.json")
+	if err := os.Link(in, hard); err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"absolute": in, "symlink": sym, "hardlink": hard} {
+		if err := validateJudgeReportFlags(in, out, "", ""); err == nil {
+			t.Errorf("%s alias accepted", name)
+		}
+	}
+	if err := validateJudgeReportFlags(in, filepath.Join(dir, "new.json"), "", ""); err != nil {
+		t.Errorf("distinct output refused: %v", err)
+	}
+}
+
+func TestWriteReportJSONTightensExistingMode(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "o.json")
+	if err := os.WriteFile(p, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReportJSON(p, judgeReportFixture()); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v", fi.Mode().Perm())
 	}
 }

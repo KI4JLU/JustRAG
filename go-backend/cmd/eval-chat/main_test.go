@@ -449,3 +449,19 @@ func TestSummaryCountsAgentAnswers(t *testing.T) {
 		t.Fatalf("report %+v", rep)
 	}
 }
+
+func TestWriteReportTightensExistingMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.json")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReport(path, "golden.jsonl", nil); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", fi.Mode().Perm())
+	}
+}

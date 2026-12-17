@@ -406,7 +406,7 @@ func writeReport(path, goldenPath string, reps []questionResult) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	return eval.WritePrivateFile(path, b)
 }
 
 // summarize prints how many questions failed and how many the topic agent
