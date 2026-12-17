@@ -394,6 +394,9 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	if err != nil {
 		return nil, err
 	}
+	if err := reserveSavedCallIDs(ctx, props.progress, baseModel); err != nil {
+		return nil, err
+	}
 	hooks.model = baseModel.Name()
 	act := ActDispatchers(h.d.Registry, h.d.Importer, h.d.Library, props.language)
 	// Offer exactly what can execute.
@@ -443,6 +446,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		allowed = slices.DeleteFunc(allowed, func(name string) bool { return def.ToolLevel(name) == ToolBlock })
 		props.todos = todos
 		props.subagents = newSubagentTurn(h.d.Store, props.chatID, props.contextEmit, web)
+		props.subagents.progress = props.progress
 		tools, err = h.addPluginTools(ctx, &props, baseModel, tools)
 		if err != nil {
 			return nil, err

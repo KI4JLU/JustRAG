@@ -391,6 +391,12 @@ func (s *Store) settle(ctx context.Context, owner lease, p progress, end ending)
 		if _, err := tx.Exec(ctx, `UPDATE messages SET turn_status = $2, turn_reason = $3 WHERE id = $1`, answerID, change.Status, reason); err != nil {
 			return fmt.Errorf("mark settled answer: %w", err)
 		}
+		if change.Status == Stopped {
+			// A stopped answer is not retried.
+			if _, err := tx.Exec(ctx, `DELETE FROM harness_plugin_events WHERE chat_id = $1 AND kind = ANY($2)`, change.ChatID, savedWorkKinds); err != nil {
+				return fmt.Errorf("drop stopped turn's saved work: %w", err)
+			}
+		}
 		if change.Status == Finished && end.answer != nil {
 			return end.answer(ctx, tx, answerID)
 		}
@@ -441,6 +447,15 @@ func saveContent(ctx context.Context, tx pgx.Tx, answerID, content string) error
 	return nil
 }
 
+// The kinds of harness_plugin_events rows in which a running agent turn saves
+// its work, so that a retry can go on with it.
+const (
+	ToolResultKind   = "agent.tool_result"
+	SubagentWorkKind = "agent.subagent_work"
+)
+
+var savedWorkKinds = []string{ToolResultKind, SubagentWorkKind}
+
 func (s *Store) sweep(ctx context.Context) ([]StateChange, error) {
 	// SKIP LOCKED lets all API replicas sweep without waiting on active
 	// owners or each other. A pending cancel has the same precedence here
@@ -454,10 +469,12 @@ func (s *Store) sweep(ctx context.Context) ([]StateChange, error) {
 		finished_at = clock_timestamp(), completion_revision = ` + nextRevision + `, queued = false
 	FROM expired WHERE t.id = expired.id
 	RETURNING t.id, t.user_id, t.chat_id, t.answer_message_id, t.status, t.reason, t.completion_revision
+	), dropped AS (DELETE FROM harness_plugin_events e USING settled s
+		WHERE s.status = 'stopped' AND e.chat_id = s.chat_id AND e.kind = ANY($1)
 	) UPDATE messages m SET turn_status = s.status, turn_reason = s.reason
 	FROM settled s WHERE m.id = s.answer_message_id
 	RETURNING s.user_id::text, s.chat_id::text, s.id::text, s.status, s.completion_revision`
-	rows, err := s.pool.Query(ctx, sql)
+	rows, err := s.pool.Query(ctx, sql, savedWorkKinds)
 	if err != nil {
 		return nil, fmt.Errorf("sweep expired chat turns: %w", err)
 	}
