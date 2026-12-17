@@ -64,6 +64,7 @@ var (
 	errWorkspaceParent    = visibleErrf("The parent directory does not exist. Create it first with mkdir -p.")
 	errWorkspaceNotDir    = visibleErrf("A part of the path is a file, not a directory.")
 	errWorkspaceReadOnly  = visibleErrf("/skills is read-only. Write under %s.", workspaceDir)
+	errResultsReadOnly    = visibleErrf("/results is read-only. Read it with Read or Grep, and write under %s.", workspaceDir)
 	errWorkspaceOutside   = visibleErrf("Only paths under %s can be written.", workspaceDir)
 	errWorkspaceText      = visibleErrf("The content must be text: valid UTF-8 without NUL characters.")
 	errWorkspaceFileSize  = visibleErrf("The file would be larger than %d KiB. Split the content into several files.", workspaceMaxFile>>10)
@@ -92,6 +93,9 @@ func workspacePath(p string) (string, error) {
 	}
 	if p == "/"+skillsRoot || strings.HasPrefix(p, "/"+skillsRoot+"/") {
 		return "", errWorkspaceReadOnly
+	}
+	if p == resultsDir || strings.HasPrefix(p, resultsDir+"/") {
+		return "", errResultsReadOnly
 	}
 	rel, ok := strings.CutPrefix(p, workspaceDir+"/")
 	if !ok {

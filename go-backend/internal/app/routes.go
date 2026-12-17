@@ -26,6 +26,7 @@ import (
 	"github.com/justrag/go-backend/internal/adminmcp"
 	"github.com/justrag/go-backend/internal/adminproviders"
 	"github.com/justrag/go-backend/internal/adminusers"
+	"github.com/justrag/go-backend/internal/agentresults"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/analytics"
 	"github.com/justrag/go-backend/internal/apidocs"
@@ -1554,6 +1555,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 			tabularUploadLimits{reader: rc.chatStore},
 		),
 	}
+	savedResults := agentresults.New(rc.infra.db.Main, rc.infra.stor)
+	chatOpts = append(chatOpts, chat.WithSavedResults(savedResults))
 	if rc.agentDecisionStore != nil {
 		chatOpts = append(chatOpts, chat.WithDecisionRecorder(&decisionRecorderAdapter{store: rc.agentDecisionStore}))
 	}
@@ -1582,6 +1585,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		ConfluenceConns: agentChatConfluence,
 		Library:         rc.filesHandler,
 		LibraryFiles:    userfiles.NewIngester(userfiles.NewStore(rc.infra.db.Main), rc.infra.stor, userFileQuota{reader: rc.chatStore}),
+		Results:         savedResults,
 		Files:           rc.filesStore,
 		FileDates:       &fileDatesAdapter{store: rc.filesStore},
 	})

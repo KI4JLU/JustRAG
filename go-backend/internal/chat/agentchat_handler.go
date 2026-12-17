@@ -18,6 +18,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
+	"github.com/justrag/go-backend/internal/agentresults"
 	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
@@ -79,6 +80,8 @@ type AgentChatDeps struct {
 	Library         LibraryAdder // may be nil
 	// LibraryFiles backs SendUserFile; nil leaves the tool out.
 	LibraryFiles LibraryFileSaver
+	// Results keeps the full text of shortened tool results; nil keeps none.
+	Results *agentresults.Store
 	// Files counts a KB's files (empty KB → no_files); nil skips the check.
 	Files *files.PGStore
 	// FileDates resolves source files' dates for the retrieval (as the
@@ -422,7 +425,13 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 			}
 			tools = append(tools, codeTools...)
 		}
+		props.results = h.newSavedResults(def)
 		web := h.newWebTurn(def, props)
+		if props.results != nil {
+			props.results.cite = func(url, title, content string, fetched time.Time) int {
+				return web.cite(url, "", title, content, fetched).Index
+			}
+		}
 		tools = append(tools, h.webTools(ctx, def, web)...)
 		todos = &todoAllowance{mu: &web.mu, uses: web.uses}
 		tools = append(tools, todoWriteTool(todos), &questionTool{})
@@ -495,6 +504,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		Todos:                todos,
 		Agents:               agents,
 		Progress:             props.progress,
+		Results:              props.results,
 		IncludeAnswerHistory: includeHistory,
 		Language:             props.language,
 	})
@@ -660,6 +670,8 @@ type agentChatProps struct {
 	// chat without a topic. The web tools cite into it.
 	book   *AgentRetriever
 	chatID string
+	// results keeps the full text of shortened tool results.
+	results *savedResults
 	// webUses counts the turn's web tool calls; restored across a pause.
 	webUses   map[string]int
 	reasoning string // low | medium | high; "" = none

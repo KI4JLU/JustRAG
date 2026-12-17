@@ -710,7 +710,7 @@ in Postgres (`harness_workspace_files`), apart from the library and the code san
 
 All three are internal (group `act`, default `allow`, no condition) and act on the chat's own workspace only.
 File tool calls (`Read`, `Glob`, `Grep`, `Write`, `Edit`, `Bash`) do not count against `chat_answer_tools_max_rounds`;
-they have a cap of their own, 100 calls per run of an agent. `/skills` is read-only for them; `Bash` works in `/workspace` only. `.` segments of a relative path are dropped,
+they have a cap of their own, 100 calls per run of an agent. `/skills` and `/results` (the full text of shortened tool results, see `agent-context.md`) are read-only for them; `Bash` works in `/workspace` only. `.` segments of a relative path are dropped,
 `..` is refused. Text only: valid UTF-8 without NUL.
 
 **Quotas**, checked in one transaction under a per-user lock, so parallel sub-agents cannot exceed them:

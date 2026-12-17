@@ -74,6 +74,9 @@ type subagentTurn struct {
 	slots     chan struct{}
 	web       *agentWebTurn // the main agent's: the source book
 	progress  *turnProgress // nil saves nothing for a retry
+	// results and batchBytes bound the parallel results of one step (fitBatch).
+	results    *savedResults
+	batchBytes int
 }
 
 // newSubagentTurn keeps its counts in web's, which a pause checkpoints.
@@ -203,7 +206,7 @@ func subagentFailure(status, msg, partial string) map[string]any {
 // session is in memory and dropped: nothing of the child reaches the chat's
 // history but its result.
 func (r *subagentRun) run(ctx context.Context, userID string, child agent.Agent, prompt string) (text string, err error) {
-	sessions := session.InMemoryService()
+	sessions := batchSessions{Service: session.InMemoryService(), results: r.turn.results, budget: r.turn.batchBytes}
 	rn, err := runner.New(runner.Config{AppName: agentChatApp, Agent: child, SessionService: sessions})
 	if err != nil {
 		return "", fmt.Errorf("sub-agent runner: %w", err)
@@ -222,12 +225,16 @@ func (r *subagentRun) run(ctx context.Context, userID string, child agent.Agent,
 			}
 			text = subagentMoreText
 		}
+		for _, p := range w.pages {
+			r.turn.results.restorePages(p.result, p.pages)
+		}
 		for _, c := range w.contents {
 			ev := session.NewEvent(ctx, "resumed")
 			ev.Content, ev.Author = c, child.Name()
 			if c.Role == genai.RoleUser && !hasResponse(c) {
 				ev.Author = "user"
 			}
+			// Each result was saved as its call ended, before the batch was fitted.
 			if err := sessions.AppendEvent(ctx, created.Session, ev); err != nil {
 				return "", fmt.Errorf("restore sub-agent: %w", err)
 			}
@@ -298,7 +305,7 @@ func messageResult(c *genai.Content) (string, bool) {
 // callEnded saves and shows a call's outcome as soon as it ended, which can be
 // long before its siblings: a server that dies meanwhile leaves it finished.
 func (r *subagentRun) callEnded(ctx context.Context, id, name string, result map[string]any) {
-	r.work.result(ctx, id, result)
+	r.work.result(ctx, id, result, r.turn.results.pagesOf(result)...)
 	if ctx.Err() != nil && result["error"] != nil {
 		return
 	}

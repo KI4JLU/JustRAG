@@ -62,6 +62,8 @@ type agentFile struct {
 	// label goes before the content Read returns: "" for text activation
 	// authorizes as instructions, a DATA notice otherwise.
 	label string
+	// labelFor, when set, makes the label of a Read from the content.
+	labelFor func(content string) string
 	// audit records a Read of the file; nil records nothing.
 	audit func(context.Context) error
 }
@@ -173,7 +175,7 @@ func (c *fileContents) at(ctx context.Context, i int) (string, bool, error) {
 		var size int64
 		for c.next = i; c.next < len(c.files); c.next++ {
 			g := c.files[c.next]
-			if g.load == nil || len(paths) > 0 && size+g.size > contentBatch {
+			if g.load == nil || len(paths) > 0 && (size+g.size > contentBatch || rootOf(g.path) != rootOf(f.path)) {
 				break
 			}
 			paths = append(paths, g.path)
@@ -187,6 +189,12 @@ func (c *fileContents) at(ctx context.Context, i int) (string, bool, error) {
 	}
 	content, ok := c.loaded[f.path]
 	return content, ok, nil
+}
+
+// rootOf is the top-level directory of an absolute path: each has its own loader.
+func rootOf(p string) string {
+	root, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+	return root
 }
 
 func (s agentFileSpace) roots() []string {
@@ -318,6 +326,9 @@ func (s agentFileSpace) read(ctx context.Context, raw json.RawMessage) (string, 
 	}
 	if offset > len(lines) {
 		return "", &mcp.VisibleError{Msg: fmt.Sprintf("The file has %d lines; offset %d is past its end.", len(lines), offset)}
+	}
+	if f.labelFor != nil {
+		f.label = f.labelFor(content)
 	}
 	end := min(offset-1+limit, len(lines))
 	numbered := make([]string, 0, end-offset+1)

@@ -179,7 +179,7 @@ func TestWebResultsFitTheOutputCap(t *testing.T) {
 	big := strings.Repeat(">", 20000)
 	pages := []research.WebPage{{URL: "https://a.de", Content: big}, {URL: "https://b.de", Content: "short"},
 		{URL: "https://c.de", Title: strings.Repeat("T", 5000), Content: strings.Repeat("<x>", 5000)}}
-	kept := fitWebPages(pages)
+	kept, _ := fitWebPages(pages, 0)
 	require.Len(t, kept, 3)
 	require.Equal(t, "short", kept[1].Content)
 	require.LessOrEqual(t, len(kept[2].Title), webTitleBytes)

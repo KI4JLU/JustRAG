@@ -15,6 +15,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/justrag/go-backend/internal/agentresults"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatattach"
@@ -28,6 +29,7 @@ import (
 	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
+	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/sessionmem"
 	"github.com/justrag/go-backend/internal/store"
 	"github.com/justrag/go-backend/internal/tabular"
@@ -43,6 +45,7 @@ import (
 // Handler holds the dependencies for the chat CRUD endpoints.
 type Handler struct {
 	agentHistory       *PGStore
+	savedResults       *agentresults.Store // optional
 	asyncTurns         *asyncKBTurns
 	store              Store
 	aiResolver         *ai.ConfigResolver
@@ -214,6 +217,11 @@ type TabularCatalogSummariser interface {
 
 // HandlerOption is a functional option for NewHandler.
 type HandlerOption func(*Handler)
+
+// WithSavedResults deletes the saved agent results of a deleted chat at once.
+func WithSavedResults(s *agentresults.Store) HandlerOption {
+	return func(h *Handler) { h.savedResults = s }
+}
 
 // WithKBAccess sets the store citation visibility resolves capabilities
 // through outside the KB route chain (see Handler.kbAccess).
@@ -728,6 +736,16 @@ func (h *Handler) DeleteChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.cleanupChatAttachments(r.Context(), attachmentRefs)
+	if h.savedResults != nil {
+		// What fails here is left to the worker's hourly sweep.
+		safego.Go(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
+			defer cancel()
+			if _, err := h.savedResults.Purge(ctx); err != nil {
+				logctx.From(ctx).Warn("chat.delete: purge saved agent results", "error", err)
+			}
+		})
+	}
 
 	w.WriteHeader(http.StatusNoContent)
 }

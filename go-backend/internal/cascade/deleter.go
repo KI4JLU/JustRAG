@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/agentresults"
 	"github.com/justrag/go-backend/internal/libpaths"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/pgxutil"
@@ -117,6 +118,7 @@ func (d *Deleter) DeleteKB(ctx context.Context, kbID string) error {
 		return err
 	}
 	d.invalidateQueryCache(ctx, kbID, "kb_deleted")
+	d.purgeAgentResults(ctx)
 	return nil
 }
 
@@ -178,6 +180,7 @@ func (d *Deleter) DeleteUser(ctx context.Context, userID string) error {
 	for _, kbID := range kbIDs {
 		d.invalidateQueryCache(ctx, kbID, "user_deleted")
 	}
+	d.purgeAgentResults(ctx)
 	return nil
 }
 
@@ -208,6 +211,7 @@ func (d *Deleter) DeleteGlobalKB(ctx context.Context, kbID string) error {
 		return err
 	}
 	d.invalidateQueryCache(ctx, kbID, "global_kb_deleted")
+	d.purgeAgentResults(ctx)
 	return nil
 }
 
@@ -649,6 +653,18 @@ func (d *Deleter) dropTabularTablesForFiles(ctx context.Context, files []fileRec
 			slog.WarnContext(ctx, "cascade: drop tabular tables (best-effort)",
 				"file_id", f.ID, "error", err)
 		}
+	}
+}
+
+// purgeAgentResults deletes the saved agent results of the chats that went
+// (harness_saved_results sets chat_id NULL then). Best-effort: the worker's
+// hourly sweep does the same.
+func (d *Deleter) purgeAgentResults(ctx context.Context) {
+	if d.storage == nil || d.mainDB == nil {
+		return
+	}
+	if _, err := agentresults.New(d.mainDB, d.storage).Purge(ctx); err != nil {
+		slog.WarnContext(ctx, "cascade: purge saved agent results", "error", err)
 	}
 }
 
