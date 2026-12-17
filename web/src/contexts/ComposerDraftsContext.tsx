@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
-import { draftKeyFor, type ComposerDraft } from '../hooks/composerDraft';
+import { draftKeyFor, type ComposerDraftStore } from '../hooks/composerDraft';
 
-const ComposerDraftsContext = createContext<ComposerDraft | null>(null);
+const ComposerDraftsContext = createContext<ComposerDraftStore | null>(null);
 
 export const ComposerDraftsProvider = ComposerDraftsContext.Provider;
 

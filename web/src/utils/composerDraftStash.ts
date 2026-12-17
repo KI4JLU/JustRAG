@@ -63,7 +63,10 @@ export function takeStashedDrafts(userId: string): Record<string, string> | null
     if (!stash || stash.userId !== userId || !stash.drafts || typeof stash.drafts !== 'object') return null;
     const drafts: Record<string, string> = {};
     for (const [slot, value] of Object.entries(stash.drafts)) {
-      if (typeof value === 'string') drafts[slot] = value;
+      if (typeof value !== 'string') continue;
+      // Before topic and agent drafts shared a store, new:<topic id> was a topic slot.
+      const key = /^new:[^:]*$/.test(slot) ? `new:kb:${slot.slice(4)}` : slot;
+      drafts[key] = value;
     }
     return Object.keys(drafts).length > 0 ? drafts : null;
   } catch {

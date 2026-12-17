@@ -6,7 +6,9 @@ import { ChatTurnContext } from '../chatTurns/context';
 import { turnNoticeKey } from '../chatTurns/notice';
 import { ChatTurnStore } from '../chatTurns/store';
 import type { ChatEntry, FileEntry, KnowledgeBase, Message } from '../types';
+import { createComposerDraftStore } from './composerDraft';
 import { useChat } from './useChat';
+import type { AgentChatTarget } from './useChatAgent';
 
 const { fetch, errorToast } = vi.hoisted(() => ({ fetch: vi.fn<typeof globalThis.fetch>(), errorToast: vi.fn() }));
 vi.mock('axios');
@@ -45,11 +47,13 @@ function attachment(chatId?: string, turnId?: string) {
 
 const event = { preventDefault() {} } as React.FormEvent;
 const stores: ChatTurnStore[] = [];
-function mount(kbId = 'kb-a', onOpenRunningTurn?: (chatId: string) => void) {
+function mount(kbId = 'kb-a', onOpenRunningTurn?: (chatId: string) => void, agent?: AgentChatTarget) {
   const store = new ChatTurnStore();
   stores.push(store);
   const wrapper = ({ children }: { children: ReactNode }) => <ChatTurnContext.Provider value={store}>{children}</ChatTurnContext.Provider>;
+  const draftStore = createComposerDraftStore();
   const hook = renderHook(({ kbId, visible }) => useChat({
+    draftStore, agent,
     currentKb: { id: kbId, name: kbId } as KnowledgeBase, files, enhance: null,
     reasoningEnabled: false, webSearchEnabled: undefined, reasoningLevel: 'low', chatVisible: visible, onOpenRunningTurn,
   }), { wrapper, initialProps: { kbId, visible: true } });
@@ -59,7 +63,7 @@ function mount(kbId = 'kb-a', onOpenRunningTurn?: (chatId: string) => void) {
       expect(await hook.result.current.handleSendMessage(event)).toBe(true);
     });
   };
-  return { ...hook, store, send };
+  return { ...hook, store, draftStore, send };
 }
 
 function postBody(index: number) {
@@ -149,6 +153,56 @@ describe('chat turn isolation', () => {
     expect(fetch.mock.calls[3]).toEqual(['/api/chats/b/read', expect.objectContaining({ method: 'POST', body: '{"revision":1,"manual_unread_revision":0}' })]);
     expect(store.marker('b')?.unread).toBe(false);
     expect(store.marker('a')?.unread).toBe(true);
+  });
+
+  it.each(['navigated', 'revisited', 'signed out'])('handles a late agent admission after the user %s', async action => {
+    const agent = { agentId: 'atlas', onAdmitted: vi.fn(), onKbMismatch: vi.fn(), onKbUnavailable: vi.fn() };
+    let admit!: (response: Response) => void;
+    fetch.mockReturnValueOnce(new Promise<Response>(resolve => { admit = resolve; }));
+    const { result, unmount, draftStore, store } = mount(undefined, undefined, agent);
+    let send!: Promise<boolean>;
+    act(() => {
+      result.current.draft.set('first question');
+      send = result.current.handleSendMessage(event);
+      result.current.draft.set('follow-up');
+    });
+    unmount();
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    if (action === 'signed out') {
+      store.disconnect();
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    }
+    if (action === 'revisited') draftStore.createCursor('new:agent:atlas').set('later visit');
+    const response = attachment('created', 'turn');
+    await act(async () => {
+      admit(response.response);
+      expect(await send).toBe(action !== 'signed out');
+    });
+    expect(agent.onAdmitted).not.toHaveBeenCalled();
+    if (action === 'navigated') expect(draftStore.entries()).toEqual({ 'chat:created': 'follow-up' });
+    else expect(draftStore.entries()).toEqual({ 'new:agent:atlas': action === 'revisited' ? 'later visit' : 'follow-up' });
+  });
+
+  it('does not hand a sent agent question back when its chat is left before the admission', async () => {
+    const agent = { agentId: 'atlas', onAdmitted: vi.fn(), onKbMismatch: vi.fn(), onKbUnavailable: vi.fn() };
+    vi.mocked(axios.get).mockResolvedValue({ data: [] });
+    const { result, unmount, draftStore } = mount(undefined, undefined, agent);
+    await act(async () => { await result.current.handleSelectChat({ ...chats('a', ''), type: 'agent', agentId: 'atlas' }); });
+    let admit!: (response: Response) => void;
+    fetch.mockReturnValueOnce(new Promise<Response>(resolve => { admit = resolve; }));
+    const posts = fetch.mock.calls.length;
+    let send!: Promise<boolean>;
+    act(() => {
+      result.current.draft.set('sent question');
+      send = result.current.handleSendMessage(event);
+    });
+    unmount();
+    expect(fetch.mock.calls[posts][1]?.signal?.aborted).toBe(false);
+    await act(async () => {
+      admit(attachment('a', 'turn').response);
+      expect(await send).toBe(true);
+    });
+    expect(draftStore.entries()).toEqual({});
   });
 
   it('detaches with the app session and leaves the server turn alone', async () => {
