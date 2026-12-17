@@ -1165,6 +1165,8 @@ func PrepareChatContext(
 		if lcErr == nil {
 			lcCtx.EnhancedQuery = result.EnhancedQuery
 			lcCtx.TabularTrace = tabularTrace
+			// No TabularResult: map-reduce assembles no tabular addendum, so
+			// the answer never saw that result and it is no evidence for it.
 			return lcCtx, nil
 		}
 		logctx.From(ctx).Warn("longcontext: map_reduce consumer failed; falling back to flat assembly", "error", lcErr)
