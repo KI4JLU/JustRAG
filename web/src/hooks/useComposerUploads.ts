@@ -32,7 +32,7 @@ interface Uploads {
  * forgotten (a late result for one is ignored; the server sweeps the
  * unattached file after a day).
  */
-export function useComposerUploads(kbId: string | undefined, t: Translator, locale = 'de') {
+export function useComposerUploads(kbId: string | null | undefined, t: Translator, locale = 'de') {
   const [uploads, setUploads] = useState<Uploads>({ ids: [], byId: {} });
   // Read synchronously by the submit handler, which runs before a re-render.
   const uploadsRef = useRef(uploads);
@@ -51,7 +51,7 @@ export function useComposerUploads(kbId: string | undefined, t: Translator, loca
 
   const start = useCallback((file: ChipFile) => {
     const kb = kbIdRef.current;
-    if (!kb) return;
+    if (kb === undefined) return;
     uploadChatAttachment(kb, file, tRef.current, localeRef.current).then(
       uploaded => update(prev => (prev.byId[file.id]
         ? { ...prev, byId: { ...prev.byId, [file.id]: { status: 'done', uploaded } } }

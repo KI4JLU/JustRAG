@@ -27,10 +27,12 @@ import { SourceList } from '../sources/SourceList';
 import { useSourcePanel } from '../../contexts/SourcePanelContext';
 import { formatMessageTime } from '../../utils/chatDates';
 import { previewKindOf } from '../../utils/previewKind';
+import { AgentFiles } from './AgentFiles';
 import { AttachmentChipItem } from './AttachmentChipItem';
 import { InjectionBadge } from '../files/InjectionBadge';
 
 interface MessageBubbleProps {
+    blockRemoteMedia?: boolean;
     message: Message;
     readOnly?: boolean;
     isStreaming?: boolean;
@@ -68,6 +70,7 @@ interface MessageBubbleProps {
      * withoutCitations.
      */
     showCitations?: boolean;
+    literalBrackets?: boolean;
 }
 
 interface ConfidenceProps {
@@ -222,7 +225,7 @@ function ConflictsDetails({ conflicts, t }: { conflicts: MessageConflict[]; t: (
     );
 }
 
-function MessageBubble({ message: rawMessage, readOnly = false, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
+function MessageBubble({ blockRemoteMedia, literalBrackets, message: rawMessage, readOnly = false, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
     const { t, language } = useTheme();
     // An answer without its citations for a caller who may not see them.
     // Everything below — rendering, copy and export — reads this one object.
@@ -469,6 +472,8 @@ function MessageBubble({ message: rawMessage, readOnly = false, showCitations = 
                     // needs button semantics.
                     <div ref={contentRef} style={{ minWidth: 0 }}>
                         <MessageContent
+                            literalBrackets={literalBrackets}
+                            blockRemoteMedia={blockRemoteMedia}
                             content={message.content}
                             reasoning={message.reasoning}
                             isThinking={isThinking}
@@ -485,6 +490,7 @@ function MessageBubble({ message: rawMessage, readOnly = false, showCitations = 
                             reasoningOpen={reasoningOpen}
                             onToggleReasoning={() => toggleSection('reasoning')}
                         />
+                        {!!message.attachments?.length && <AgentFiles files={message.attachments} inline />}
                     </div>
                 ) : isQuestion ? (
                     <>

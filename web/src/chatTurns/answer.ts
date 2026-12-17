@@ -1,7 +1,10 @@
+import type { AgentInterrupt } from './agent';
 import type { Message, TrajectoryEvent } from '../types';
 import { addMessageToTree, remapMessageId, removeSubtree, updateMessageInTree } from '../utils/messageTree';
 
 export interface TurnAnswer {
+  runId?: string;
+  interrupts?: AgentInterrupt[];
   turnId: string;
   answerId?: string;
   questionId?: string;
@@ -19,7 +22,7 @@ export interface TurnAnswer {
 
 export function savedAnswerMetadata(message?: Message): Partial<Message> {
   return {
-    sources: message?.sources, reasoning: message?.reasoning, trajectory: message?.trajectory,
+    attachments: message?.attachments, sources: message?.sources, reasoning: message?.reasoning, trajectory: message?.trajectory,
     verification: message?.verification, followUpQuestions: message?.followUpQuestions,
     structured_table: message?.structured_table, conflicts: message?.conflicts,
   };

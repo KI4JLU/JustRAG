@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react';
+import type { PdfFocus } from '../../utils/passageMarks';
 import type { PreviewBack } from '../preview/PreviewHeader';
 
 const PdfPreviewModal = lazy(() => import('../preview/PdfPreviewModal').then(m => ({ default: m.PdfPreviewModal })));
@@ -7,7 +8,7 @@ const TablePreviewDialog = lazy(() => import('../tablePreview/TablePreviewDialog
 const TextSourceViewer = lazy(() => import('../sidebar/TextSourceModal').then(m => ({ default: m.TextSourceViewer })));
 
 export type LibraryPreviewTarget = (
-    | { kind: 'pdf'; id: string; name: string; downloadPath?: string }
+    | { kind: 'pdf'; id: string; name: string; downloadPath?: string; page?: number; focus?: PdfFocus }
     // `kbFile`: a topic's file (a synced source's entry), not a library file.
     | { kind: 'image' | 'audio' | 'video'; id: string; name: string; kbFile?: boolean }
     | {
@@ -27,7 +28,8 @@ export type LibraryPreviewTarget = (
  * The dialogs of a library file's preview (useLibraryPreview opens them):
  * the sources list's own, reading the owner-only library routes.
  */
-export function LibraryPreviewDialogs({ open, onClose: close, onLeave }: {
+export function LibraryPreviewDialogs({ open, onClose: close, onLeave, canDownload = true }: {
+    canDownload?: boolean;
     open: LibraryPreviewTarget | null;
     onClose: () => void;
     /** Closes the preview for its way back, without returning focus (the list it goes back to takes it). */
@@ -38,16 +40,16 @@ export function LibraryPreviewDialogs({ open, onClose: close, onLeave }: {
     return (
         <Suspense fallback={null}>
         {open?.kind === 'pdf' && (
-            <PdfPreviewModal show onClose={close} fileId={open.id} fileName={open.name} page={1} back={back}
-                downloadPath={open.downloadPath ?? `/api/library/files/${open.id}/download`} canDownload />
+            <PdfPreviewModal show onClose={close} fileId={open.id} fileName={open.name} page={open.page ?? 1} highlights={open.focus?.highlights} pages={open.focus?.pages} back={back}
+                downloadPath={open.downloadPath ?? `/api/library/files/${open.id}/download`} canDownload={canDownload} />
         )}
         {(open?.kind === 'image' || open?.kind === 'audio' || open?.kind === 'video') && (
-            <MediaPreviewModal show onClose={close} fileId={open.id} fileName={open.name} kind={open.kind} back={back} userFileId={open.kbFile ? undefined : open.id} canDownload />
+            <MediaPreviewModal show onClose={close} fileId={open.id} fileName={open.name} kind={open.kind} back={back} userFileId={open.kbFile ? undefined : open.id} canDownload={canDownload} />
         )}
         {open?.kind === 'text' && (
             <TextSourceViewer show onClose={close} fileName={open.name} content={open.content} format={open.format} back={back} origin={open.origin}
                 extractedFrom={open.extracted ? open.id : undefined}
-                downloadPath={open.downloadPath ?? `/api/library/files/${open.id}/download`} canDownload />
+                downloadPath={open.downloadPath ?? `/api/library/files/${open.id}/download`} canDownload={canDownload} />
         )}
         {/* The topic's tables; the original downloads from the library row, not from here. */}
         {open?.kind === 'sheet' && (

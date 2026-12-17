@@ -1,19 +1,18 @@
 import { useEffect } from 'react';
-import { useKbChat } from '../../contexts/KbChatContext';
+import { useChatHistory } from '../../contexts/ChatHistoryContext';
 
 /**
- * The desktop app's menu commands that act on the open topic. Today one:
+ * The desktop app's menu commands for the current view. Today one:
  * „Neuer Chat" (⌘N / Ctrl+N), which does what the sidebar's row does. The
  * host owns the shortcut — a browser keeps ⌘N for a new window, so the
  * website has none — and reports it through the bridge; in a browser the
  * bridge does not exist and this renders and does nothing.
  */
 export function DesktopMenuCommands() {
-  const { chat } = useKbChat();
-  const { handleNewChat } = chat;
+  const { newChat } = useChatHistory();
   useEffect(
-    () => window.nativeShell?.onNewChat?.(handleNewChat),
-    [handleNewChat],
+    () => newChat ? window.nativeShell?.onNewChat?.(newChat) : undefined,
+    [newChat],
   );
   return null;
 }

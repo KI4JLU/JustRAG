@@ -5,7 +5,7 @@ import { STORAGE_NAMESPACE, useSharedStoredFlag } from './useStoredFlag';
  * Chat attachments and sources are kept differently (see the notice texts),
  * so each kind has its own notice and its own acceptance.
  */
-export type UploadKind = 'chat' | 'source';
+export type UploadKind = 'chat' | 'source' | 'agent';
 
 /**
  * Per user, so a second account on the same browser is asked on its own
@@ -52,15 +52,16 @@ export function useUploadStorageNotice(userId: string, kind: UploadKind) {
 /** For the dialog: the notice to show now, and its answers. */
 export function useUploadStorageNoticeDialog(userId: string) {
   const [, acceptChat] = useSharedStoredFlag(uploadStorageNoticeKey(userId, 'chat'), false);
+  const [, acceptAgent] = useSharedStoredFlag(uploadStorageNoticeKey(userId, 'agent'), false);
   const [, acceptSource] = useSharedStoredFlag(uploadStorageNoticeKey(userId, 'source'), false);
   const ask = useSyncExternalStore(subscribe, head);
   const kind = ask && ask.userId === userId ? ask.kind : null;
 
   const accept = useCallback(() => {
     if (!kind) return;
-    (kind === 'chat' ? acceptChat : acceptSource)(true);
+    ({ chat: acceptChat, agent: acceptAgent, source: acceptSource })[kind](true);
     answer(userId, kind, true);
-  }, [kind, userId, acceptChat, acceptSource]);
+  }, [kind, userId, acceptChat, acceptAgent, acceptSource]);
   const decline = useCallback(() => {
     if (kind) answer(userId, kind, false);
   }, [kind, userId]);
