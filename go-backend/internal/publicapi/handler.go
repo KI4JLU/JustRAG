@@ -18,6 +18,7 @@ import (
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/research"
 	"github.com/justrag/go-backend/internal/usage"
@@ -32,7 +33,7 @@ import (
 // It combines KB listing with the chat operations used by the internal chat package.
 type Store interface {
 	// KB listing
-	ListKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error)
+	ListDiscoverableKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error)
 	// Chat operations
 	GetChats(ctx context.Context, kbID, userID string) ([]chat.ChatRow, error)
 	GetChatByID(ctx context.Context, chatID string) (*chat.ChatRow, error)
@@ -40,6 +41,9 @@ type Store interface {
 	CreateChat(ctx context.Context, kbID, userID, title string) (*chat.ChatRow, error)
 	AddMessage(ctx context.Context, params chat.AddMessageParams) (*chat.MessageRow, error)
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
+	// ChatRoleRequiresReasoning reports whether the role an answer in
+	// chatID ("" = the KB's active role) uses requires reasoning.
+	ChatRoleRequiresReasoning(ctx context.Context, kbID, chatID string) (bool, error)
 	// Required by chat.CondenseFollowUp via GetChatMessages above, and GetMessageAncestors.
 	GetMessageAncestors(ctx context.Context, messageID, chatID string) ([]chat.MessageRow, error)
 }
@@ -153,7 +157,7 @@ func (a chatStoreAdapter) GetChatHistoryPage(context.Context, string, string, ch
 func (a chatStoreAdapter) GetAllChats(_ context.Context, _, _ string, _ int) ([]chat.ChatListRow, error) {
 	return nil, nil
 }
-func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ *string, _ *string) error {
+func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ chat.FeedbackInput) error {
 	return nil
 }
 func (a chatStoreAdapter) UpdateMessageVerification(_ context.Context, _ string, _ *chat.MessageVerification) error {
@@ -268,7 +272,7 @@ func (h *Handler) ListKBs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	kbs, err := h.store.ListKnowledgeBases(r.Context(), user.ID, limit, offset)
+	kbs, err := h.store.ListDiscoverableKnowledgeBases(r.Context(), user.ID, limit, offset)
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch knowledge bases")
 		return
@@ -546,6 +550,14 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 			reasoningLevel = "medium"
 		}
 	}
+	// A role that requires reasoning thinks whatever the request asked
+	// (public API chats answer in the KB's active role).
+	if required, err := h.store.ChatRoleRequiresReasoning(ctx, kbID, ""); err != nil {
+		logctx.From(ctx).Warn("publicapi: reading whether the role requires reasoning failed; using the requested level",
+			"error", err, "kb_id", kbID)
+	} else {
+		reasoningLevel = kbbehavior.ReasoningLevelFor(reasoningLevel, required)
+	}
 
 	// ------------------------------------------------------------------
 	// Streaming path
@@ -675,7 +687,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	// ------------------------------------------------------------------
 	// Non-streaming path
 	// ------------------------------------------------------------------
-	result, err := ai.GenerateCompletion(ctx, h.aiResolver, body.Message, systemPrompt, kbID, reasoningLevel != "")
+	result, err := ai.GenerateAnswer(ctx, h.aiResolver, nil, body.Message, systemPrompt, kbID, reasoningLevel)
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to generate response")
 		return

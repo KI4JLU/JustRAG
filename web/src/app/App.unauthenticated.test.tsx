@@ -117,7 +117,9 @@ describe('App — legal pages on the unauthenticated route', () => {
 
         render(<App />);
 
-        const link = await screen.findByRole('button', { name: tr(linkKey, lang) });
+        const link = await screen.findByRole('link', { name: tr(linkKey, lang) });
+        expect(link).toHaveAttribute('href', `/${name}`);
+        expect(link).not.toHaveAttribute('target');
         await userEvent.click(link);
 
         // The page rendered at all — i.e. every provider `LegalPage` consumes
@@ -147,14 +149,14 @@ describe('App — legal pages on the unauthenticated route', () => {
 
     render(<App />);
 
-    await userEvent.click(await screen.findByRole('button', { name: tr('termsOfUse', 'de') }));
+    await userEvent.click(await screen.findByRole('link', { name: tr('termsOfUse', 'de') }));
 
     const message = await screen.findByText(tr('pageLoadError', 'de'));
     expect(screen.getByRole('region', { name: `${tr('toastRegionLabel', 'de')} alt+T` })).toContainElement(message);
   });
 
   it('returns to the login screen from a legal page', async () => {
-    // Guards the round trip: the footer link and the back control are the
+    // Guards the round trip: the footer link and the logo link home are the
     // only navigation the unauthenticated route has, and a provider mounted
     // per-branch would break the way back as readily as the way in.
     localStorage.setItem('language', 'de');
@@ -162,11 +164,11 @@ describe('App — legal pages on the unauthenticated route', () => {
 
     render(<App />);
 
-    await userEvent.click(await screen.findByRole('button', { name: tr('privacyPolicy', 'de') }));
+    await userEvent.click(await screen.findByRole('link', { name: tr('privacyPolicy', 'de') }));
     expect(await screen.findByRole('heading', { level: 1, name: tr('privacyPolicyTitle', 'de') }))
       .toBeInTheDocument();
 
-    await userEvent.click(await screen.findByRole('button', { name: new RegExp(tr('backToHome', 'de')) }));
+    await userEvent.click(await screen.findByRole('link', { name: tr('goToApp', 'de').replace('{name}', 'JLU RAG') }));
     expect(await screen.findByRole('heading', { level: 1, name: tr('loginWelcome', 'de') }))
       .toBeInTheDocument();
   });

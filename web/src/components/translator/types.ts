@@ -79,7 +79,13 @@ export interface TextRequestSettings {
   style: RephraseStyle | null;
   tone: RephraseTone | null;
   glossaryIds: readonly string[];
+  /** What the text is written in, as `textFormat` detected it; the prompt names it. */
+  format: RequestFormat;
+  /** The programming language of code, when known. */
+  codeLanguage: string;
 }
+
+export type RequestFormat = 'plain' | 'markdown' | 'html' | 'xml' | 'latex' | 'code';
 
 export interface TranslateRequest extends Partial<TextRequestSettings> {
   text: string[];

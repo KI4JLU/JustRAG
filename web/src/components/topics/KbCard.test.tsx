@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { KbRoleBadge, PrivateKbCard } from './KbCard';
+import { KbListHeader, KbRoleBadge, PrivateKbCard } from './KbCard';
 import { translations, type Language } from '../../i18n/translations';
 import type { KnowledgeBase } from '../../types';
 
@@ -53,7 +53,7 @@ function renderCard(item: KnowledgeBase, lang: Language = 'de') {
 }
 
 /** The mockup card: 36 files, 53 messages, used yesterday, updated 7 days ago, „Privat". */
-const MOCKUP = kb({ fileCount: 36, turnCount: 53, lastActivityAt: ago(DAY), lastIngestedAt: ago(7 * DAY), oldestFileAt: ago(400 * DAY) });
+const MOCKUP = kb({ fileCount: 36, turnCount: 53, myLastActivityAt: ago(DAY), lastIngestedAt: ago(7 * DAY), oldestFileAt: ago(400 * DAY) });
 
 beforeEach(() => { vi.useFakeTimers({ now: NOW }); });
 afterEach(() => { vi.useRealTimers(); });
@@ -75,37 +75,59 @@ describe('PrivateKbCard meta lines', () => {
     expect(updatedLine).toHaveTextContent(`${t('kbCardUpdated')} ${updated}`);
     expect(within(updatedLine).getByText(updated).textContent).toBe(updated);
 
-    // Own topic: no owner line.
-    expect(screen.queryByTestId('kb-meta-owner')).toBeNull();
+    // Own topic: no owner on the badge.
+    expect(screen.getByTestId('kb-visibility-badge')).not.toHaveTextContent(translations.visibilitySharedBy.de.replace(' {name}', ''));
   });
 
-  it('falls back to createdAt for „Genutzt" when there is no activity yet', () => {
-    renderCard(kb({ createdAt: ago(3 * 3_600_000) }));
-    expect(screen.getByTestId('kb-meta-used')).toHaveTextContent('Genutzt vor 3 Stunden');
+  // ORACLE: „Genutzt" is the caller's own last use — everyone's
+  // (lastActivityAt) and the topic's creation date are never shown in its place.
+  it('shows „noch nie" for „Genutzt" when the caller never used the topic', () => {
+    renderCard(kb({ createdAt: ago(3 * 3_600_000), lastActivityAt: ago(DAY) }));
+    expect(screen.getByTestId('kb-meta-used')).toHaveTextContent('Genutzt noch nie');
+  });
+
+  it('reads the caller\'s own use, not everyone\'s', () => {
+    renderCard(kb({ lastActivityAt: ago(3_600_000), myLastActivityAt: ago(7 * DAY) }));
+    expect(screen.getByTestId('kb-meta-used')).toHaveTextContent('Genutzt vor 7 Tagen');
+  });
+
+  // ORACLE: translations.ts kbCardUpdating/kbCardUpdatingMany — files being
+  // ingested are a visible meta line (the footer hides on hover, so a chip's
+  // tooltip could not be read), in place of „Aktualisiert", and no footer chip.
+  it('shows files being ingested as „Wird aktualisiert" in place of „Aktualisiert"', () => {
+    const { container } = renderCard(kb({ fileCount: 40, processingFileCount: 3, lastIngestedAt: ago(DAY) }));
+    expect(screen.getByTestId('kb-meta-processing')).toHaveTextContent('Wird aktualisiert 3 Dateien');
+    expect(screen.queryByTestId('kb-meta-updated')).toBeNull();
+    const footer = container.querySelector('[data-slot="card-footer"]') as HTMLElement;
+    expect(footer.querySelectorAll('.home-view__chip')).toHaveLength(1);
   });
 
   it('omits the „Aktualisiert" line for a topic without files', () => {
-    renderCard(kb({ lastActivityAt: ago(DAY) }));
+    renderCard(kb({ myLastActivityAt: ago(DAY) }));
     expect(screen.getByTestId('kb-meta-used')).toBeInTheDocument();
     expect(screen.queryByTestId('kb-meta-updated')).toBeNull();
   });
 
-  it('adds the owner line for a topic somebody else owns, with the name as the value', () => {
+  // ORACLE: translations.ts visibilitySharedBy — the owner of a topic somebody
+  // else shared is named on the badge, not on a meta line of its own.
+  it('names the owner of a topic somebody else shared on the badge', () => {
     renderCard(kb({ userId: 'user-9', myRole: 'view', ownerFirstName: 'Ada', ownerLastName: 'Lovelace', memberCount: 3 }));
-    const owner = screen.getByTestId('kb-meta-owner');
-    expect(owner).toHaveTextContent(translations.sharedBy.de.replace('{name}', 'Ada Lovelace'));
-    expect(within(owner).getByText('Ada Lovelace')).toBeInTheDocument();
+    const label = translations.visibilitySharedBy.de.replace('{name}', 'Ada Lovelace');
+    expect(screen.getByTestId('kb-visibility-badge')).toHaveTextContent(label);
+    expect(screen.getByTestId('kb-visibility-badge')).toHaveAttribute('title', label);
+    expect(screen.queryByText(/Lovelace/, { selector: '[data-slot="card-meta-value"]' })).toBeNull();
   });
 
   it('keeps the footer to the count chips and the badge — no freshness chip', () => {
     const { container } = renderCard(MOCKUP);
     const footer = container.querySelector('[data-slot="card-footer"]') as HTMLElement;
     const chips = Array.from(footer.querySelectorAll('.home-view__chip'));
-    // Two chips: files and messages (their sr-only phrases are the oracle).
+    // One chip, the files (its sr-only phrase is the oracle). No message
+    // count: `turnCount` (53 here) is every user's, so the card leaves it out.
     expect(chips.map((c) => c.querySelector('.sr-only')?.textContent)).toEqual([
       translations.kbFilesChip.de.replace('{n}', '36'),
-      translations.kbMessagesChip.de.replace('{n}', '53'),
     ]);
+    expect(footer.textContent).not.toContain('53');
     expect(within(footer).getByText(translations.visibilityPersonal.de)).toBeInTheDocument();
     // The oldest date (400 days ago) is shown nowhere any more.
     expect(container.textContent).not.toMatch(/letztes Jahr|Ältester/);
@@ -127,6 +149,17 @@ describe('PrivateKbCard meta lines', () => {
  * every fixture but the legacy one is owned by 'user-9', so the owner column
  * decides nothing there.
  * ------------------------------------------------------------------------- */
+// ORACLE: translations.ts kbListColLastUsed — the list column holds the
+// caller's own last use („noch nie" without one), so its header says „Zuletzt
+// genutzt", not everyone's „Zuletzt aktiv".
+describe('KbListHeader', () => {
+  it('labels the last-use column as the caller\'s own use', () => {
+    const { container } = render(<KbListHeader t={tFor('de')} />);
+    const labels = Array.from(container.querySelectorAll('span')).map((s) => s.textContent);
+    expect(labels).toEqual(['Thema', 'Quellen', 'Zuletzt genutzt', 'Freigabe', '']);
+  });
+});
+
 describe('PrivateKbCard share item', () => {
   // Radix's dropdown measures and captures pointers, which jsdom lacks, and
   // its open path waits on real timers.
@@ -157,7 +190,7 @@ describe('PrivateKbCard share item', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: new RegExp(`^${translations.kbActions.en}: `) }));
-    // Delete/leave is ungated, so the menu opens in every case.
+    // Every row here holds a membership or settings, so the menu opens.
     const menu = within(await screen.findByRole('menu'));
     return menu.queryByRole('menuitem', { name: `${translations.share.en}…` });
   }
@@ -186,6 +219,42 @@ describe('PrivateKbCard share item', () => {
     await userEvent.click((await shareItem(item, 'user', onOpenShare))!);
     expect(onOpenShare).toHaveBeenCalledTimes(1);
     expect(onOpenShare).toHaveBeenCalledWith(item, expect.anything());
+  });
+});
+
+describe('PrivateKbCard leave item', () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    Element.prototype.hasPointerCapture = vi.fn(() => false);
+    Element.prototype.setPointerCapture = vi.fn();
+    Element.prototype.releasePointerCapture = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  const renderMenu = (item: KnowledgeBase, systemRole = 'user') => render(
+    <PrivateKbCard
+      kb={item} currentUserId="user-1" systemRole={systemRole} removingKb={false} t={tFor('en')} language="en"
+      onSelectKB={vi.fn()} onOpenShare={vi.fn()} onToggleFavorite={vi.fn()}
+      onOpenSettings={vi.fn()} onRenameKB={vi.fn()} onDeleteKB={vi.fn()}
+    />,
+  );
+  const trigger = () => screen.queryByRole('button', { name: new RegExp(`^${translations.kbActions.en}: `) });
+
+  it('offers leave to a member', async () => {
+    renderMenu(kb({ userId: 'user-9', visibility: 'public', myRole: 'view' }));
+    await userEvent.click(trigger()!);
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.getByRole('menuitem', { name: `${translations.leaveTopic.en}…` })).toBeInTheDocument();
+  });
+
+  // A system admin sees a staged public topic without a kb_members row: the
+  // server has no membership to leave (GET …/membership/impact answers 404).
+  it('offers no leave without a membership', async () => {
+    renderMenu(kb({ userId: 'user-9', visibility: 'public', isPublished: false, myRole: undefined }), 'admin');
+    await userEvent.click(trigger()!);
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.queryByRole('menuitem', { name: `${translations.leaveTopic.en}…` })).toBeNull();
+    expect(menu.queryByRole('menuitem', { name: `${translations.delete.en}…` })).toBeNull();
   });
 });
 

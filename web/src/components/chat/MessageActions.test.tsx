@@ -25,6 +25,12 @@ vi.mock('../../contexts/ThemeContext', () => ({
         answerCopied: 'Copied',
         exportFailed: 'Export failed',
         sourcesHeading: 'Sources',
+        feedbackTitleNegative: 'What could be better?',
+        feedbackReason_outdated: 'Outdated',
+        feedbackShareLabel: 'Include a copy of this chat',
+        feedbackNameLabel: 'Include your name',
+        feedbackReason_technical: 'Technical problem',
+        techKind_formatting: 'Formatting',
       };
       return translations[key] || key;
     }
@@ -146,5 +152,47 @@ describe('MessageActions feedback flow', () => {
     await user.type(textarea, 'great answer');
     await user.click(screen.getByRole('button', { name: 'Send' }));
     expect(onFeedback).toHaveBeenLastCalledWith('positive', 'great answer');
+  });
+
+  // Oracle: the feedback contract (API.md § Group feedback) — a negative
+  // feedback may carry one reason and the opt-in to share question and answer;
+  // both reach the handler only when chosen.
+  it('sends the chosen reason and the share opt-in with a negative feedback', async () => {
+    const user = userEvent.setup();
+    const onFeedback = vi.fn();
+    render(<MessageActions message={aiMessage} onFeedback={onFeedback} />);
+    await user.click(screen.getByRole('button', { name: 'Unhelpful answer' }));
+    expect(onFeedback).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Outdated' }));
+    expect(screen.getByRole('checkbox', { name: /Include a copy of this chat/ })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onFeedback).toHaveBeenLastCalledWith('negative', undefined, { reason: 'outdated', copyChat: true, named: false });
+  });
+
+  it('shares nothing when the person unticks it', async () => {
+    const user = userEvent.setup();
+    const onFeedback = vi.fn();
+    render(<MessageActions message={aiMessage} onFeedback={onFeedback} />);
+    await user.click(screen.getByRole('button', { name: 'Unhelpful answer' }));
+    await user.click(screen.getByRole('checkbox', { name: /Include a copy of this chat/ }));
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onFeedback).toHaveBeenLastCalledWith('negative', undefined, { copyChat: false, named: false });
+  });
+
+  it('submits a technical report with the required copy and optional name', async () => {
+    const user = userEvent.setup();
+    const onFeedback = vi.fn();
+    render(<MessageActions message={aiMessage} onFeedback={onFeedback} />);
+    await user.click(screen.getByRole('button', { name: 'Unhelpful answer' }));
+    await user.click(screen.getByRole('button', { name: 'Technical problem' }));
+    await user.click(screen.getByRole('button', { name: 'Formatting' }));
+    expect(screen.getByRole('checkbox', { name: /Include a copy of this chat/ })).toBeDisabled();
+    const name = screen.getByRole('checkbox', { name: /Include your name/ });
+    expect(name).not.toBeChecked();
+    await user.click(name);
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onFeedback).toHaveBeenCalledExactlyOnceWith('negative', undefined, {
+      reason: 'technical', technicalKind: 'formatting', copyChat: true, named: true,
+    });
   });
 });

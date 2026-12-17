@@ -31,6 +31,18 @@ If staging uses compose files other than `docker-compose.yml` +
 `docker-compose.production.yml`, adjust `COMPOSE_FILE` in the `.service`
 file (colon-separated, read by `docker compose` itself).
 
+For the code execution sandbox, set `SANDBOX_TOKEN` in `.env` and append
+`:deploy/staging/docker-compose.sandbox.yml` to `COMPOSE_FILE` (needs Docker
+28 or newer). It is for staging only, see the comment in that file.
+After a change to the proxy's config in that file, recreate it by hand
+(`docker compose up -d --force-recreate sandbox-proxy`): compose does not notice.
+
+Check it; 401 means that the request reached a sandbox container:
+
+```bash
+docker compose exec go-server curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' -X POST http://sandbox-proxy:8080/v1/runs
+```
+
 ## Day to day
 
 ```bash

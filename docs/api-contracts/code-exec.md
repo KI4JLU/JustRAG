@@ -3,7 +3,7 @@
 How a chat offers the `code_exec` tool: the model writes Python, the sandbox runs it with the files of the conversation, and files the code writes come back as downloads.
 Backend: `go-backend/internal/codeexec` (turn, files, sandbox client), `internal/mcp/builtin/code_exec.go` (the tool), `internal/app/code_exec.go` (wiring). Setting up the sandbox: `docs/runbooks/code-exec-sandbox.md`.
 
-No chat uses the tool yet. Without a `codeexec.Turn` in the context it refuses every call; that keeps it out of the topic chats and planners.
+Topic chats in agent mode with an attached document (`chat_topic_agent_enabled`) use the tool, see `docs/agent-orchestration.md` § Topic agent mode; the general chat does not yet. Without a `codeexec.Turn` in the context it refuses every call; that keeps it out of the other topic chats and the planners.
 
 ## Overview
 
@@ -37,6 +37,7 @@ outputs := turn.Outputs() // []codeexec.OutputFile{ID, Name, Mime, Size}, oldest
 - The code finds the files in `/work/in`. If two have the same name, the newest keeps it and older ones become `name (2).csv`.
 - A run gets at most 100 files and 50 MiB together. Files that do not fit are left out, and the model is told which.
 - Files created earlier in the same turn are added automatically.
+- `Turn.AddDerived` adds files made from the attachments, in memory only; they count against the same limits. A topic in agent mode uses it for each document's text (`.md`), printed lines (`.txt`, PDF with a text layer) and tables (`.csv`, index `__tables.json`): `docs/agent-orchestration.md` § Topic agent mode, "Files the agent reads".
 
 Tell the model which files exist: name, size and, for tables, the columns and a few rows. For CSV and text files, also say that the file is the original and may need `encoding=` (`cp1252`, `utf-16`) or `sep=`. Do not put large files into the prompt as text. File names and contents are untrusted data, not instructions.
 
@@ -85,7 +86,7 @@ Download: `GET /api/library/files/{id}/download`, owner only, always sent as an 
 
 ## Results and errors
 
-A finished run is a normal tool result (`result`). Its text says how the run ended, which files were saved or left out, and what the program printed (stdout and stderr, 64 KB each).
+A finished run is a normal tool result (`result`). Its text says how the run ended, which files were saved or left out, and what the program printed (stdout and stderr, 64 KB each). `turn.LimitText(n)` caps that text for the model; the full stdout stays available to the server (`mcp.MetaStdout`, `adkbridge.WithResultHook`).
 
 | What happened | Tool answer |
 |---|---|
