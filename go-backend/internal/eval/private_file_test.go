@@ -44,27 +44,34 @@ func TestWritePrivateFileNewFile(t *testing.T) {
 	}
 }
 
-func TestWritePrivateFileThroughSymlink(t *testing.T) {
+// A report is confidential: a link, a pipe or a device could hand it to
+// somebody else. It is refused, at the start of a run already.
+func TestWritePrivateFileRefusesWhatIsNoRegularFile(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real.json")
-	if err := os.WriteFile(target, []byte("old"), 0o644); err != nil {
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "link.json")
+	link, dangling := filepath.Join(dir, "link.json"), filepath.Join(dir, "dangling.json")
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := WritePrivateFile(link, []byte("new")); err != nil {
+	if err := os.Symlink(filepath.Join(dir, "missing"), dangling); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-		t.Errorf("the link was replaced: %v %v", fi, err)
+	for _, p := range []string{link, dangling, "/dev/null", dir} {
+		if err := WritePrivateFile(p, []byte("new")); err == nil {
+			t.Errorf("WritePrivateFile(%s) wrote", p)
+		}
+		if err := CheckWritable(p); err == nil {
+			t.Errorf("CheckWritable(%s) passed", p)
+		}
 	}
-	if b, _ := os.ReadFile(target); string(b) != "new" {
+	if b, _ := os.ReadFile(target); string(b) != "old" {
 		t.Errorf("target = %q", b)
 	}
-	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o600 {
-		t.Errorf("mode = %v", fi.Mode().Perm())
+	if err := CheckWritable("/dev/stdout"); err != nil {
+		t.Errorf("stdout: %v", err)
 	}
 }
 
@@ -91,26 +98,6 @@ func TestWritePrivateFileInReadOnlyDir(t *testing.T) {
 	}
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %v", fi.Mode().Perm())
-	}
-}
-
-// A file that is not ours to chmod fails instead of staying readable.
-func TestWritePrivateFileInPlaceNeedsChmod(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root may chmod anything")
-	}
-	if err := writeInPlace("/dev/null", []byte("x"), true); err == nil {
-		t.Error("chmod of a file of another owner went unnoticed")
-	}
-}
-
-func TestWritePrivateFileDevice(t *testing.T) {
-	// A device is written as it is: never replaced, never chmodded.
-	if err := WritePrivateFile("/dev/null", []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	if fi, err := os.Stat("/dev/null"); err != nil || fi.Mode()&os.ModeDevice == 0 {
-		t.Errorf("/dev/null is no device any more: %v %v", fi, err)
 	}
 }
 
