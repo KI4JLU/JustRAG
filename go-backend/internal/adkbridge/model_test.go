@@ -608,3 +608,71 @@ func TestWatchStreamsTextAtTheLimit(t *testing.T) {
 		t.Errorf("stats = %+v", w.stats)
 	}
 }
+
+// Visible text restarts the limit. A call cut in its answer is told apart from
+// one whose text was followed by a tool call, so was no answer.
+func TestWatchStreamsCutAfterText(t *testing.T) {
+	req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("q", genai.RoleUser)}}
+	text := ai.StreamChunk{Content: "Ich "}
+	args := ai.StreamChunk{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "c", Name: "x", Arguments: " "}}}
+	for name, c := range map[string]struct {
+		first    []ai.StreamChunk
+		loop     ai.StreamChunk
+		inAnswer bool
+	}{
+		"reasoning after text":      {[]ai.StreamChunk{text}, ai.StreamChunk{ReasoningContent: "x"}, true},
+		"whitespace after text":     {[]ai.StreamChunk{text}, ai.StreamChunk{Content: "\n"}, true},
+		"tool call after text":      {[]ai.StreamChunk{text}, args, false},
+		"text again after the call": {[]ai.StreamChunk{text, args, text}, ai.StreamChunk{}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewModel(&endlessClient{chunks: c.first, chunk: c.loop}, "gemma").WatchStreams(StreamWatch{NoTextLimit: 50 * time.Millisecond})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			var got error
+			for _, err := range m.GenerateContent(ctx, req, true) {
+				got = err
+			}
+			if !errors.Is(got, ErrStreamCut) || errors.Is(got, ErrAnswerCut) != c.inAnswer {
+				t.Errorf("err = %v, want cut in its answer = %v", got, c.inAnswer)
+			}
+		})
+	}
+}
+
+// Silence past the idle limit is a cut for a watched model while its context
+// lives; for any other it stays the error it was.
+func TestWatchStreamsCountsSilenceAsCut(t *testing.T) {
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"x\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+	run := func(m *Model, limit time.Duration) (err error) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("q", genai.RoleUser)}}
+		for _, e := range m.StreamIdleLimit(time.Hour, 100*time.Millisecond).GenerateContent(ctx, req, true) {
+			err = e
+		}
+		return err
+	}
+	m := NewModel(ai.NewClient(srv.URL+"/v1/", "k"), "gemma")
+	watched := m.WatchStreams(StreamWatch{NoTextLimit: time.Hour})
+	if err := run(watched, 5*time.Second); !errors.Is(err, ErrStreamCut) || !strings.Contains(err.Error(), "sent nothing for 100ms") {
+		t.Errorf("watched: %v", err)
+	}
+	if err := run(m, 5*time.Second); errors.Is(err, ErrStreamCut) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("not watched: %v", err)
+	}
+	if err := run(watched, 30*time.Millisecond); errors.Is(err, ErrStreamCut) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the turn is over: %v", err)
+	}
+}
