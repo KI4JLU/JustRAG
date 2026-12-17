@@ -588,7 +588,6 @@ function BlockEditor({
             {/* What the model is told to write, in the AI colour (DS `variant="ai"`). */}
             <Textarea
               size="sm"
-            size="sm"
               variant="ai"
               value={block.instruction}
               rows={2}
