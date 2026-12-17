@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowLeft, ArrowUp, Check, Save, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Check, PenLine, Trash2 } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -7,14 +7,15 @@ import {
   Button,
   Card,
   CardContent,
-  CardHeader,
-  CardTitle,
+  CardStrip,
+  Eyebrow,
   IconAction,
   Input,
   Label,
   Markdown,
   PanelSection,
   Select,
+  Separator,
   SelectContent,
   SelectItem,
   SelectTrigger,
@@ -154,20 +155,25 @@ export function TemplateEditor({ draft, values, onSave, onBack }: TemplateEditor
 
   return (
     <Card className="flex min-w-0 flex-col">
-      <CardHeader className="flex flex-row flex-wrap items-center gap-stack-sm">
+      {/* The Atlas proposal: ← and „Vorlage bearbeiten" as the strip's small capitals, a rule, then the
+          template's name as a title to type over (a pencil says so), „Speichern" at the end. */}
+      <CardStrip size="sm" className="flex items-center gap-3">
         <IconAction label={t('transcriptionTemplateBack')} onClick={onBack}>
           <ArrowLeft {...ICON} />
         </IconAction>
-        <CardTitle asChild>
-          <h2>{t('transcriptionTemplateEditorTitle')}</h2>
-        </CardTitle>
-        <div className="flex min-w-48 flex-1 flex-col">
+        <Eyebrow asChild>
+          <h2 className="shrink-0">{t('transcriptionTemplateEditorTitle')}</h2>
+        </Eyebrow>
+        <Separator orientation="vertical" className="data-[orientation=vertical]:h-6" />
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <Label htmlFor={nameId} className="sr-only">
             {t('transcriptionTemplateNameLabel')}
           </Label>
           <Input
             id={nameId}
             ref={nameField}
+            variant="title"
+            className="w-auto min-w-0 field-sizing-content"
             value={name}
             maxLength={TEMPLATE_NAME_MAX}
             placeholder={t('transcriptionTemplateNameLabel')}
@@ -177,12 +183,16 @@ export function TemplateEditor({ draft, values, onSave, onBack }: TemplateEditor
               if (problem === 'name') setProblem(null);
             }}
           />
+          {/* Clicking the pencil puts the cursor in the name. */}
+          <label htmlFor={nameId} className="flex shrink-0 cursor-text text-on-surface-variant">
+            <PenLine {...ICON} />
+          </label>
         </div>
-        <Button type="button" disabled={saving} onClick={() => void submit()}>
-          {saving ? <Spinner size="sm" label={t('transcriptionTemplateSaving')} /> : <Save {...ICON} />}
+        <Button type="button" className="shrink-0" disabled={saving} onClick={() => void submit()}>
+          {saving ? <Spinner size="sm" label={t('transcriptionTemplateSaving')} /> : null}
           {t('transcriptionTemplateSave')}
         </Button>
-      </CardHeader>
+      </CardStrip>
       <CardContent className="grid gap-stack-lg lg:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-stack-lg">
           {problem && (
