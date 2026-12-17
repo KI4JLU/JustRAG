@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,7 +43,10 @@ func (h *handler) execute(ctx context.Context, meta sandbox.RunMeta) (sandbox.Ru
 
 	stdout, stderr := &capped{max: h.cfg.MaxStream}, &capped{max: h.cfg.MaxStream}
 	killed := false
-	cmd := exec.CommandContext(ctx, h.cfg.Python, "main.py")
+	cmd, err := h.command(ctx)
+	if err != nil {
+		return sandbox.RunResult{}, err
+	}
 	cmd.Dir = h.cfg.WorkDir
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -49,6 +54,9 @@ func (h *handler) execute(ctx context.Context, meta sandbox.RunMeta) (sandbox.Ru
 		"MPLCONFIGDIR=/tmp",
 		"MPLBACKEND=Agg",
 		"OPENBLAS_NUM_THREADS=1",
+		// Otherwise every thread reserves address space for an arena of its
+		// own, and a thread pool runs into MaxMemory without using it.
+		"MALLOC_ARENA_MAX=2",
 		"PYTHONUNBUFFERED=1",
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -87,6 +95,21 @@ func (h *handler) execute(ctx context.Context, meta sandbox.RunMeta) (sandbox.Ru
 	res.Stdout, res.StdoutTruncated = stdout.text()
 	res.Stderr, res.StderrTruncated = stderr.text()
 	return res, nil
+}
+
+// command runs main.py with MaxMemory as its address space limit. prlimit sets
+// it on itself and then becomes Python, so the code never runs without it.
+func (h *handler) command(ctx context.Context) (*exec.Cmd, error) {
+	if h.cfg.MaxMemory == 0 || runtime.GOOS != "linux" {
+		return exec.CommandContext(ctx, h.cfg.Python, "main.py"), nil
+	}
+	// Looked up here: prlimit would report a missing Python as a failed run.
+	python, err := exec.LookPath(h.cfg.Python)
+	if err != nil {
+		return nil, err
+	}
+	limit := "--as=" + strconv.FormatInt(h.cfg.MaxMemory, 10)
+	return exec.CommandContext(ctx, "prlimit", limit, python, "main.py"), nil
 }
 
 // killLeftovers kills what the run left behind, so nothing writes to the
