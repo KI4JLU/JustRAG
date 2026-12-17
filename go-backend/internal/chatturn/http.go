@@ -171,26 +171,29 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), databaseTimeout)
 	defer cancel()
+	// Load the owner-scoped snapshots before checking the binding. A turn
+	// committed with a first KB attachment then always sees its KB checked.
+	var turns []Snapshot
+	var readErr error
+	if id := r.URL.Query().Get("turnId"); id != "" {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			readErr = ErrNotFound
+		} else {
+			var snapshot Snapshot
+			snapshot, readErr = h.store.get(ctx, scope.user.ID, scope.chatID, parsed.String())
+			turns = []Snapshot{snapshot}
+		}
+	} else {
+		turns, readErr = h.store.list(ctx, scope.user.ID, scope.chatID)
+	}
 	citations, err := h.visibility(ctx, scope)
 	if err != nil {
 		writeTurnError(ctx, w, err)
 		return
 	}
-	var turns []Snapshot
-	if id := r.URL.Query().Get("turnId"); id != "" {
-		parsed, parseErr := uuid.Parse(id)
-		if parseErr != nil {
-			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "chat turn not found")
-			return
-		}
-		var snapshot Snapshot
-		snapshot, err = h.store.get(ctx, scope.user.ID, scope.chatID, parsed.String())
-		turns = []Snapshot{snapshot}
-	} else {
-		turns, err = h.store.list(ctx, scope.user.ID, scope.chatID)
-	}
-	if err != nil {
-		writeTurnError(ctx, w, err)
+	if readErr != nil {
+		writeTurnError(ctx, w, readErr)
 		return
 	}
 	if !citations {
@@ -261,6 +264,14 @@ func (h *Handler) Attach(ctx context.Context, w http.ResponseWriter, turn Snapsh
 }
 
 func (h *Handler) attach(ctx context.Context, w http.ResponseWriter, scope streamScope, cursor int64, initial *Snapshot) {
+	// A GET must establish that this turn exists before resolving the chat's
+	// KB: a first attachment and its turn can commit together. For a POST,
+	// admission already committed the turn before entering Attach.
+	var state Snapshot
+	var stateErr error
+	if initial == nil {
+		state, stateErr = h.state(ctx, scope)
+	}
 	nextPermission := time.Now().Add(streamPermissionPoll)
 	citations, err := h.streamVisibility(ctx, scope)
 	if err != nil {
@@ -296,15 +307,17 @@ func (h *Handler) attach(ctx context.Context, w http.ResponseWriter, scope strea
 		return
 	default:
 	}
-	state, err := h.state(ctx, scope)
-	if err != nil {
+	if initial != nil {
+		state, stateErr = h.state(ctx, scope)
+	}
+	if stateErr != nil {
 		if initial == nil {
-			writeTurnError(ctx, w, err)
+			writeTurnError(ctx, w, stateErr)
 		} else if ctx.Err() == nil {
 			select {
 			case <-h.runner.draining:
 			default:
-				logctx.From(ctx).Warn("chatturn: read state after admission", "turn_id", scope.turnID, "error", err)
+				logctx.From(ctx).Warn("chatturn: read state after admission", "turn_id", scope.turnID, "error", stateErr)
 				_ = sendGap(stream)
 			}
 		}

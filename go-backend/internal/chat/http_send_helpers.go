@@ -203,7 +203,7 @@ func (h *Handler) resolveOrCreateChat(ctx context.Context, w http.ResponseWriter
 			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to fetch chat")
 			return "", "", false
 		}
-		if chat == nil || chat.UserID != userID || chat.KbID != kbID {
+		if chat == nil || chat.UserID != userID || chat.KbID != kbID || chat.AgentID != "" {
 			httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "access denied")
 			return "", "", false
 		}

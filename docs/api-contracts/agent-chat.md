@@ -5,16 +5,82 @@ The event sequences below describe the request-bound stream. The async section d
 
 Protocol: [AG-UI](https://docs.ag-ui.com). Any AG-UI client (for example `@ag-ui/client`'s `HttpAgent`) can drive this endpoint. This document describes only what this server sends and accepts.
 
-## Conventions
+## Independent agents
 
-- One endpoint: `POST /api/kb/{id}/agui/chat`. Auth as for the other chat routes (`Authorization: Bearer <jwt>` or the session cookie). KB role `view` or higher.
+All three agent routes require the usual authenticated session. Global-only
+`agent_chat_enabled` defaults to `false`. A client discovers the surface with
+`GET /api/agents`. It returns `[]` when disabled or a JSON array of
+`{id, name, description}` when enabled. The built-in entry is `atlas`
+(“Atlas Agent”). Discovery exposes only those three fields to all callers.
+
+Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
+`RunAgentInput`, for example:
+
+```json
+{"threadId":"","runId":"","messages":[{"id":"q1","role":"user","content":"Hello!"}]}
+```
+
+- A new thread starts with no KB by default. Atlas answers directly with its
+  conversation instructions and prior committed chat history. There is no
+  retrieval, KB search, memory tool or sources event on a zero-KB turn.
+- To attach a topic, include `"forwardedProps":{"kbId":"<KB UUID>"}` on a
+  question, including a later question in an existing zero-KB thread. The
+  server requires the running user's current KB view access and binds the KB
+  in the same transaction as the first accepted question using it. Later
+  questions and resumes may omit the field or repeat the same UUID. A resume
+  continues with its original resource. The binding is permanent and uses
+  the usual topic deletion lifecycle. A new thread can use a different KB.
+- Atlas keeps its agent instructions and the globally resolved answer model
+  with or without a KB. With a KB it uses the KB chat retrieval floor, stable numbered sources,
+  abstention, and gated session-memory tools. The KB stays read-only even for
+  its owner. A configured web-search action may be offered at a dead end.
+  The client resumes an interrupt on the same agent POST with the server's
+  `threadId` and AG-UI `resume` payload as described below.
+- All sends and resumes are detached `kind: "agent"` turns. The global
+  `chat_async_turns_enabled` and per-KB `chat_agent_chat_enabled` switches
+  govern the existing KB routes independently. Use a quoted `Idempotency-Key`
+  for retries. Keep `X-Chat-Id` and `X-Chat-Turn-Id` from admission. Disconnecting
+  ends only the attachment. Numbered AG-UI events, snapshots, replay cursors,
+  gaps, timeouts, queue limits and cancellation follow the async contract.
+- Sends and resumes share 20 requests per minute per authenticated user (`agent_chat`).
+  Generate-class agent actions use their own 10/minute per-user budget (`agent_generate`).
+  Both return 429 with `Retry-After` when exhausted.
+- List the owner's threads with `GET /api/agents/atlas/chats` (array, newest
+  activity first). Each row has `type: "agent"`, `agentId: "atlas"`, the
+  standard turn/read state, and `kbId` (empty string before binding).
+  Shared topic history omits KB-less threads. Continue by sending the stored
+  chat ID as `threadId` on the same agent POST.
+- Reload the transcript at `GET /api/chats/{id}/messages` and snapshots at
+  `GET /api/chats/{id}/turns`. Reattach with
+  `GET /api/chats/{id}/turns/{turnId}/stream?after={cursor}` or
+  `Last-Event-ID`. Explicitly stop via `POST /api/chats/{id}/turns/{turnId}/cancel`.
+  These existing owner-scoped routes remain available after disabling discovery.
+  Once a KB is attached, the chat row, messages, turn snapshots and replay also
+  require the owner's current KB view permission. A revoked owner gets 403, a
+  missing chat or KB gets 404, and history lists and live `chat.turn` notifications
+  omit inaccessible threads. Research status and report export by chat ID apply the same check.
+  Each retrieval, including a model-requested follow-up search, checks current
+  access. A revoked view role stops the turn with the existing `stopped` status.
+
+Before streaming, the agent POST returns `404 not_found` for a disabled or
+unknown agent (likewise the agent history route), `404 thread_not_found` for
+a foreign, unknown or non-agent thread, `400 invalid_kb_id` for a non-UUID
+attachment, `404 kb_not_found` for a missing KB, `403 forbidden` for inadequate
+view access, and `409 thread_kb_mismatch` for a different bound KB.
+These identifiers are in the JSON `error` field. KB role previews return
+`409 not_available_in_preview`. Other input, pause and capacity errors follow
+the existing AG-UI and async contracts.
+
+## KB route conventions
+
+- KB endpoint: `POST /api/kb/{id}/agui/chat`. Auth as for the other chat routes (`Authorization: Bearer <jwt>` or the session cookie). KB role `view` or higher.
 - It is a **separate endpoint** from the legacy `POST /api/kb/{id}/chat`. Both write into the same `chats`/`messages` tables, so an agent chat shows up in `GET /api/kb/{id}/chats` and its messages in `GET /api/chats/{id}/messages` like any other chat.
 - **Feature flag:** per KB, `chat_agent_chat_enabled` (default off). It is set per KB via `PUT /api/kb/{id}/settings` `{"configs":{"chat_agent_chat_enabled":"true"}}`; that route needs **both** a system role `api-user`, `admin` or `superadmin` **and** KB role `admin` (the KB advanced-settings gate). While it is off the endpoint answers `404 {"error":"not_found"}` for that KB. Hide the agent-chat UI then.
 - Errors before the stream starts are JSON `{"error":"<string>"}` with a non-200 status (table below). Once the response is `200 text/event-stream`, errors arrive as a `RUN_ERROR` event instead.
 - Provider and database error text never reaches the client. Show a generic failure text for `500`, `RUN_ERROR` and tool errors reading `tool failed`.
 - Rate limit: shared with the legacy chat send route (the `chat` limiter, 20 requests per minute). `429 {"error":"Too many requests from this IP, please try again later."}` with a `Retry-After` header. A resume counts as a request.
 
-## Thread = chat
+## KB threads
 
 `threadId` **is** the chat id (a UUID).
 
