@@ -118,7 +118,13 @@ describe('agent chat context', () => {
     }
     for (const label of ['62 % belegt', '38 Nachrichten', '4 Aufrufe', 'Zusammenfassen ab 80 %']) expect(panel.getByText(label)).toBeVisible();
     expect(panel.getByRole('img', { name: /Anweisungen und Plugins.*Frei/ })).toBeVisible();
-    expect(panel.getByText(/Bei langen Chats/)).toBeVisible();
+    // The explanation waits behind the info button and does not open with the panel.
+    expect(screen.queryByText(/Bei langen Chats/)).not.toBeInTheDocument();
+    const info = panel.getByRole('button', { name: 'Erklärung zum Kontext' });
+    await keyboard.tab();
+    expect(info).toHaveFocus();
+    await waitFor(() => expect(info).toHaveAccessibleDescription(/Bei langen Chats/));
+    await keyboard.tab();
     expect(action()).toBeEnabled();
     await keyboard.keyboard('{Escape}');
     await waitFor(() => expect(ring).toHaveFocus());
