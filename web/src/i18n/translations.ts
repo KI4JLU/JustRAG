@@ -2,6 +2,7 @@ import { agentChatTranslations } from './translations.agentChat';
 import { assistantTranslations } from './translations.assistant';
 import { publicationTranslations } from './translations.publication';
 import { adminTranslations } from './translations.admin';
+import { agentContextTranslations } from './translations.agentContext';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
 import { translatorTranslations } from './translations.translator';
@@ -3317,6 +3318,7 @@ export const translations = {
 
     // Agent step timeline above an answer (translations.agentSteps.ts)
     ...agentStepsTranslations,
+    ...agentContextTranslations,
 
     // Topic settings workflow view (translations.workflow.ts)
     ...workflowTranslations,
