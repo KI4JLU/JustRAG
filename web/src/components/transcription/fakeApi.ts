@@ -335,6 +335,12 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       });
     },
 
+    async previewTemplate(structure, transcriptId, signal) {
+      await wait(summaryMs, signal);
+      const written = transcriptId === null ? sampleWritten : instructionTakenUp;
+      return structure.flatMap((block) => (block.type === 'section' ? [written(block.instruction)] : []));
+    },
+
     async createSampleSummary(templateId, signal) {
       const template = templates.get(templateId);
       if (!template) throw new FakeHttpError(404, 'not_found');

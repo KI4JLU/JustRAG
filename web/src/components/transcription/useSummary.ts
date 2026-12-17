@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { draftInput, type TemplateDraft } from './templateDraft';
-import type { Summary, Template, TranscriptionApi } from './types';
+import type { Summary, Template, TemplateBlock, TranscriptionApi } from './types';
 
 /** The template a summary uses until another is chosen: the server's standard one. */
 const DEFAULT_TEMPLATE_ID = 'legacy';
@@ -43,6 +43,11 @@ export interface SummaryController {
    * tab's example only once the server can summarise it (`createSampleSummary`).
    */
   canGenerate: boolean;
+  /**
+   * „Vorschau testen": what the model writes for each AI section of a template being edited, in order;
+   * `null` while the server cannot (`previewTemplate`).
+   */
+  previewTemplate: ((structure: TemplateBlock[]) => Promise<string[]>) | null;
   /** (Re)writes the summary of the chosen template. */
   generate: () => void;
 }
@@ -156,6 +161,11 @@ export function useSummary(api: TranscriptionApi, transcriptId: string | null): 
       });
   }, [api, transcriptId, template]);
 
+  const previewTemplate = useMemo(
+    () => (api.previewTemplate ? (structure: TemplateBlock[]) => api.previewTemplate!(structure, transcriptId) : null),
+    [api, transcriptId],
+  );
+
   return {
     templates,
     template,
@@ -165,6 +175,7 @@ export function useSummary(api: TranscriptionApi, transcriptId: string | null): 
     summary: template ? (summaries[template.id] ?? null) : null,
     status: (template && working[template.id]) || 'idle',
     canGenerate,
+    previewTemplate,
     generate,
   };
 }

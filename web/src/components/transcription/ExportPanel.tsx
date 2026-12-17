@@ -243,6 +243,7 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
     return (
       <TemplateEditor
         draft={editing}
+        onPreview={summary.previewTemplate}
         values={{
           title,
           date: new Date().toLocaleDateString(uiLanguage === 'de' ? 'de-DE' : 'en-GB'),
