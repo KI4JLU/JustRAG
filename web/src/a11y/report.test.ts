@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
-  REPORT_VERSION, criteriaFromTags, describeRatchet, findingKey, formatBaseline, parseBaseline,
-  pruneBaseline, ratchet, seedBaseline, type Baseline, type Finding,
+  REPORT_VERSION, baselineFor, criteriaFromTags, describeRatchet, findingKey, findingsFromViolations,
+  formatBaseline, mergeReport, parseBaseline, pruneBaseline, ratchet, seedBaseline, settleTarget,
+  type A11yReport, type Baseline, type Finding,
 } from './report';
 
 function finding(rule: string, target: string): Finding {
@@ -85,5 +86,88 @@ describe('describeRatchet', () => {
 describe('findingKey', () => {
   it('is rule and target', () => {
     expect(findingKey(finding('label', 'page:/ [light]'))).toBe('label @ page:/ [light]');
+  });
+});
+
+describe('findingsFromViolations', () => {
+  it('keeps rule, impact, criteria, node count and up to three selectors', () => {
+    const violation = {
+      id: 'color-contrast', impact: 'serious' as const, tags: ['wcag2aa', 'wcag143'], help: 'Contrast',
+      nodes: [{ target: ['#a'] }, { target: ['iframe', '#b'] }, { target: ['#c'] }, { target: ['#d'] }],
+    };
+    expect(findingsFromViolations('story:x--y [dark]', [violation])).toEqual([{
+      rule: 'color-contrast', target: 'story:x--y [dark]', impact: 'serious', wcag: ['1.4.3'], nodes: 4,
+      help: 'Contrast', examples: ['#a', 'iframe #b', '#c'],
+    }]);
+  });
+});
+
+describe('baselineFor', () => {
+  it('keeps the entries of exactly one target', () => {
+    const b: Baseline = {
+      version: REPORT_VERSION,
+      known: ['a @ story:x--y [light]', 'a @ story:x--y [dark]', 'a @ story:x--yy [light]', 'a @ page:/ [light]'],
+    };
+    expect(baselineFor('story:x--y [light]', b).known).toEqual(['a @ story:x--y [light]']);
+  });
+});
+
+describe('settleTarget', () => {
+  const target = 'story:x--y [light]';
+  const b: Baseline = {
+    version: REPORT_VERSION,
+    known: ['gone @ story:x--y [light]', 'kept @ story:x--y [light]', 'other @ story:z--z [light]', 'a @ page:/ [light]'],
+  };
+  const found = [finding('kept', target), finding('new', target)];
+
+  // ORACLE: the ratchet's contract — added = found and not known, stale = known and not found,
+  // and only for this target: another story's entry is not this story's business.
+  it('check reports the story\'s own added and stale entries and leaves the baseline alone', () => {
+    const { baseline, result } = settleTarget('check', target, found, b);
+    expect(result).toEqual({ added: [`new @ ${target}`], stale: [`gone @ ${target}`] });
+    expect(baseline).toBe(b);
+  });
+
+  it('prune drops the stale entries of the story and adds nothing', () => {
+    const { baseline } = settleTarget('prune', target, found, b);
+    expect(baseline.known).toEqual(['kept @ story:x--y [light]', 'other @ story:z--z [light]', 'a @ page:/ [light]']);
+  });
+
+  it('seed replaces the entries of the story with what was found and keeps every other target', () => {
+    const { baseline, result } = settleTarget('seed', target, found, b);
+    expect(baseline.known).toEqual([
+      'a @ page:/ [light]', 'kept @ story:x--y [light]', 'new @ story:x--y [light]', 'other @ story:z--z [light]',
+    ]);
+    expect(result).toEqual({ added: [], stale: [] });
+  });
+
+  it('refuses a target of an unknown kind', () => {
+    expect(() => settleTarget('check', 'widget:x', [], b)).toThrow(/unknown target kind/);
+  });
+});
+
+describe('mergeReport', () => {
+  const run = (findings: Finding[], scanned: string[]) => ({
+    findings, scanned, axeVersion: '4.14.1', generatedAt: '2026-12-09T00:00:00Z', commit: 'abc1234',
+  });
+  const prev: A11yReport = {
+    version: REPORT_VERSION, generatedAt: 'old', commit: null, axeVersion: '4.12.0',
+    scanned: ['page:/ [light]', 'story:old--one [light]'],
+    findings: [finding('label', 'page:/ [light]'), finding('region', 'story:old--one [light]')],
+    unmocked: ['GET /api/x'],
+  };
+
+  it('replaces the targets of its kind and keeps the other kind as it was', () => {
+    const next = mergeReport(prev, 'story', run([finding('a', 'story:new--two [dark]')], ['story:new--two [dark]']));
+    expect(next.scanned).toEqual(['page:/ [light]', 'story:new--two [dark]']);
+    expect(next.findings.map(findingKey)).toEqual(['label @ page:/ [light]', 'a @ story:new--two [dark]']);
+    expect(next.unmocked).toEqual(['GET /api/x']);
+    expect(next.axeVersion).toBe('4.14.1');
+  });
+
+  it('starts a report when there is none', () => {
+    const next = mergeReport(null, 'page', run([], ['page:/ [light]']));
+    expect(next.scanned).toEqual(['page:/ [light]']);
+    expect(next.unmocked).toBeUndefined();
   });
 });
