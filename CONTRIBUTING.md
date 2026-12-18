@@ -299,7 +299,8 @@ they are ready; the release PR and bots are exempt). The check **PR assignee**
 blocks the merge of a PR without an assignee (`gh pr create --assignee @me`). No issue yet? Create it in
 Atlas first. The rules, IDs and `gh` recipes for the board are in
 `.claude/skills/github-board/SKILL.md`; the sync itself is
-`.github/workflows/atlas-board-sync.yml`.
+`.github/workflows/atlas-board-sync.yml`, the two checks are
+`.github/workflows/pr-checks.yml`.
 
 ### Releases
 

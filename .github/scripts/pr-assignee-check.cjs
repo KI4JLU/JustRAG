@@ -1,6 +1,6 @@
 // Required check "PR assignee": every PR has at least one assignee, so the
 // board and the reviewers know whose it is. Called from
-// .github/workflows/atlas-board-sync.yml (job `assignee`). Bots are exempt.
+// .github/workflows/pr-checks.yml (job `assignee`). Bots are exempt.
 // Drafts need one too.
 
 'use strict';
