@@ -258,7 +258,8 @@ export function useKnowledgeBases({
       // file fetch (useKbLifecycle), which would reselect excluded sources.
       setCurrentKb(prev => {
         if (!prev || prev.id !== row.id) return prev;
-        const next = { ...prev, ...row };
+        // Fields the server omits when false or unset clear here too.
+        const next = { ...prev, ...row, chatReadOnly: row.chatReadOnly, republishedAt: row.republishedAt, myRole: row.myRole };
         return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
       });
     } catch (err: unknown) {

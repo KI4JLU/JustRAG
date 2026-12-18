@@ -45,9 +45,10 @@ const kb = { id: 'kb1', name: 'Handbuch' } as KnowledgeBase;
 
 // One selected file by default: handleSendMessage's own
 // "at least one selected file" guard would otherwise block every send.
-function renderUseChat(files: FileEntry[] = [{ id: 'f1', selected: true } as FileEntry], userId = 'u1') {
+function renderUseChat(files: FileEntry[] = [{ id: 'f1', selected: true } as FileEntry], userId = 'u1', onReadOnly?: () => void) {
   return renderHook(() => useChat({
     draftStore: useSessionComposerDrafts(userId),
+    onReadOnly,
     currentKb: kb,
     files,
     enhance: null,
@@ -352,6 +353,24 @@ describe('useChat.handleEditSubmit', () => {
     const [, message, , editParentId] = streamSend.mock.calls[0];
     expect(message).toBe('Neu formulierte Frage');
     expect(editParentId).toBeNull();
+  });
+
+  it('turns read-only when a branch is refused because the topic went offline', async () => {
+    const onReadOnly = vi.fn();
+    const { result } = renderUseChat(undefined, undefined, onReadOnly);
+    mockedAxios.isAxiosError.mockReturnValueOnce(true);
+    mockedAxios.post.mockRejectedValueOnce(Object.assign(new Error('403'), {
+      isAxiosError: true, response: { status: 403, data: { code: 'kb_not_published_readonly' } },
+    }));
+    act(() => {
+      result.current.setActiveChatId(ORIGINAL_CHAT);
+      result.current.setMessageTree(new Map([[U1, { id: U1, role: 'user', content: 'Alte Frage', childIds: [] }]]));
+      result.current.setActiveLeafId(U1);
+    });
+    await act(async () => { await result.current.handleEditSubmit(U1, 'Neu formulierte Frage'); });
+    expect(onReadOnly).toHaveBeenCalledWith(expect.objectContaining({ id: 'kb1' }));
+    expect(toastError).toHaveBeenCalledWith('errorKbNotPublishedReadOnly');
+    expect(result.current.draft.get()).toBe('Neu formulierte Frage');
   });
 
   it('keeps the edited question in the new branch when the branch cannot be loaded', async () => {

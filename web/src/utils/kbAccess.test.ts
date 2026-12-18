@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { KbCapabilities, KnowledgeBase } from '../types';
-import { kbSourceRights, chatSourceSelection, canRenameKb, hasKbAdminRole, kbEffectiveRole, kbHeldRole, kbRequiresJoin, kbSuperadminElevated, splitKbsByOwnership } from './kbAccess';
+import { kbSourceRights, chatSourceSelection, canRenameKb, hasKbAdminRole, kbEffectiveRole, kbHeldRole, kbRequiresJoin, kbSuperadminElevated, splitKbsByOwnership, topicReleasedSince } from './kbAccess';
 
 type KbShape = Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility'>;
 
@@ -334,5 +334,20 @@ describe('kbHeldRole / kbEffectiveRole', () => {
     expect(kbHeldRole(kb)).toBe('view');
     expect(kbSuperadminElevated(kb)).toBe(false);
     expect(kbEffectiveRole(kb)).toBe('view');
+  });
+});
+
+describe('topicReleasedSince', () => {
+  const released = { isPublished: true, republishedAt: '2026-12-17T12:00:00Z' };
+  const at = (createdAt?: string) => ({ createdAt });
+  it.each([
+    ['a chat last used before the release', released, at('2026-12-17T11:59:59Z'), true],
+    ['a chat used since', released, at('2026-12-17T12:00:01Z'), false],
+    ['an empty chat', released, undefined, false],
+    ['a topic that was never offline', { isPublished: true }, at('2026-12-17T11:00:00Z'), false],
+    ['a topic that is offline again', { ...released, isPublished: false }, at('2026-12-17T11:00:00Z'), false],
+    ['no topic', null, at('2026-12-17T11:00:00Z'), false],
+  ])('%s', (_name, kb, last, expected) => {
+    expect(topicReleasedSince(kb, last)).toBe(expected);
   });
 });

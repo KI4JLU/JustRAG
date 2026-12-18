@@ -13,7 +13,7 @@ type Story = StoryObj<typeof meta>;
 
 export const NotPublished: Story = {
   play: async ({ canvas }) => {
-    await expect(canvas.getByRole('status')).toHaveTextContent('Dieses Thema ist gerade nicht veröffentlicht.');
+    await expect(canvas.getByRole('status')).toHaveTextContent('Dieses Thema wird gerade überprüft.');
     await expect(canvas.queryByRole('button')).toBeNull();
   },
 };

@@ -6,6 +6,10 @@ import { ComposerTextarea } from './ComposerDraftControls';
 import { AgentComposerForm } from './AgentComposerForm';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
+import { TopicWithdrawnNotice } from '../topics/TopicWithdrawnNotice';
+import { TopicNotJoinedNotice } from '../topics/TopicNotJoinedNotice';
+import { TopicReleasedNotice } from '../topics/TopicReleasedNotice';
+import { useTopicRefresh } from '../../hooks/useTopicRefresh';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
 import { StartGlow, TitleCard } from '../kbSettings/assistant/StartPageParts';
 import { WorkStartContext, useWorkStart } from '../agentSteps/workTime';
@@ -40,7 +44,7 @@ import { messageSectionKey, useMessageSections } from '../../hooks/useMessageSec
 import { useVisibleTurnRead } from '../../hooks/useVisibleTurnRead';
 import type { ChatEntry, FileEntry, KnowledgeBase, Message } from '../../types';
 import type { PdfFocus } from '../../utils/passageMarks';
-import { kbSourceRights } from '../../utils/kbAccess';
+import { kbChatReadOnly, kbRequiresJoin, kbSourceRights } from '../../utils/kbAccess';
 import { ChatContentPanel } from './ChatContentPanel';
 import { AgentTopicPicker } from './AgentTopicPicker';
 import { ChatLoadingStage } from './ChatTranscriptSkeleton';
@@ -55,6 +59,10 @@ interface Props {
   topics: ReadonlyMap<string, KnowledgeBase>;
   topicsStatus: 'loading' | 'loaded' | 'failed';
   reloadTopics: () => void;
+  /** Joins a public topic (POST /api/kb/{id}/join) and re-reads the topics. */
+  onJoinTopic: (kbId: string) => Promise<unknown>;
+  /** Reads one topic again; `topics` then holds its new row. */
+  refreshTopic: (kbId: string) => void;
   resolveTopic: (id: string) => Promise<KnowledgeBase | null>;
   onNewChat?: () => void;
   onEntry: (entry: ChatEntry) => void;
@@ -121,7 +129,7 @@ function carriedWork(last: Message | undefined, tree: ReadonlyMap<string, Messag
 }
 
 /** One mounted view shows one chat. Its first admission replaces the new-chat URL. */
-export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onBranch, onNewChat }: Props) {
+export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, reloadTopics, onJoinTopic, refreshTopic, resolveTopic, onEntry, onBranch, onNewChat }: Props) {
   const { t } = useTheme();
   const { user } = useAuth();
   const isAdmin = user.role === 'admin' || user.role === 'superadmin';
@@ -189,6 +197,10 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
     [entryId]);
   const loading = !!entry && (chat.activeChatId !== entry.id || chat.chatLoadStatus === 'loading');
   useVisibleTurnRead(loading, chat.markShownTurnRead);
+  // The topic can be taken offline or released while the chat is open.
+  useTopicRefresh(entry?.kbId, refreshTopic, chat.loading, entry?.id);
+  // The picker lists what can be picked now: a topic withdrawn or left since the list was read drops out.
+  useEffect(() => { if (topicOpen) reloadTopics(); }, [topicOpen, reloadTopics]);
   const marker = useChatTurnMarker(chat.activeChatId);
   const paused = !!marker?.turn?.approvalPending;
   const sections = useMessageSections();
@@ -299,6 +311,9 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
           <AlertDescription>{agentUnavailable ? t('agentHistoricalReadOnly') : t('agentLimitTitle')}</AlertDescription>
           <AlertAction>{contextIndicator}{onNewChat && <Button onClick={onNewChat}>{t('agentStartNew')}</Button>}</AlertAction>
         </Alert> : <>
+          {kb && kbRequiresJoin(kb) ? <TopicNotJoinedNotice agent={agent.name} onJoin={() => onJoinTopic(kb.id)} />
+            : kbChatReadOnly(kb ?? null) ? <TopicWithdrawnNotice agent={agent.name} />
+            : <TopicReleasedNotice kb={entry?.kbId ? kb : undefined} messages={chat.messages} />}
           <AgentComposer chat={chat} paused={paused} limited={limited} contextIndicator={contextIndicator}
             menuItems={entry?.kbId ? undefined : <PromptInputActionMenuItem role="menuitemcheckbox" aria-checked={!!kb} selected={!!kb}
               disabled={chat.loading || paused}

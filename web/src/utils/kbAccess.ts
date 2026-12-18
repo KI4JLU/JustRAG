@@ -1,4 +1,4 @@
-import type { FileEntry, KbCapabilities, KbRole, KnowledgeBase } from '../types';
+import type { FileEntry, KbCapabilities, KbRole, KnowledgeBase, Message } from '../types';
 
 /**
  * Whether the caller's EFFECTIVE role on `kb` is admin or better.
@@ -281,6 +281,14 @@ export function kbEffectiveRole(kb: Pick<KnowledgeBase, 'effectiveRole' | 'myRol
  */
 export function kbChatReadOnly(kb: Pick<KnowledgeBase, 'chatReadOnly' | 'previewRole'> | null): boolean {
   return !!kb && !kb.previewRole && kb.chatReadOnly === true;
+}
+
+/** The public topic was taken offline and released again after the chat's last message. */
+export function topicReleasedSince(
+  kb: Pick<KnowledgeBase, 'isPublished' | 'republishedAt'> | null | undefined, last: Pick<Message, 'createdAt'> | undefined,
+): boolean {
+  if (!kb?.republishedAt || !kb.isPublished || !last?.createdAt) return false;
+  return Date.parse(last.createdAt) < Date.parse(kb.republishedAt);
 }
 
 /**
