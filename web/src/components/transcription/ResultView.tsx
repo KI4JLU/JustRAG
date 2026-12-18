@@ -7,6 +7,7 @@ import {
   Badge,
   Button,
   Card,
+  SegmentedControl,
   Skeleton,
   Spinner,
   WaveformPlayer,
@@ -16,6 +17,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { copyToClipboard } from '../../utils/clipboard';
+import { ExportPanel } from './ExportPanel';
 import { downloadTextFile, textFileName, transcriptText } from './exportText';
 import { blockAt, blockElementId, buildBlocks, speakerColor, type SpeakerBlock } from './blocks';
 import { TranscriptBlocks } from './TranscriptBlocks';
@@ -110,6 +112,7 @@ function ReadyResult({ back, filename, language, duration, segments, audio, audi
   const player = useRef<WaveformPlayerHandle>(null);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [tab, setTab] = useState<'preview' | 'export'>('preview');
   const blocks = useMemo(() => buildBlocks(segments), [segments]);
   const activeBlock = blockAt(blocks, time);
 
@@ -159,51 +162,74 @@ function ReadyResult({ back, filename, language, duration, segments, audio, audi
           {t('transcriptionSaveText')}
         </Button>
       </header>
-      {/* One card, as in HAWKI: its title, the player as a band under it, the text scrolling within. */}
-      <Card className="overflow-hidden">
-        <div className="border-b border-outline-variant px-6 py-4 text-xs font-semibold uppercase tracking-wider text-on-surface">
-          {t('transcriptionResultCardTitle')}
-        </div>
-        <div className="flex flex-col gap-stack-sm border-b border-outline-variant bg-surface-container px-6 py-3">
-          <WaveformPlayer
-            ref={player}
-            source={audio}
-            name={filename}
-            knownDuration={duration ?? undefined}
-            stretches={stretches}
-            labels={labels}
-            onTimeUpdate={setTime}
-            onPlayingChange={setPlaying}
-          />
-          {audioFailed && (
-            <Alert tone="warning" icon={<TriangleAlert />}>
-              <AlertDescription>{t('transcriptionAudioFailed')}</AlertDescription>
-            </Alert>
-          )}
-        </div>
-        <div className="max-h-[70vh] overflow-y-auto p-4">
-          {blocks.length === 0 ? (
-            <Alert tone="info">
-              <AlertDescription>{t('transcriptionResultEmpty')}</AlertDescription>
-            </Alert>
-          ) : (
-            <TranscriptBlocks
-              blocks={blocks}
-              activeBlock={activeBlock}
-              playing={playing}
-              hasAudio={audio !== null}
-              speakerName={speakerName}
-              onPlay={(block) => {
-                player.current?.seek(block.start);
-                void player.current?.play();
-              }}
-              onPause={() => player.current?.pause()}
-              onSeek={(block) => player.current?.seek(block.start)}
-              onCopy={(block) => void copy(block)}
+      <SegmentedControl
+        aria-label={t('transcriptionTabs')}
+        options={[
+          { value: 'preview', label: t('transcriptionTabPreview') },
+          { value: 'export', label: t('transcriptionTabExport') },
+        ]}
+        value={tab}
+        onValueChange={(next) => setTab(next === 'export' ? 'export' : 'preview')}
+        className="self-center"
+      />
+      {/* The preview stays mounted while the other tab shows, so the audio is not cut off. */}
+      <div hidden={tab !== 'preview'}>
+        {/* One card, as in HAWKI: its title, the player as a band under it, the text scrolling within. */}
+        <Card className="overflow-hidden">
+          <div className="border-b border-outline-variant px-6 py-4 text-xs font-semibold uppercase tracking-wider text-on-surface">
+            {t('transcriptionResultCardTitle')}
+          </div>
+          <div className="flex flex-col gap-stack-sm border-b border-outline-variant bg-surface-container px-6 py-3">
+            <WaveformPlayer
+              ref={player}
+              source={audio}
+              name={filename}
+              knownDuration={duration ?? undefined}
+              stretches={stretches}
+              labels={labels}
+              onTimeUpdate={setTime}
+              onPlayingChange={setPlaying}
             />
-          )}
-        </div>
-      </Card>
+            {audioFailed && (
+              <Alert tone="warning" icon={<TriangleAlert />}>
+                <AlertDescription>{t('transcriptionAudioFailed')}</AlertDescription>
+              </Alert>
+            )}
+          </div>
+          <div className="max-h-[70vh] overflow-y-auto p-4">
+            {blocks.length === 0 ? (
+              <Alert tone="info">
+                <AlertDescription>{t('transcriptionResultEmpty')}</AlertDescription>
+              </Alert>
+            ) : (
+              <TranscriptBlocks
+                blocks={blocks}
+                activeBlock={activeBlock}
+                playing={playing}
+                hasAudio={audio !== null}
+                speakerName={speakerName}
+                onPlay={(block) => {
+                  player.current?.seek(block.start);
+                  void player.current?.play();
+                }}
+                onPause={() => player.current?.pause()}
+                onSeek={(block) => player.current?.seek(block.start)}
+                onCopy={(block) => void copy(block)}
+              />
+            )}
+          </div>
+        </Card>
+      </div>
+      {tab === 'export' && (
+        <ExportPanel
+          filename={filename}
+          language={language}
+          duration={duration}
+          segments={segments}
+          blocks={blocks}
+          speakerName={speakerName}
+        />
+      )}
     </div>
   );
 }
