@@ -412,8 +412,15 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		ctx, stop = context.WithCancelCause(ctx)
 		defer stop(nil)
 		retriever.checkView = func(ctx context.Context, kbID string) error {
-			allowed, err := h.d.Store.canSearchAgentKB(ctx, sc.UserID, kbID)
-			if err == nil && (!allowed || kbID != sc.KBID) {
+			visible, state, err := h.d.Store.agentKBAccess(ctx, sc.UserID, kbID)
+			switch {
+			case err != nil:
+			case !visible || kbID != sc.KBID:
+				err = chatturn.ErrAccessDenied
+			case state != topicAvailable && props.agent != nil:
+				return state.err()
+			case state != topicAvailable:
+				// A topic chat has nothing else to answer from.
 				err = chatturn.ErrAccessDenied
 			}
 			// A sub-agent out of time ends alone; a cancelled turn ends anyway.
@@ -431,7 +438,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if book == nil && props.agent != nil {
 		book = &AgentRetriever{}
 	}
-	props.book, props.chatID, props.webUses = book, turn.ChatID, map[string]int{}
+	props.book, props.chatID, props.userID, props.webUses = book, turn.ChatID, sc.UserID, map[string]int{}
 	in.ParentRunID = nil
 	if turn.AGUI.ParentRunID != "" {
 		in.ParentRunID = &turn.AGUI.ParentRunID

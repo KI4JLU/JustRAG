@@ -492,6 +492,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		Model:                answerModel,
 		ResumeAnswer:         props.resumeAnswer,
 		FileInstruction:      props.fileInstruction,
+		TopicInstruction:     h.topicInstruction(ctx, kbID, props),
 		HasFiles:             props.hasFiles,
 		Retriever:            retriever,
 		Tools:                tools,
@@ -512,6 +513,31 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		return nil, err
 	}
 	return h.agentRunner(ctx, runner.Config{AppName: agentChatApp, Agent: flow, SessionService: h.d.Sessions, AutoCreateSession: true}, props, baseModel.Name())
+}
+
+// topicInstruction tells an agent that its chat's topic is withdrawn or not
+// joined, or was released again after some of the chat's answers. Without it
+// the turn still runs.
+func (h *AgentChatHandler) topicInstruction(ctx context.Context, kbID string, props agentChatProps) string {
+	if props.agent == nil || kbID == "" || props.chatID == "" || h.d.Store == nil {
+		return ""
+	}
+	_, state, err := h.d.Store.agentKBAccess(ctx, props.userID, kbID)
+	if err == nil && state != topicAvailable {
+		_, instruction := topicRefusal(state.err())
+		return instruction
+	}
+	var updated bool
+	if err == nil {
+		updated, err = h.d.Store.topicUpdatedSince(ctx, props.chatID, kbID)
+	}
+	if err != nil {
+		logctx.From(ctx).Warn("agentchat: topic state check failed", "chat_id", props.chatID, "error", err)
+	}
+	if !updated {
+		return ""
+	}
+	return topicUpdatedInstruction
 }
 
 // actionAvailable reports whether a dead-end tool can run for the user
@@ -668,8 +694,8 @@ type agentChatProps struct {
 	agent           *AgentDefinition // server-selected on the independent route
 	// book numbers the turn's sources: the retriever, or a bare one in a
 	// chat without a topic. The web tools cite into it.
-	book   *AgentRetriever
-	chatID string
+	book           *AgentRetriever
+	chatID, userID string
 	// results keeps the full text of shortened tool results.
 	results *savedResults
 	// webUses counts the turn's web tool calls; restored across a pause.

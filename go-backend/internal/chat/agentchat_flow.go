@@ -40,6 +40,34 @@ const filesOnlyInstruction = "\nThe attached knowledge base has nothing relevant
 // can no longer be opened: not looking is not finding nothing.
 const filesGoneInstruction = "\nThe attached knowledge base has nothing relevant to this question, and the attached files cannot be opened any more. Use what was read from them before, and say that they are not available now."
 
+// agentTopicWithdrawnText is kb_search's result for a topic that was taken
+// offline (errTopicWithdrawn).
+const agentTopicWithdrawnText = "This topic is being revised at the moment and cannot be searched. Tell the user so if their question is about it, and answer without it."
+
+// topicWithdrawnInstruction is the same for the whole turn, and covers what the
+// history still holds of the topic.
+const topicWithdrawnInstruction = "\nThe attached knowledge base was taken offline and is being revised at the moment. It cannot be searched, and results saved from it cannot be opened. Do not search or recommend it. Answer questions that do not need it as usual. If a question is about it, say that it is being revised, and mark anything you repeat from earlier answers or search results as possibly outdated."
+
+// agentTopicNotJoinedText is kb_search's result for a public topic the user
+// has not joined (errTopicNotJoined).
+const agentTopicNotJoinedText = "The user has not joined this topic, so it cannot be searched or cited. If their question is about it, recommend it and ask them to join it with the join button above the input, and answer without it."
+
+// topicNotJoinedInstruction is the same for the whole turn.
+const topicNotJoinedInstruction = "\nThe attached knowledge base is a public topic the user has not joined. You cannot search it, and you must not cite it or present anything from it as a source. If it fits the question, recommend it and ask the user to join it with the join button above the input, so that you can search it. Answer questions that do not need it as usual."
+
+// topicRefusal is kb_search's result and the turn's instruction for a search
+// refused with errTopicWithdrawn or errTopicNotJoined.
+func topicRefusal(err error) (text, instruction string) {
+	if errors.Is(err, errTopicNotJoined) {
+		return agentTopicNotJoinedText, topicNotJoinedInstruction
+	}
+	return agentTopicWithdrawnText, topicWithdrawnInstruction
+}
+
+// topicUpdatedInstruction warns of what the history still holds from before the
+// topic was released again.
+const topicUpdatedInstruction = "\nThe attached knowledge base was updated after some of the earlier answers in this chat. Those answers, and search results and saved files from that time, may be outdated. Base your answer on the sources you get for the current question, and search again instead of relying on earlier results. If the current sources contradict an earlier answer, say so."
+
 // agentToolBudgetExhaustedText is the result of an answer-time tool call
 // past the turn's cap.
 const agentToolBudgetExhaustedText = "Werkzeug-Budget für diese Antwort erschöpft: beantworte die Frage jetzt mit dem vorhandenen Kontext."
@@ -51,6 +79,9 @@ type FileCounter func(ctx context.Context, kbID string) (int, error)
 type AgentFlowDeps struct {
 	ResumeAnswer    bool
 	FileInstruction string
+	// TopicInstruction follows it: topicWithdrawnInstruction,
+	// topicNotJoinedInstruction, topicUpdatedInstruction or "".
+	TopicInstruction string
 	// HasFiles: the answer agent can open files the user attached. A topic
 	// without a hit is then no dead end.
 	HasFiles    bool
@@ -113,6 +144,11 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		return nil, errors.New("chat: agent flow needs a model and answer instructions")
 	}
 	retriever := deps.Retriever
+	if retriever != nil && deps.ResumeAnswer && (deps.TopicInstruction == topicWithdrawnInstruction || deps.TopicInstruction == topicNotJoinedInstruction) {
+		// The topic was withdrawn or left since the answer paused: what its
+		// retrieval found is no current evidence any more.
+		retriever.dropTopicEvidence(deps.Instruction)
+	}
 	budget := &toolCallBudget{max: deps.MaxToolCalls, todos: deps.Todos, agents: deps.Agents, noAnswer: agentTextsFor(deps.Language).noAnswer, progress: deps.Progress, results: deps.Results}
 	var history llmagent.IncludeContents
 	if deps.IncludeAnswerHistory {
@@ -132,7 +168,7 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 			if retriever == nil {
 				return deps.Instruction + deps.FileInstruction, nil
 			}
-			return retriever.SystemPrompt() + deps.FileInstruction, nil
+			return retriever.SystemPrompt() + deps.FileInstruction + deps.TopicInstruction, nil
 		},
 		IncludeContents:      history,
 		Tools:                deps.Tools,
@@ -155,7 +191,15 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	if deps.HasFiles {
 		filesOnly = deps.Instruction + filesOnlyInstruction
 	}
-	retrieve := agentRetrieveNode(retriever, deps.FileCounter, filesOnly)
+	refused := func(err error) string {
+		_, instruction := topicRefusal(err)
+		if deps.TopicInstruction == instruction {
+			return deps.Instruction
+		}
+		// The topic's state changed since the turn was set up.
+		return deps.Instruction + instruction
+	}
+	retrieve := agentRetrieveNode(retriever, deps.FileCounter, filesOnly, refused)
 	sources := agentSourcesNode(retriever)
 
 	edges := workflow.Concat(
@@ -221,11 +265,17 @@ func deadEndEdges(retrieve workflow.Node, deps AgentFlowDeps) ([]workflow.Edge, 
 // agentRetrieveNode runs the production retrieval floor for the question
 // (the node input) and routes found / no_evidence / no_files. Its output is
 // the question, which the answer node receives as user content. With filesOnly,
-// a search without a hit is answered under that instruction.
-func agentRetrieveNode(r *AgentRetriever, files FileCounter, filesOnly string) workflow.Node {
+// a search without a hit is answered under that instruction. A topic the agent
+// may not search (topicUnavailable) is no dead end: the question is answered
+// under the instruction refused returns for the refusal.
+func agentRetrieveNode(r *AgentRetriever, files FileCounter, filesOnly string, refused func(error) string) workflow.Node {
 	return workflow.NewEmittingFunctionNode("retrieve",
 		func(ctx agent.Context, q string, emit func(*session.Event) error) (string, error) {
 			route, query, err := agentRetrieveRoute(ctx, r, files, q)
+			if topicUnavailable(err) {
+				r.answerWith(refused(err))
+				route, err = adkbridge.RouteFound, nil
+			}
 			if err != nil {
 				return "", err
 			}
@@ -281,7 +331,7 @@ func agentRetrieveRoute(ctx context.Context, r *AgentRetriever, files FileCounte
 			// Fail soft: an empty KB then routes no_evidence via retrieval.
 			logctx.From(ctx).Warn("agentchat: file count failed", "kb_id", sc.KBID, "error", err)
 		case n == 0:
-			return adkbridge.RouteNoFiles, q, nil
+			return adkbridge.RouteNoFiles, q, r.mayView(ctx, sc.KBID)
 		}
 	}
 	query = r.floorQuery(ctx, q)
@@ -289,7 +339,7 @@ func agentRetrieveRoute(ctx context.Context, r *AgentRetriever, files FileCounte
 	if err != nil {
 		return "", query, err
 	}
-	res, err := r.Dispatch(ctx, sc.KBID, "kb_search", args)
+	res, err := r.search(ctx, sc.KBID, "kb_search", args)
 	if err != nil {
 		return "", query, err
 	}

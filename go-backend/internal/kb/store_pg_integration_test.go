@@ -238,6 +238,23 @@ func TestListKnowledgeBases_ExcludesGlobalKBsWithMembership(t *testing.T) {
 	if found.MyRole == nil || *found.MyRole != "admin" {
 		t.Fatalf("ListGlobalKnowledgeBases: myRole = %v, want admin", found.MyRole)
 	}
+	if found.RepublishedAt != nil {
+		t.Fatalf("RepublishedAt = %v on a topic that was never offline, want none", found.RepublishedAt)
+	}
+
+	// Taken offline and released again: the payload dates the release.
+	for _, published := range []bool{false, true} {
+		if _, err := store.UpdateKnowledgeBase(ctx, kbID, kb.KBUpdate{IsPublished: &published}); err != nil {
+			t.Fatalf("UpdateKnowledgeBase(published=%v): %v", published, err)
+		}
+	}
+	again, err := store.GetKnowledgeBase(ctx, kbID, curator)
+	if err != nil || again == nil {
+		t.Fatalf("GetKnowledgeBase: %v, %v", again, err)
+	}
+	if again.RepublishedAt == nil {
+		t.Fatal("RepublishedAt is empty after the topic was released again")
+	}
 
 }
 

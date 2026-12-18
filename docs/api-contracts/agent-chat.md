@@ -64,6 +64,20 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   omit inaccessible threads. Research status and report export by chat ID apply the same check.
   Each retrieval, including a model-requested follow-up search, checks current
   access. A revoked view role stops the turn with the existing `stopped` status.
+- A public topic taken offline (`isPublished: false`) is withdrawn for an owner who only joined it
+  themselves. The chat stays usable: sends, resumes, branches and compaction work, and its history row is
+  never `chatReadOnly`. The topic is not searched: the automatic first search is skipped, `kb_search` returns
+  a text saying that it is being revised, results saved from it are not listed in `/results`, and the
+  agent's instruction says so. Explicit members and topic admins keep searching it. A topic withdrawn
+  while a search runs gives that search no result; a paused answer resumed after the withdrawal keeps
+  its source numbers, but its topic sources lose their text (file name only). Results saved while the
+  topic cannot be searched are not tied to it.
+- A published public topic the owner has not joined (left it, chats kept) is not searched or cited
+  either: `kb_search` says so, and the agent's instruction (`topicNotJoinedInstruction`) tells it to
+  recommend the topic and ask the user to join. The web app shows a join button above the composer.
+- In a chat with answers from before the topic was released again (`republishedAt`), the agent's
+  instruction says that they, and search results from that time, may be outdated. Changes to the
+  sources of a topic that stays online are not noticed.
 
 Before streaming, the agent POST returns `404 not_found` for a disabled or
 unknown or unavailable agent, `404 thread_not_found` for
