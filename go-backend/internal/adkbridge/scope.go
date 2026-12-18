@@ -11,9 +11,11 @@ import (
 // what. It is set by the HTTP handler from the authenticated request and
 // never from model or client input.
 type Scope struct {
-	UserID string
-	KBID   string
-	ChatID string
+	// AgentID identifies an independent agent. Empty for KB chat.
+	AgentID string
+	UserID  string
+	KBID    string
+	ChatID  string
 	// Role is the caller's effective KB role (kbaccess.EffectiveRole).
 	Role string
 	// LibraryFileIDs scopes retrieval to the user's own library files

@@ -99,11 +99,11 @@ func TestNewRetrieverWiresLegacyPromptInputs(t *testing.T) {
 		},
 	})
 	hooks := &agentChatHooks{}
-	r := h.newRetriever(context.Background(), "kb1", mapSiteConfig{}, nil, "en", hooks)
+	r := h.newRetriever(context.Background(), "kb1", mapSiteConfig{}, nil, agentChatProps{language: "en"}, hooks)
 	if r.KbSystemPrompt != "KB-PROMPT kb1" || r.CurrentDateLine == "" || r.FileDates == nil || r.Lang != "en" {
 		t.Fatalf("retriever = %+v", r)
 	}
-	if off := h.newRetriever(context.Background(), "kb1", mapSiteConfig{"chat_date_awareness_enabled": "false"}, nil, "de", hooks); off.CurrentDateLine != "" {
+	if off := h.newRetriever(context.Background(), "kb1", mapSiteConfig{"chat_date_awareness_enabled": "false"}, nil, agentChatProps{language: "de"}, hooks); off.CurrentDateLine != "" {
 		t.Fatalf("date line with date awareness off = %q", off.CurrentDateLine)
 	}
 

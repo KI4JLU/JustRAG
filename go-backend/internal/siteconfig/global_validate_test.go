@@ -35,6 +35,7 @@ func TestValidateGlobalValues(t *testing.T) {
 		wantErr string // "" = expect no error; otherwise a required substring
 	}{
 		{"no updates", nil, ""},
+		{"invalid agent gate", []siteconfig.KeyValue{{Key: "agent_chat_enabled", Value: &other}}, "agent_chat_enabled"},
 		{"unvalidated key passes any value", []siteconfig.KeyValue{{Key: "institution_name", Value: &other}}, ""},
 		{"nil value clears the policy", []siteconfig.KeyValue{{Key: "chat_orchestrator_policy", Value: nil}}, ""},
 		{"empty value clears the policy", []siteconfig.KeyValue{{Key: "chat_orchestrator_policy", Value: &empty}}, ""},

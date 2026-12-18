@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/kbaccess"
 )
 
 // HistoryTurn is the latest turn summary in the chat history and live stream.
@@ -90,10 +91,12 @@ const HistoryJoins = ` LEFT JOIN chat_read_state read_state
 // chat. A notification from an earlier transition may arrive after a newer one.
 func ReadHistoryEvent(ctx context.Context, db turnQueries, userID, chatID string) (HistoryEvent, error) {
 	event := HistoryEvent{ChatID: chatID}
-	const sql = `SELECT c.kb_id::text, ` + HistoryTurnSQL + `, ` + HistoryUnreadSQL + `,
+	const sql = `WITH ` + kbaccess.UserVisibleKBsCTE + ` SELECT c.kb_id::text, ` + HistoryTurnSQL + `, ` + HistoryUnreadSQL + `,
 		` + HistoryManualUnreadSQL + `, ` + HistoryManualUnreadRevisionSQL + `, ` + HistorySeqSQL + `
-		FROM chats c ` + HistoryJoins + ` WHERE c.id = $1 AND c.user_id = $2`
-	err := db.QueryRow(ctx, sql, chatID, userID).
+		FROM chats c ` + HistoryJoins + ` WHERE c.id = $2 AND c.user_id = $1
+		AND (c.harness_agent_id IS NULL OR c.kb_id IS NULL OR EXISTS (
+			SELECT 1 FROM visible_kbs v WHERE v.id = c.kb_id AND v.role IS NOT NULL))`
+	err := db.QueryRow(ctx, sql, userID, chatID).
 		Scan(&event.KBID, &event.Turn, &event.Unread, &event.ManualUnread, &event.ManualUnreadRevision, &event.Seq)
 	if err != nil {
 		return HistoryEvent{}, scopedError("load chat history event", err)
