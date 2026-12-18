@@ -8,6 +8,7 @@ import { useFilePanel } from '../../contexts/FilePanelContext';
 import { sourceIconFor } from '../sidebar/sourceIconFor';
 import { downloadAnswerFile, libraryFileUrl } from './downloadFile';
 import { fileMeta } from './fileMeta';
+import { answerFiles } from './answerFiles';
 import type { Message, MessageAttachment } from '../../types';
 import { previewKindOf } from '../../utils/previewKind';
 import { userErrorMessage } from '../../utils/userErrors';
@@ -114,15 +115,7 @@ export function AgentFiles({ files, inline = false }: { files: MessageAttachment
 
 export function AgentFileSection({ messages }: { messages: Message[] }) {
   const { t } = useTheme();
-  const files = useMemo(() => {
-    const outputs = new Map<string, MessageAttachment>();
-    for (const message of messages) {
-      if (message.role === 'ai') for (const file of message.attachments ?? []) {
-        outputs.set(JSON.stringify([file.userFileId, file.name]), file);
-      }
-    }
-    return [...outputs.values()];
-  }, [messages]);
+  const files = useMemo(() => answerFiles(messages), [messages]);
   return files.length ? <PanelSection title={t('agentOutputFiles')} aside={<Badge>{files.length}</Badge>}>
     <AgentFiles files={files} />
   </PanelSection> : null;
