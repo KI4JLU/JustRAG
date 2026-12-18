@@ -597,3 +597,111 @@ func TestStreamChatCompletion_AssemblesToolCallDeltas(t *testing.T) {
 		t.Fatalf("arg fragments wrong: %q | %q", deltas[0].Arguments, deltas[1].Arguments)
 	}
 }
+
+func TestStreamUsageCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		diagnostic string
+		retry      bool
+	}{
+		{"unknown option", 400, `{"error":{"message":"Unknown parameter: stream_options"}}`, true},
+		{"error as text", 400, `{"error":"Unknown parameter: stream_options"}`, true},
+		{"detail as text", 400, `{"detail":"Unsupported stream_options"}`, true},
+		{"top-level message", 400, `{"object":"error","message":"stream_options is not supported"}`, true},
+		{"body as text", 400, `"Unsupported stream_options"`, true},
+		{"echo beside a text detail", 400, `{"detail":"messages: field required","input":{"note":"unsupported stream_options"}}`, false},
+		{"validation location", 422, `{"detail":[{"loc":["body","stream_options","include_usage"],"type":"extra_forbidden"}]}`, true},
+		{"unrelated bad request", 400, `{"detail":[{"loc":["body","messages"],"input":{"stream_options":{"include_usage":true}}}]}`, false},
+		{"provider unavailable", 503, `unsupported stream_options`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan streamChatRequest, 5)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req streamChatRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				requests <- req
+				if req.Model == "a" && req.StreamOptions != nil {
+					http.Error(w, tc.diagnostic, tc.status)
+					return
+				}
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL, "")
+			for _, model := range []string{"a", "a", "b"} {
+				ch, err := c.StreamChatCompletion(t.Context(), ChatRequest{Model: model})
+				if err != nil {
+					if tc.retry || model == "b" {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if !tc.retry && model == "a" {
+					t.Fatal("unrelated error was retried")
+				}
+				for chunk := range ch {
+					if chunk.Err != nil {
+						t.Fatal(chunk.Err)
+					}
+				}
+			}
+			want := []bool{true, true, true}
+			if tc.retry {
+				want = []bool{true, false, false, true}
+			}
+			if len(requests) != len(want) {
+				t.Fatalf("got %d requests, want %d", len(requests), len(want))
+			}
+			for i, include := range want {
+				req := <-requests
+				if (req.StreamOptions != nil) != include || (include && !req.StreamOptions.IncludeUsage) {
+					t.Fatalf("request %d: options %+v, want include_usage %t", i, req.StreamOptions, include)
+				}
+			}
+		})
+	}
+}
+
+// Oracle: an endpoint that rejects stream_options and a required tool choice,
+// each with its own error, still answers: both retries work together, and the
+// usage option is remembered, so the next call needs one retry fewer.
+func TestStreamUsageAndToolChoiceRejected(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var req streamChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		switch {
+		case req.StreamOptions != nil:
+			http.Error(w, `{"error":{"message":"Unknown parameter: stream_options"}}`, http.StatusBadRequest)
+		case req.ToolChoice != nil:
+			http.Error(w, `{"error":{"message":"tool_choice required is not supported"}}`, http.StatusBadRequest)
+		default:
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "")
+	for call, want := range []int{4, 2} {
+		requests = 0
+		ch, sent, err := openToolStream(t.Context(), c, ChatRequest{Model: "both", ToolChoice: "required"})
+		if err != nil {
+			t.Fatalf("call %d: %v", call, err)
+		}
+		text := ""
+		for chunk := range ch {
+			if chunk.Err != nil {
+				t.Fatal(chunk.Err)
+			}
+			text += chunk.Content
+		}
+		if text != "ok" || sent.ToolChoice != nil || requests != want {
+			t.Errorf("call %d: text %q, tool choice %v, %d requests, want %d", call, text, sent.ToolChoice, requests, want)
+		}
+	}
+}
