@@ -1,6 +1,6 @@
 // Required check "Atlas issue link": a PR into development or main names its
 // planning issue in KI4JLU/Atlas, or says why there is none. Called from
-// .github/workflows/atlas-board-sync.yml (job `link`).
+// .github/workflows/pr-checks.yml (job `link`).
 //
 //   Closes KI4JLU/Atlas#123        last PR of the issue
 //   Refs KI4JLU/Atlas#123          partial work

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Globe, Info, Megaphone, Pencil, Tag, Trash2, Undo2 } from 'lucide-react';
 import {
-    ActionMenu, Badge, Grid, Notice, type ActionMenuItem,
+    ActionMenu, Badge, Grid, type ActionMenuItem, Alert, AlertDescription
 } from '@ki4jlu/design-system';
 import { API_BASE_URL } from '../../api';
 import { useChatHistory } from '../../contexts/ChatHistoryContext';
@@ -264,9 +264,9 @@ export default function AdminGlobalKbsTab() {
     return (
         <>
             {failing > 0 && (
-                <Notice tone="warning" icon={<Info />} className="mb-4">
+                <Alert tone="warning" icon={<Info />} className="mb-4"><AlertDescription>
                     {t('globalKbCriteriaNotice').replace('{n}', String(failing)).replace('{total}', String(globalKbs.length))}
-                </Notice>
+                </AlertDescription></Alert>
             )}
             {loading ? (
                 <p className="text-on-surface-variant">{t('loading')}</p>

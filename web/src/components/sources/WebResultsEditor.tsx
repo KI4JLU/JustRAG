@@ -20,7 +20,6 @@ interface FoundPage {
 }
 
 interface WebResultsEditorProps {
-    type: 'websearch' | 'crawl';
     results: FoundPage[];
     selectedUrls: Set<string>;
     onToggleSelection: (url: string) => void;
@@ -32,7 +31,6 @@ interface WebResultsEditorProps {
 }
 
 export const WebResultsEditor: React.FC<WebResultsEditorProps> = ({
-    type,
     results,
     selectedUrls,
     onToggleSelection,
@@ -60,7 +58,7 @@ export const WebResultsEditor: React.FC<WebResultsEditorProps> = ({
         }
     };
 
-    // Auto-select first result when results change (new search/crawl)
+    // Auto-select first result when results change (new search)
     React.useEffect(() => {
         if (results.length > 0 && !results.find(r => r.url === activeResultUrl)) {
             setActiveResultUrl(results[0].url);
@@ -108,7 +106,7 @@ export const WebResultsEditor: React.FC<WebResultsEditorProps> = ({
                         <Layout size={20} />
                     </div>
                     <div>
-                        <h2>{t('webResultsTitle').replace('{source}', type === 'websearch' ? t('websearch') : t('crawl'))}</h2>
+                        <h2>{t('webResultsTitle')}</h2>
                         <p className="header-subtitle">Vorschau und Bearbeitung der Ergebnisse</p>
                     </div>
                 </div>

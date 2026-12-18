@@ -295,10 +295,14 @@ template has the section):
   own card on the board.
 
 The check **Atlas issue link** blocks the merge without one (drafts pass until
-they are ready; the release PR and bots are exempt). No issue yet? Create it in
+they are ready; the release PR and bots are exempt). The check **PR assignee**
+blocks the merge of a PR without an assignee (`gh pr create --assignee @me`;
+without push access GitHub drops the assignee silently, so ask a maintainer to
+assign the PR). No issue yet? Create it in
 Atlas first. The rules, IDs and `gh` recipes for the board are in
 `.claude/skills/github-board/SKILL.md`; the sync itself is
-`.github/workflows/atlas-board-sync.yml`.
+`.github/workflows/atlas-board-sync.yml`, the two checks are
+`.github/workflows/pr-checks.yml`.
 
 ### Releases
 

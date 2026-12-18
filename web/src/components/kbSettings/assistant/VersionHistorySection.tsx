@@ -3,7 +3,7 @@ import { useSettingsSearch } from '@ki4jlu/design-system';
 import axios from 'axios';
 import { Check, ChevronRight, History, Info, Loader2, RotateCcw } from 'lucide-react';
 import {
-    Avatar, Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FilterChips, Notice, cn,
+    Avatar, Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FilterChips, cn, Alert, AlertDescription
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { fetchSettingsVersions, restoreSettingsVersion, type SettingsVersion, type VersionChange } from './api';
@@ -176,17 +176,17 @@ export function VersionHistorySection() {
     if (loadFailed && !versions) {
         return (
             <div className="pt-6">
-                <Notice tone="warning" icon={<Info />}>
+                <Alert tone="warning" icon={<Info />}><AlertDescription>
                     <span className="flex flex-wrap items-center gap-x-3">
                         {t('asstVersionsLoadFailed')}
                         <Button variant="link" size="sm" className="px-0" onClick={() => setAttempt(a => a + 1)}>{t('asstRetry')}</Button>
                     </span>
-                </Notice>
+                </AlertDescription></Alert>
             </div>
         );
     }
     if (!versions) return <Loader2 className="mt-6 size-5 animate-spin text-on-surface-variant" aria-label={t('loading')} />;
-    if (!versions.length) return <div className="pt-6"><Notice tone="info" icon={<History />}>{t('asstVersionsEmpty')}</Notice></div>;
+    if (!versions.length) return <div className="pt-6"><Alert tone="info" icon={<History />}><AlertDescription>{t('asstVersionsEmpty')}</AlertDescription></Alert></div>;
 
     const current = versions[0];
     const next = current.number + 1;
@@ -241,7 +241,7 @@ export function VersionHistorySection() {
                 </div>
             </div>
 
-            {flash && <Notice tone="info" icon={<Check />} aria-live="polite">{flash}</Notice>}
+            {flash && <Alert tone="info" icon={<Check />} aria-live="polite"><AlertDescription>{flash}</AlertDescription></Alert>}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <FilterChips
@@ -284,7 +284,7 @@ export function VersionHistorySection() {
                 )}
             </section>
 
-            <Notice icon={<Info />}>{t('asstRestoreNote')}</Notice>
+            <Alert icon={<Info />}><AlertDescription>{t('asstRestoreNote')}</AlertDescription></Alert>
 
             <Dialog open={!!ask} onOpenChange={(o) => { if (!o && !restoring) setAsk(null); }}>
                 <DialogContent className="max-w-md">
@@ -298,7 +298,7 @@ export function VersionHistorySection() {
                             {dirty && ` ${t('asstRestoreUnsaved')}`}
                         </DialogDescription>
                     </DialogHeader>
-                    {restoreError && <Notice tone="warning" icon={<Info />}>{restoreError}</Notice>}
+                    {restoreError && <Alert tone="warning" icon={<Info />}><AlertDescription>{restoreError}</AlertDescription></Alert>}
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setAsk(null)} disabled={restoring}>{t('cancel')}</Button>
                         <Button onClick={() => ask && void restore(ask)} disabled={restoring}>
