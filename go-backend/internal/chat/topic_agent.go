@@ -288,6 +288,14 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// shown: it may be a note, not an answer (see below).
 	deferred := ""
 	retryWrote := false // the final retry wrote text
+	// A model may answer, call a tool to check, and then write the same answer
+	// again. shown is what the current response showed; lastShown is the text
+	// the last response that showed any wrote. The next response is held while
+	// it repeats lastShown (echo); only what follows the repeat is shown.
+	var shown, echo strings.Builder
+	lastShown := ""
+	echoing := false
+	repeated := false // the current response repeated lastShown
 	write := func(text string) {
 		if p.Questions && !respReal {
 			// Nothing shows before the first word of a reply, so one that is
@@ -305,6 +313,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			wrote, respReal = true, true
 			retryWrote = retryWrote || retrying
 		}
+		shown.WriteString(text)
 		content(text)
 	}
 	// A question turn holds the start of each response back (see
@@ -328,6 +337,23 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 	}
 	emit := func(text string) {
+		if echoing {
+			echo.WriteString(text)
+			got := strings.TrimLeftFunc(echo.String(), unicode.IsSpace)
+			if strings.HasPrefix(lastShown, got) {
+				return // still the repeat
+			}
+			echoing = false
+			echo.Reset()
+			if rest, ok := strings.CutPrefix(got, lastShown); ok {
+				repeated = true
+				if text = rest; text == "" {
+					return
+				}
+			} else {
+				text = got // another text: shown whole
+			}
+		}
 		// The final retry writes at once: its calls are ignored, so its text
 		// is the answer.
 		if !p.Questions || released || retrying {
@@ -362,6 +388,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if !streamed && text != "" {
 			emit(text)
 		}
+		if echoing {
+			// The response ended inside the repeat: it showed nothing new.
+			echoing = false
+			repeated = repeated || strings.TrimSpace(echo.String()) != ""
+			echo.Reset()
+		}
 		called := hasFunctionCall(c)
 		if p.Questions && !retrying {
 			// Held text that a call follows is a preamble: dropped, it counts
@@ -382,8 +414,16 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if respText && called {
 			separate = true
 		}
-		answered = respReal && (retrying || !called)
-		streamed, respText, respReal = false, false, false
+		answered = (respReal || repeated) && (retrying || !called)
+		if t := strings.TrimSpace(shown.String()); respReal && t != "" {
+			if repeated {
+				t = lastShown + "\n\n" + t
+			}
+			lastShown = t
+		}
+		shown.Reset()
+		streamed, respText, respReal, repeated = false, false, false, false
+		echoing = p.Questions && lastShown != ""
 	}
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
