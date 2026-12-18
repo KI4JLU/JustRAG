@@ -139,6 +139,8 @@ Implementation: `internal/chat/post_response.go` (gates the verifier call), `int
 
 When the verifier flags ≥1 unsupported/contradicted claim, the gate triggers a second answer-generation pass with the flagged claims and a "remove or qualify" instruction. **Why:** detection without remediation is just an audit log. The gate closes the loop — every flagged answer either gets rewritten or carries an "unverified" annotation in the SSE diff.
 
+A surgical rewrite (1–3 flagged claims) must keep the text nobody flagged: one that is shorter than half of it is dropped and the original stays, as for a rewrite with an unsupported amount (log `factuality refine: surgical rewrite dropped unflagged text`). **Why:** without thinking, the refine model sometimes answered with the prompt's example "Die Quellen geben dazu keine Auskunft." for the whole answer, which turned correct answers into refusals.
+
 ### Refine SSE diff
 
 When the gate fires, the SSE channel streams a diff between the original and refined answer instead of replacing the message wholesale. **Why:** users see *what changed and why* (which claim was unsupported), not just a silently swapped answer. Trust-building for the verifier itself.

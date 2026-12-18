@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/logctx"
@@ -62,6 +63,10 @@ func (h *Handler) runRefineGate(
 	if rejected {
 		logctx.From(ctx).Warn("factuality refine: unsupported amount in the rewrite; keeping original answer",
 			"mode", string(mode), "triggering", len(triggering), "messageId", aiMsgID)
+	} else if mode == prompts.RefineModeSurgical && dropsUnflaggedText(aiResponse, refined, triggering) {
+		rejected = true
+		logctx.From(ctx).Warn("factuality refine: surgical rewrite dropped unflagged text; keeping original answer",
+			"triggering", len(triggering), "len_before", len(aiResponse), "len_after", len(refined), "messageId", aiMsgID)
 	}
 	if rejected || strings.TrimSpace(refined) == strings.TrimSpace(aiResponse) {
 		// The original stays: skip persist + v2 verifier (on identical text
@@ -134,4 +139,16 @@ func (h *Handler) runRefineGate(
 		RefinedText:  refined,
 	}, nil)
 	return refined, status, finalClaims
+}
+
+// dropsUnflaggedText reports that a surgical rewrite kept less than half of
+// the text nobody flagged. Such a rewrite must leave that text as it was; a
+// model without thinking sometimes answers with the prompt's example "the
+// sources don't say" for the whole answer instead.
+func dropsUnflaggedText(original, refined string, claims []ai.FlaggedClaim) bool {
+	unflagged := utf8.RuneCountInString(original)
+	for _, c := range claims {
+		unflagged -= utf8.RuneCountInString(c.ClaimText)
+	}
+	return unflagged > 0 && utf8.RuneCountInString(refined) < unflagged/2
 }
