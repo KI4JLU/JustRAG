@@ -134,16 +134,22 @@ func (r *savedResults) save(ctx context.Context, items ...agentresults.Item) []s
 	}
 	sc, _ := adkbridge.ScopeFrom(ctx)
 	kbID := sc.KBID // it can quote the topic, and a query can come from it
+	// A web result made while the topic cannot be searched (withdrawn, not
+	// joined) holds nothing of it beyond what the chat shows, so it stays
+	// readable. Every other result keeps the topic: it can be one found
+	// before, saved late (shortened in parallel, restored by a retry).
+	unbindWeb := false
 	if kbID != "" && r.mayReadKB != nil {
 		if ok, err := r.mayReadKB(ctx, user, kbID); err == nil && !ok {
-			// The topic cannot be searched now (withdrawn, not joined), so
-			// nothing of it reaches this result beyond what the chat shows.
-			kbID = ""
+			unbindWeb = true
 		}
 	}
 	for i := range items {
 		items[i].Actor, items[i].Revision = r.actor(ctx)
 		items[i].KBID = kbID
+		if unbindWeb && webTool(items[i].Tool) {
+			items[i].KBID = ""
+		}
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resultSaveTimeout)
 	defer cancel()

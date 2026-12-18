@@ -69,9 +69,11 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   never `chatReadOnly`. The topic is not searched: the automatic first search is skipped, `kb_search` returns
   a text saying that it is being revised, results saved from it are not listed in `/results`, and the
   agent's instruction says so. Explicit members and topic admins keep searching it. A topic withdrawn
-  while a search runs gives that search no result; a paused answer resumed after the withdrawal keeps
-  its source numbers, but its topic sources lose their text (file name only). Results saved while the
-  topic cannot be searched are not tied to it.
+  while a search runs gives that search no result, and what the turn found in it before goes too: the
+  first search's context, and every earlier `kb_search` result the model sees again (also from earlier
+  turns), which reads as removed. A paused answer resumed after the withdrawal keeps its source numbers,
+  but its topic sources lose their text (file name only). A failed access check fails the turn. Web
+  results saved while the topic cannot be searched are not tied to it; other results keep the topic.
 - A published public topic the owner has not joined (left it, chats kept) is not searched or cited
   either: `kb_search` says so, and the agent's instruction (`topicNotJoinedInstruction`) tells it to
   recommend the topic and ask the user to join. The web app shows a join button above the composer.

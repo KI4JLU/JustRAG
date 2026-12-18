@@ -55,6 +55,10 @@ const agentTopicNotJoinedText = "The user has not joined this topic, so it canno
 // topicNotJoinedInstruction is the same for the whole turn.
 const topicNotJoinedInstruction = "\nThe attached knowledge base is a public topic the user has not joined. You cannot search it, and you must not cite it or present anything from it as a source. If it fits the question, recommend it and ask the user to join it with the join button above the input, so that you can search it. Answer questions that do not need it as usual."
 
+// agentTopicDroppedText replaces a kb_search result the model sees again once
+// the topic cannot be searched (redactDroppedResults).
+const agentTopicDroppedText = "Removed: the topic of this search cannot be searched now, so its results are no evidence any more."
+
 // topicRefusal is kb_search's result and the turn's instruction for a search
 // refused with errTopicWithdrawn or errTopicNotJoined.
 func topicRefusal(err error) (text, instruction string) {
@@ -62,6 +66,11 @@ func topicRefusal(err error) (text, instruction string) {
 		return agentTopicNotJoinedText, topicNotJoinedInstruction
 	}
 	return agentTopicWithdrawnText, topicWithdrawnInstruction
+}
+
+// topicUnavailableInstruction: instruction says the topic cannot be searched.
+func topicUnavailableInstruction(instruction string) bool {
+	return instruction == topicWithdrawnInstruction || instruction == topicNotJoinedInstruction
 }
 
 // topicUpdatedInstruction warns of what the history still holds from before the
@@ -144,10 +153,21 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		return nil, errors.New("chat: agent flow needs a model and answer instructions")
 	}
 	retriever := deps.Retriever
-	if retriever != nil && deps.ResumeAnswer && (deps.TopicInstruction == topicWithdrawnInstruction || deps.TopicInstruction == topicNotJoinedInstruction) {
-		// The topic was withdrawn or left since the answer paused: what its
-		// retrieval found is no current evidence any more.
-		retriever.dropTopicEvidence(deps.Instruction)
+	refused := func(err error) string {
+		_, instruction := topicRefusal(err)
+		if deps.TopicInstruction == instruction {
+			return deps.Instruction
+		}
+		// The topic's state changed since the turn was set up.
+		return deps.Instruction + instruction
+	}
+	if retriever != nil {
+		retriever.refused = refused
+		if deps.ResumeAnswer && topicUnavailableInstruction(deps.TopicInstruction) {
+			// The topic was withdrawn or left since the answer paused: what its
+			// retrieval found is no current evidence any more.
+			retriever.dropTopicEvidence(deps.Instruction)
+		}
 	}
 	budget := &toolCallBudget{max: deps.MaxToolCalls, todos: deps.Todos, agents: deps.Agents, noAnswer: agentTextsFor(deps.Language).noAnswer, progress: deps.Progress, results: deps.Results}
 	var history llmagent.IncludeContents
@@ -155,6 +175,9 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		history = llmagent.IncludeContentsDefault
 	}
 	callbacks := []llmagent.BeforeModelCallback{budget.beforeModel}
+	if retriever != nil {
+		callbacks = append(callbacks, retriever.redactDroppedResults)
+	}
 	afterTools := []llmagent.AfterToolCallback{budget.afterTopicTool}
 	if deps.Instruction != "" {
 		afterTools = []llmagent.AfterToolCallback{retriever.recordSearchSources, budget.afterTool}
@@ -190,14 +213,6 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	filesOnly := ""
 	if deps.HasFiles {
 		filesOnly = deps.Instruction + filesOnlyInstruction
-	}
-	refused := func(err error) string {
-		_, instruction := topicRefusal(err)
-		if deps.TopicInstruction == instruction {
-			return deps.Instruction
-		}
-		// The topic's state changed since the turn was set up.
-		return deps.Instruction + instruction
 	}
 	retrieve := agentRetrieveNode(retriever, deps.FileCounter, filesOnly, refused)
 	sources := agentSourcesNode(retriever)
@@ -273,7 +288,7 @@ func agentRetrieveNode(r *AgentRetriever, files FileCounter, filesOnly string, r
 		func(ctx agent.Context, q string, emit func(*session.Event) error) (string, error) {
 			route, query, err := agentRetrieveRoute(ctx, r, files, q)
 			if topicUnavailable(err) {
-				r.answerWith(refused(err))
+				r.dropTopicEvidence(refused(err))
 				route, err = adkbridge.RouteFound, nil
 			}
 			if err != nil {
