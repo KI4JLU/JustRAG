@@ -519,7 +519,7 @@ describe('App — one shell for the overview and a topic', () => {
     await screen.findByText(MESSAGES[target][1]);
     expect(window.location.pathname).toMatch(/^\/c\//);
     expect(history.getAllByTestId('history-item-title')).toHaveLength(60);
-    expect(history.getByText('Paged chat 60')).toHaveAttribute('aria-current', 'true');
+    expect(history.getByRole('button', { name: 'Paged chat 60' })).toHaveAttribute('aria-current', 'true');
     expect(count(/\/api\/chats$/)).toBe(3);
   });
 
