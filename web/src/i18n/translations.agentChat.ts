@@ -111,4 +111,11 @@ export const agentChatTranslations = {
     agentLogRedacted: { de: 'Inhalt ausgeblendet', en: 'Content redacted' },
     agentYes: { de: 'Ja', en: 'Yes' },
     agentNo: { de: 'Nein', en: 'No' },
+    agentSkills: { de: 'Skills', en: 'Skills' },
+    agentSkillsPlatform: { de: 'Plattform', en: 'Platform' },
+    agentSkillsPlugin: { de: 'Plugin · {name}', en: 'Plugin · {name}' },
+    agentSkillRemove: { de: 'Skill {name} entfernen', en: 'Remove skill {name}' },
+    agentSkillsNoMatch: { de: 'Kein Skill passt zu „{query}“.', en: 'No skill matches “{query}”.' },
+    agentSkillsNone: { de: 'Für Atlas sind keine Skills eingerichtet.', en: 'No skills are set up for Atlas.' },
+    agentSkillsFailed: { de: 'Skills konnten nicht geladen werden. Tippe erneut /, um es noch einmal zu versuchen.', en: 'Skills could not be loaded. Type / again to retry.' },
 };
