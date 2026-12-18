@@ -65,6 +65,21 @@ func (h *AgentChatHandler) contextOwner(w http.ResponseWriter, r *http.Request) 
 		}
 		show = access.Capabilities().SeeCitations
 	}
+	if show {
+		// Answers citing a topic that hides its citations hide the context's
+		// sources too (Atlas#357).
+		topics, err := h.d.Store.chatSourceTopics(r.Context(), sc.ChatID)
+		if err != nil {
+			writeAsyncAgentError(r.Context(), w, err)
+			return sc, nil, false
+		}
+		for _, kbID := range topics {
+			if kbID != sc.KBID && !h.topicCitationsVisible(r.Context(), user.ID, kbID) {
+				show = false
+				break
+			}
+		}
+	}
 	return sc, &def, show
 }
 
@@ -94,7 +109,7 @@ func (h *AgentChatHandler) GetAgentContext(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	httputil.WriteJSONCtx(r.Context(), w, 200, buildContextView(snap, h.contextViewSettings(r.Context()), def.Instruction, show))
+	httputil.WriteJSONCtx(r.Context(), w, 200, buildContextView(snap, h.contextViewSettings(r.Context()), agentInstruction(def), show))
 }
 
 var errManualModelBoundary = errors.New("manual compaction reached the answer model")

@@ -229,6 +229,8 @@ func (b *answerStepBuilder) add(kind string, payload json.RawMessage) {
 			_, step.Query = workspaceStepArg(fc.Name, fc.Args)
 		} else if fc.Name == agui.UserQuestionTool {
 			step.Questions = questionTexts(fc.Args)
+		} else if fc.Name == recommendTopicToolName {
+			step.Topics, _ = searchTopicIDs(stringArgs(fc.Args["topicIds"]))
 		} else if fc.Name == sendFileToolName {
 			step.Query = truncatePreview(strings.Join(sendFilePaths(fc.Args), ", "), 200)
 		} else if fc.Name == agentToolName {

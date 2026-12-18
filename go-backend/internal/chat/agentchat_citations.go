@@ -15,8 +15,8 @@ import (
 //   - CUSTOM justrag.sources.v1: an empty source list
 //   - CUSTOM justrag.tool_chunks.v1: the tool call id with no chunks
 //   - CUSTOM justrag.subagent_step.v1: the step as redactTrajectory stores it
-//   - TOOL_CALL_ARGS: "{}" in place of the arguments, except for load_skill
-//     and the memory_* tools — a search query or address is the model's
+//   - TOOL_CALL_ARGS: "{}" in place of the arguments, except for load_skill,
+//     recommend_topic (topic ids, the web app's join buttons) and the memory_* tools — a search query or address is the model's
 //     argument and can name a source, as the stored steps redact it
 //     (redactTrajectory); TodoWrite's task list goes out whole at the
 //     call's end, stripped of citation markers (redactTodoArgs), and
@@ -25,7 +25,8 @@ import (
 //     arguments (agui.InterruptsWithoutArguments; the turn snapshot and its
 //     replay do the same)
 //   - TOOL_CALL_RESULT: only its "error" key is kept, except for the
-//     memory_* tools (the user's own memory, never KB content) and the
+//     memory_* tools (the user's own memory, never KB content),
+//     recommend_topic (topic ids) and the
 //     user's answers to AskUserQuestion — a kb_search
 //     result is the retrieved chunks, numbered and named, and a tool this
 //     filter does not know is treated the same way (fail closed)
@@ -67,7 +68,7 @@ func newAgentChatCitationFilter() agui.EventFilter {
 			toolNames[e.ToolCallID] = e.ToolCallName
 		case *events.ToolCallArgsEvent:
 			name := toolNames[e.ToolCallID]
-			if name == "load_skill" || strings.HasPrefix(name, "memory_") {
+			if name == "load_skill" || name == recommendTopicToolName || strings.HasPrefix(name, "memory_") {
 				break
 			}
 			if name == todoWriteToolName {
@@ -151,7 +152,7 @@ func newAgentChatCitationFilter() agui.EventFilter {
 				return []events.Event{&c}
 			}
 		case *events.ToolCallResultEvent:
-			if strings.HasPrefix(toolNames[e.ToolCallID], "memory_") {
+			if strings.HasPrefix(toolNames[e.ToolCallID], "memory_") || toolNames[e.ToolCallID] == recommendTopicToolName {
 				break
 			}
 			c := *e

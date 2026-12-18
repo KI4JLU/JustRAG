@@ -69,7 +69,9 @@ func TestIndependentAgentTodoWrite(t *testing.T) {
 func withoutTodoWrite(tools []ai.ChatTool) []ai.ChatTool {
 	var out []ai.ChatTool
 	for _, t := range tools {
-		if n := t.Function.Name; n != todoWriteToolName && n != agentToolName && n != agui.UserQuestionTool && !skillFileTool(n) && !workspaceTool(n) {
+		// The topic tools are offered in every agent chat too (Atlas#357).
+		if n := t.Function.Name; n != todoWriteToolName && n != agentToolName && n != agui.UserQuestionTool && !skillFileTool(n) && !workspaceTool(n) &&
+			n != "kb_search" && !topicTool(n) {
 			out = append(out, t)
 		}
 	}

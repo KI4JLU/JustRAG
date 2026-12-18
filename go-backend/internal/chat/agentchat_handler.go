@@ -249,13 +249,13 @@ func readAgentInput(w http.ResponseWriter, r *http.Request) ([]byte, types.RunAg
 // history (the history before this turn's question, read when the floor
 // retrieval runs — after TurnStarted stored the question).
 func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader SiteConfigReader, searcher vector.Searcher, props agentChatProps, hooks *agentChatHooks) *AgentRetriever {
-	if kbID == "" {
+	if kbID == "" && props.agent == nil {
 		return nil
 	}
 	lang := props.language
 	var instruction string
 	if props.agent != nil {
-		instruction = props.agent.Instruction
+		instruction = agentInstruction(props.agent)
 	} else {
 		instruction = h.kbSystemPrompt(ctx, kbID)
 	}
@@ -269,6 +269,18 @@ func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader
 		CurrentDateLine: SystemPromptDateLine(ctx, reader, lang),
 		FileDates:       h.d.FileDates,
 		prepare:         h.d.prepare,
+		Bound:           kbID,
+	}
+	if props.agent != nil && h.d.Store != nil {
+		// An agent searches the user's topics (Atlas#357), each with its own
+		// settings and citation rights.
+		r.Topics = true
+		r.forKB = h.forKB
+		r.topicName = h.d.Store.topicName
+		r.seeCitations = func(ctx context.Context, kbID string) bool {
+			sc, ok := adkbridge.ScopeFrom(ctx)
+			return ok && h.topicCitationsVisible(ctx, sc.UserID, kbID)
+		}
 	}
 	r.Condense = func(ctx context.Context, q string) string {
 		if hooks.parentMsgID == nil || hooks.threadID == "" {
@@ -282,6 +294,15 @@ func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader
 		return out
 	}
 	return r
+}
+
+// agentInstruction is def's instruction, with what its topic tools are for
+// unless kb_search is blocked.
+func agentInstruction(def *AgentDefinition) string {
+	if def.ToolLevel("kb_search") == ToolBlock {
+		return def.Instruction
+	}
+	return def.Instruction + topicsInstruction
 }
 
 // kbSystemPrompt is the KB's configured prompt, "" when unset or on error
@@ -418,7 +439,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	var agents *subagentAllowance
 	var instruction string
 	if def := props.agent; def != nil {
-		instruction = def.Instruction
+		instruction = agentInstruction(def)
 		if props.codeEnabled {
 			codeTools, err := adkbridge.RegistryTools(h.d.Registry, "", []string{"code_exec"})
 			if err != nil {
@@ -427,6 +448,9 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 			tools = append(tools, codeTools...)
 		}
 		props.results = h.newSavedResults(def)
+		if props.results != nil && retriever != nil {
+			props.results.topicsOf = retriever.chunkTopics
+		}
 		web := h.newWebTurn(def, props)
 		if props.results != nil {
 			props.results.cite = func(url, title, content string, fetched time.Time) int {
@@ -493,11 +517,17 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	if err != nil {
 		return nil, err
 	}
+	gone, goneInstruction, err := h.goneTopics(ctx, kbID, props)
+	if err != nil {
+		return nil, err
+	}
 	flow, err := NewAgentFlow(AgentFlowDeps{
 		Model:                answerModel,
 		ResumeAnswer:         props.resumeAnswer,
 		FileInstruction:      props.fileInstruction,
 		TopicInstruction:     topic,
+		GoneTopics:           gone,
+		GoneInstruction:      goneInstruction,
 		HasFiles:             props.hasFiles,
 		Retriever:            retriever,
 		Tools:                tools,
@@ -641,15 +671,34 @@ func (h *AgentChatHandler) reasoningLevel(ctx context.Context, kbID, effort stri
 // AgentNode (adk-go v2.9.0 resumes a RequestConfirmation there), so the
 // answer agent may hold such tools.
 func (h *AgentChatHandler) answerTools(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever) []tool.Tool {
-	if kbID == "" {
+	if retriever == nil {
 		return nil
 	}
-	out := []tool.Tool{adkbridge.NewTool(adkbridge.ToolSpec{
+	spec := adkbridge.ToolSpec{
 		Name:        "kb_search",
 		Description: "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n]." + citeThisAnswer,
 		InputSchema: json.RawMessage(agentKBSearchSchema),
 		Policy:      adkbridge.PolicyFor("kb_search"),
-	}, retriever.Dispatch)}
+	}
+	if retriever.Topics {
+		spec.Description, spec.InputSchema = agentTopicKBSearchDescription, json.RawMessage(agentTopicKBSearchSchema)
+		if kbID == "" {
+			// No attached topic to hold a role on: each topic is checked as
+			// it is searched (AgentRetriever.checkView).
+			spec.Policy = adkbridge.PolicyFor(topicSearchToolName)
+		}
+	}
+	out := []tool.Tool{adkbridge.NewTool(spec, retriever.Dispatch)}
+	if retriever.Topics {
+		out = append(out,
+			adkbridge.NewTool(adkbridge.ToolSpec{Name: topicSearchToolName, Description: topicSearchDescription,
+				InputSchema: json.RawMessage(topicSearchSchema), Policy: adkbridge.PolicyFor(topicSearchToolName)}, h.topicSearchDispatch),
+			adkbridge.NewTool(adkbridge.ToolSpec{Name: recommendTopicToolName, Description: recommendTopicDescription,
+				InputSchema: json.RawMessage(recommendTopicSchema), Policy: adkbridge.PolicyFor(recommendTopicToolName)}, h.recommendTopicDispatch))
+	}
+	if kbID == "" {
+		return out
+	}
 	var names []string
 	if h.d.SessionMemory != nil && ChatSessionMemoryEnabled(ctx, reader) {
 		for _, n := range []string{"memory_read", "memory_write"} {

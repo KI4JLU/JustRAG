@@ -77,6 +77,24 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
 - A published public topic the owner has not joined (left it, chats kept) is not searched or cited
   either: `kb_search` says so, and the agent's instruction (`topicNotJoinedInstruction`) tells it to
   recommend the topic and ask the user to join. The web app shows a join button above the composer.
+- **The user's topics (Atlas#357).** Every Atlas chat, with or without an attached topic, has
+  `topic_search` (`{"query"}`: the user's topics whose title or description matches, most matching
+  words first, at most 8; an empty query lists the topics the agent may search) and `kb_search` with
+  `topicIds` (up to 3 topic ids; without them the attached topic is searched, and a chat without one is
+  told to find topics first). Each topic is checked at each search, as the attached one is: a topic the
+  user cannot open answers as not found and the turn goes on; a withdrawn or unjoined one is refused.
+  Visibility is `kbaccess.UserVisibleKBsCTE`'s, join and withdrawal `kbaccess.RequiresJoin` /
+  `StagedReadOnly`. Published public topics the user has not joined are listed as such; the agent
+  recommends them with `recommend_topic` (`{"topicIds"}`), never searches or cites them. Its step
+  carries `topics` (the ids, kept for a reader without citations too), and the web app shows a join
+  button for each recommended topic the user has not joined. Both tools follow `kb_search`'s level.
+- Each source an agent chat's `kb_search` finds carries `kbId`, the topic it was found in; the web app
+  previews and downloads it with that topic's rights. An answer that cites a topic hiding its citations
+  from the reader (`seeCitations`) is read without citations, as a topic chat's: on the stream from the
+  search on (every reader gets the filtered events), and on reading the chat (`GET …/messages` per
+  answer, the context view's sources). A saved `kb_search` result is tied to the one topic it quotes; one
+  quoting several topics is not saved. Topics that earlier answers cite and that cannot be searched now
+  are named in the agent's instruction, and their earlier results are removed from what the model sees.
 - In a chat with answers from before the topic was released again (`republishedAt`), the agent's
   instruction says that they, and search results from that time, may be outdated. Changes to the
   sources of a topic that stays online are not noticed.
@@ -438,7 +456,7 @@ Event types this server sends:
 | `STEP_STARTED` / `STEP_FINISHED` | `stepName` is the workflow node. On a fresh turn the names are `agentchat/retrieve`, `agentchat/answer`, `agentchat/sources`, `agentchat/suggest`, `agentchat/dead_end`; on a resume they are `act` and the node after it (for example `web_answer`), without the `agentchat/` prefix. **Match on the last path segment**: `retrieve`, `answer`, `sources`, `suggest`, `dead_end`, `act`, `web_answer` |
 | `TEXT_MESSAGE_START` / `_CONTENT` / `_END` | the assistant text, `role: "assistant"`. Streamed in deltas for model answers; fixed texts (dead ends, action outcomes) arrive as one delta |
 | `REASONING_START` / `REASONING_MESSAGE_START` (`role: "reasoning"`) / `REASONING_MESSAGE_CONTENT` / `REASONING_MESSAGE_END` / `REASONING_END` | only with `forwardedProps.reasoning`; before the text |
-| `TOOL_CALL_START` / `_ARGS` / `_END` / `TOOL_CALL_RESULT` | an answer-time tool call by the model (`kb_search`, `memory_read`, `memory_write`). `TOOL_CALL_RESULT.content` is a JSON **string**: `{"result":"<text>","chunks":[...]}` (chunks only for `kb_search` with hits) or `{"error":"<text>"}` |
+| `TOOL_CALL_START` / `_ARGS` / `_END` / `TOOL_CALL_RESULT` | an answer-time tool call by the model (`kb_search`, `topic_search`, `recommend_topic`, `memory_read`, `memory_write`). `TOOL_CALL_RESULT.content` is a JSON **string**: `{"result":"<text>","chunks":[...]}` (chunks only for `kb_search` with hits) or `{"error":"<text>"}` |
 | `CUSTOM` `justrag.tool_chunks.v1` | right after a `TOOL_CALL_RESULT` that carried chunks (see Custom events) |
 | `CUSTOM` `justrag.subagent_step.v1` | independent agents: one step of a running sub-agent, or its end (see Tool calls as steps) |
 | `CUSTOM` `justrag.sources.v1` | once per answered turn, in the `sources` step: the turn's numbered sources |

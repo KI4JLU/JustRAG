@@ -61,7 +61,7 @@ func TestIndependentAgentThread(t *testing.T) {
 		def, _ := LookupAgent("atlas")
 		prepare := d.prepare
 		d.prepare = func(ctx context.Context, p ChatContextParams) (*ChatContext, error) {
-			if p.KbSystemPrompt != def.Instruction {
+			if p.KbSystemPrompt != agentInstruction(&def) {
 				return nil, errors.New("attached topic replaced the agent instructions")
 			}
 			if searches.Add(1) > 1 {

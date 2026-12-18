@@ -681,6 +681,8 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	if chat.KbID != "" && !h.citationsVisibleAs(ctx, chat.KbID, user, preview) {
 		RedactMessagesForReader(messages)
+	} else if chat.AgentID != "" {
+		h.redactHiddenTopicCitations(ctx, user, messages)
 	}
 
 	w.Header().Set("Cache-Control", "no-cache")

@@ -61,6 +61,9 @@ type savedResults struct {
 	cite func(url, title, content string, fetched time.Time) int
 	// mayReadKB checks the user's current access to a topic.
 	mayReadKB func(ctx context.Context, user, kbID string) (bool, error)
+	// topicsOf are the topics a kb_search result's chunks come from
+	// (AgentRetriever.chunkTopics); nil leaves the result to the chat's topic.
+	topicsOf func(result map[string]any) (topics []string, known bool)
 
 	mu sync.Mutex
 	// paths are the files of the calls whose result was saved, by call id.
@@ -146,7 +149,9 @@ func (r *savedResults) save(ctx context.Context, items ...agentresults.Item) []s
 	}
 	for i := range items {
 		items[i].Actor, items[i].Revision = r.actor(ctx)
-		items[i].KBID = kbID
+		if items[i].KBID == "" {
+			items[i].KBID = kbID
+		}
 		if unbindWeb && webTool(items[i].Tool) {
 			items[i].KBID = ""
 		}
@@ -391,6 +396,17 @@ func (r *savedResults) saveResult(ctx context.Context, name string, result map[s
 		return ""
 	}
 	item := agentresults.Item{Label: name, Tool: name, Text: resultText(result)}
+	if name == "kb_search" && r.topicsOf != nil {
+		// Saved for the topic it quotes, so it is read only while that topic
+		// is. One quoting several topics, or one of unknown topic, is not saved.
+		topics, known := r.topicsOf(result)
+		switch {
+		case !known || len(topics) > 1:
+			return ""
+		case len(topics) == 1:
+			item.KBID = topics[0]
+		}
+	}
 	return r.save(ctx, item)[0]
 }
 

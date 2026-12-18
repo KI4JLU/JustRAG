@@ -650,3 +650,43 @@ func (h *Handler) withCitationVisibility(ctx context.Context, kbID string, user 
 	}
 	return withCitationFilter(ctx, NewCitationFilter())
 }
+
+// redactHiddenTopicCitations strips source attribution from the answers of an
+// agent chat that cite a topic hiding its citations from the reader (the
+// topic each source names, ChatSource.KBID; Atlas#357), as the turn's own
+// stream did. Each topic is resolved once.
+func (h *Handler) redactHiddenTopicCitations(ctx context.Context, user *auth.Claims, msgs []MessageRow) {
+	visible := map[string]bool{}
+	for i := range msgs {
+		m := &msgs[i]
+		if m.Role != "ai" || len(m.Sources) == 0 {
+			continue
+		}
+		var src []ChatSource
+		if json.Unmarshal(m.Sources, &src) != nil {
+			continue
+		}
+		if !citationsHiddenBySources(src, func(kbID string) bool {
+			see, ok := visible[kbID]
+			if !ok {
+				see = h.citationsVisible(ctx, kbID, user)
+				visible[kbID] = see
+			}
+			return see
+		}) {
+			continue
+		}
+		RedactMessagesForReader(msgs[i : i+1])
+	}
+}
+
+// citationsHiddenBySources reports whether a source of a topic whose
+// citations see denies hides an answer's citations.
+func citationsHiddenBySources(src []ChatSource, see func(kbID string) bool) bool {
+	for _, s := range src {
+		if s.KBID != "" && !see(s.KBID) {
+			return true
+		}
+	}
+	return false
+}

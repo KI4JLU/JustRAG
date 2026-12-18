@@ -401,21 +401,27 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
-	emit := agentEventSink(sink, hooks.resumed...)
+	var retriever *AgentRetriever
+	emit := agentEventSink(sink, func() bool { return retriever.CitationsHidden() }, hooks.resumed...)
 	props.contextEmit = emit
 	if hooks.started.IsZero() {
 		hooks.started = time.Now()
 	}
-	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
+	retriever = h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
 	if retriever != nil {
 		var stop context.CancelCauseFunc
 		ctx, stop = context.WithCancelCause(ctx)
 		defer stop(nil)
 		retriever.checkView = func(ctx context.Context, kbID string) error {
 			visible, state, err := h.d.Store.agentKBAccess(ctx, sc.UserID, kbID)
+			other := kbID != sc.KBID
 			switch {
 			case err != nil:
-			case !visible || kbID != sc.KBID:
+			case other && props.agent != nil && !visible:
+				// One of the user's other topics (Atlas#357): out of reach, the
+				// turn goes on without it.
+				return errTopicNotFound
+			case !visible || other && props.agent == nil:
 				err = chatturn.ErrAccessDenied
 			case state != topicAvailable && props.agent != nil:
 				return state.err()
@@ -541,8 +547,8 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	}
 	// The workflow's sources node emits the list on a topic turn; a resumed
 	// answer or a turn without a topic emits it here.
-	if (props.resumeAnswer || retriever == nil) && book != nil && len(interrupts) == 0 && (retriever != nil || len(sources) > 0) {
-		if err := agentEventSink(sink)(events.NewCustomEvent(agui.SourcesEvent, events.WithValue(sources))); err != nil {
+	if (props.resumeAnswer || retriever == nil || retriever.unattached()) && book != nil && len(interrupts) == 0 && (retriever != nil || len(sources) > 0) {
+		if err := agentEventSink(sink, retriever.CitationsHidden)(events.NewCustomEvent(agui.SourcesEvent, events.WithValue(sources))); err != nil {
 			return err
 		}
 	}
@@ -636,10 +642,12 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 
 // agentEventSink emits a turn's events, filtered for readers without
 // citations and without file content; resumed are the interrupts the turn
-// answers, whose calls it finishes without starting them again. It is safe
+// answers, whose calls it finishes without starting them again. Once hidden
+// reports true (the turn searched a topic that hides its citations from the
+// user, Atlas#357), every reader gets the filtered events. It is safe
 // for concurrent use: sub-agents emit their steps in parallel, and the
 // filters keep state between events.
-func agentEventSink(sink *chatturn.Sink, resumed ...adkbridge.OpenInterrupt) agui.Emit {
+func agentEventSink(sink *chatturn.Sink, hidden func() bool, resumed ...adkbridge.OpenInterrupt) agui.Emit {
 	filter, trim := newAgentChatCitationFilter(), newWorkspaceFilter(resumed...)
 	for _, p := range resumed {
 		filter(events.NewToolCallStartEvent(p.ToolCallID, p.Tool))
@@ -651,8 +659,9 @@ func agentEventSink(sink *chatturn.Sink, resumed ...adkbridge.OpenInterrupt) agu
 		defer mu.Unlock()
 		ev = trim(ev)
 		restricted := filter(ev)
+		hide := hidden != nil && hidden()
 		for _, prefix := range restricted[:max(0, len(restricted)-1)] {
-			f := chatturn.Frame{Data: prefix, WithoutCitationsOnly: true}
+			f := chatturn.Frame{Data: prefix, WithoutCitationsOnly: !hide}
 			if e, ok := prefix.(*events.TextMessageContentEvent); ok {
 				f.ProjectedText = &chatturn.TextUpdate{Text: e.Delta}
 			}
@@ -665,6 +674,14 @@ func agentEventSink(sink *chatturn.Sink, resumed ...adkbridge.OpenInterrupt) agu
 			f.Data = restricted[len(restricted)-1]
 			if e, ok := f.Data.(*events.TextMessageContentEvent); ok {
 				f.ProjectedText = &chatturn.TextUpdate{Text: e.Delta}
+			}
+		}
+		if hide {
+			// Every reader gets the filtered event; one the filter holds back
+			// goes to nobody, while its text still reaches the saved answer.
+			f.WithCitations = nil
+			if f.Data == nil {
+				f.WithCitations, f.WithoutCitationsOnly = ev, true
 			}
 		}
 		var text chatturn.TextUpdate
