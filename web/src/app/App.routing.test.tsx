@@ -831,7 +831,7 @@ describe('App routing — chats', () => {
     window.history.replaceState(null, '', chatUrl(C7));
     render(<App />);
     await answer(C7);
-    const title = await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' });
+    const title = await screen.findByText(row.title, { selector: '[data-testid="history-item-title"] > span' });
     const item = title.closest('li')!;
     await userEvent.click(within(item).getByRole('button', { name: `${translations.chatActions.de} ${row.title}` }));
     await userEvent.click(await screen.findByRole('menuitem', { name: translations.markChatUnread.de }));
@@ -841,7 +841,7 @@ describe('App routing — chats', () => {
     await userEvent.click(screen.getByRole('button', { name: translations.myTopics.de }));
     await heading('myTopics');
     expect(acks()).toHaveLength(0);
-    await userEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+    await userEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"] > span' }));
     await answer(C7);
     await waitFor(() => expect(acks()).toHaveLength(1));
     expect(acks()[0][1]?.body).toBe('{"revision":0,"manual_unread_revision":1}');
@@ -1054,7 +1054,7 @@ describe('App routing — chats', () => {
     // The same DOM node: nothing above it remounted, so nothing replays its entrance.
     expect(question.isConnected).toBe(true);
     expect(question).toHaveTextContent('Wie lange dauert es?');
-    expect(history.getByText('Wie lange dauert es?')).toHaveAttribute('aria-current', 'true');
+    expect(history.getByText('Wie lange dauert es?').closest('[data-testid="history-item-title"]')).toHaveAttribute('aria-current', 'true');
     expect(history.getAllByTestId('history-item-title')).toHaveLength(60);
     expect(history.getByText('Existing chat 59')).toBeInTheDocument();
     expect(mockedGet.mock.calls.filter(([url]) => url.endsWith('/api/chats'))).toHaveLength(3);
@@ -1292,7 +1292,7 @@ describe('Atlas agent chat in the shell', () => {
       expect(await screen.findByText(translations.agentBoundTopic.de.replace('{name}', KB1.name))).toBeVisible();
       expect(screen.queryByRole('button', { name: translations.agentTopic.de })).toBeNull();
     }
-    await userEvent.click(screen.getByText(entry.title, { selector: '[data-testid="history-item-title"]' }));
+    await userEvent.click(screen.getByText(entry.title, { selector: '[data-testid="history-item-title"] > span' }));
     expect(await screen.findByText(ANSWERS[C9])).toBeVisible();
     expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toHaveValue('');
     await goBack();
@@ -1323,7 +1323,7 @@ describe('Atlas agent chat in the shell', () => {
     await waitFor(() => expect(admit).toBeDefined());
     fireEvent.change(input, { target: { value: 'Nächste Frage' } });
     const open = async (row: typeof entry) => {
-      fireEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+      fireEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"] > span' }));
       await screen.findByText(ANSWERS[row.id]);
     };
     await open(entry);
@@ -1350,7 +1350,7 @@ describe('Atlas agent chat in the shell', () => {
     const agentInput = () => screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
     const type = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
     const open = async (row: { id: string; title: string }) => {
-      fireEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+      fireEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"] > span' }));
       await screen.findByText(ANSWERS[row.id]);
       return document.getElementById('chat-message-input')!;
     };
@@ -1390,7 +1390,7 @@ describe('Atlas agent chat in the shell', () => {
   it('lists both kinds of chat from the paged history and opens a KB-less agent chat by its own URL', async () => {
     enable(url => url.endsWith('/api/chats') ? { chats: [entry, CHATS[0]], nextCursor: null } : undefined);
     render(<App />);
-    const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"]' }, SLOW);
+    const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"] > span' }, SLOW);
     expect(screen.getByText(CHATS[0].title)).toBeInTheDocument();
     await userEvent.click(row);
     expect(await screen.findByText(ANSWERS[C9])).toBeVisible();
@@ -1763,7 +1763,7 @@ describe('Atlas agent chat in the shell', () => {
     if (origin !== 'sidebar') window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
     if (origin === 'sidebar') {
-      const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"]' }, SLOW);
+      const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"] > span' }, SLOW);
       await userEvent.click(row);
     }
     expect(await screen.findByText(ANSWERS[C9], {}, SLOW)).toBeVisible();

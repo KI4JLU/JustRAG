@@ -101,10 +101,10 @@ export const HistoryRow = memo(function HistoryRow({
             titleTestId="history-item-title"
             onOpen={() => onOpen(item)}
             // The answer's state sits on the chat icon; the overview icon stays at the end.
-            // A chat without a topic keeps the slot empty, so every title ends at the same place.
+            // A chat without a topic has none, so its title runs to the row's end.
             status={turn.status}
             statusLabel={turn.label}
-            indicator={chat.kbId ? <OverviewIcon size={16} aria-hidden="true" /> : <span aria-hidden="true" />}
+            indicator={chat.kbId ? <OverviewIcon size={16} aria-hidden="true" /> : undefined}
             active={active}
             actionsLabel={t('chatActions')}
             actions={[

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentInterruptCard } from './AgentInterruptCard';
+import { usePauseDecisions } from './usePauseDecisions';
 import type { AgentInterrupt } from '../../chatTurns/agent';
 import { translations } from '../../i18n/translations';
 
@@ -16,8 +17,11 @@ vi.mock('../../chatTurns/context', () => ({
 const search = (id: string, query: string): AgentInterrupt => ({ id, reason: 'tool_approval', message: '', toolCallId: `c-${id}`,
     metadata: { tool: 'web_search', allowChat: true, request: { originalFunctionCall: { name: 'web_search', args: { query } } } } });
 const interrupts = [search('i1', 'Gießen'), search('i2', 'Frankfurt')];
-const card = () => render(<AgentInterruptCard chatId="chat" turnId="turn" agentId="atlas" interrupts={interrupts}
-    chatDisabled={false} onChatDisabled={vi.fn()} selectQuestion={vi.fn()} />);
+function Card({ items }: { items: AgentInterrupt[] }) {
+    const pause = usePauseDecisions({ chatId: 'chat', turnId: 'turn', agentId: 'atlas', interrupts: items, onChatDisabled: vi.fn(), selectQuestion: vi.fn() });
+    return <AgentInterruptCard pause={pause} chatDisabled={false} />;
+}
+const card = () => render(<Card items={interrupts} />);
 const choices = () => (resume.mock.calls[0] as unknown[])[3];
 
 // Oracle: a pause goes on once every request of it is decided; each decision shows on its card at once.
@@ -54,8 +58,7 @@ describe('AgentInterruptCard with several approvals', () => {
     it('allowing a sub-agent in this chat leaves one with another grant open', () => {
         const agent = (id: string, grantKey: string): AgentInterrupt => ({ id, reason: 'tool_approval', message: '', toolCallId: `c-${id}`,
             metadata: { tool: 'Agent', allowChat: true, request: { originalFunctionCall: { name: 'Agent', args: { description: id } }, toolConfirmation: { payload: { grantKey } } } } });
-        render(<AgentInterruptCard chatId="chat" turnId="turn" agentId="atlas" interrupts={[agent('i1', 'Agent:1:chat'), agent('i2', 'Agent:2:chat'), agent('i3', 'Agent:1:chat')]}
-            chatDisabled={false} onChatDisabled={vi.fn()} selectQuestion={vi.fn()} />);
+        render(<Card items={[agent('i1', 'Agent:1:chat'), agent('i2', 'Agent:2:chat'), agent('i3', 'Agent:1:chat')]} />);
         fireEvent.click(screen.getAllByRole('button', { name: en('agentAllowChat') })[0]);
         expect(resume).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: en('agentDeny') }));
