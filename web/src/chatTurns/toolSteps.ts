@@ -4,6 +4,9 @@ import { BASH_TOOL, SEND_FILE_TOOL, sendFileText } from '../components/agentStep
 import { ASK_TOOL, parseAnswers, parseQuestionTexts } from '../components/agentSteps/questions';
 import { AGENT_TOOL } from '../components/agentSteps/subagents';
 
+/** The agent's tool that recommends topics the user has not joined (Atlas#357). */
+export const RECOMMEND_TOPIC_TOOL = 'recommend_topic';
+
 // The framework's own calls and load_skill (a skill is its own step) are no tool rows.
 const NOT_A_STEP = new Set(['adk_request_confirmation', 'adk_request_input', 'load_skill']);
 // Calls whose arguments are code: the row names the tool only, as the stored step does.
@@ -103,6 +106,11 @@ export class ToolStepTracker {
           // The short description; the prompt can be long.
           const text = typeof args?.description === 'string' ? args.description.trim() : '';
           return text ? steps.map((s, i) => (i === at ? { ...s, query: preview(text) } : s)) : undefined;
+        }
+        if (steps[at].reason === RECOMMEND_TOPIC_TOOL) {
+          // The recommended topics, as the stored step carries them.
+          const topics = Array.isArray(args?.topicIds) ? args.topicIds.filter((id): id is string => typeof id === 'string') : [];
+          return topics.length ? steps.map((s, i) => (i === at ? { ...s, topics } : s)) : undefined;
         }
         if (steps[at].reason === SEND_FILE_TOOL) {
           const text = sendFileText(args);

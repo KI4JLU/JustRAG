@@ -906,6 +906,7 @@ export const translations = {
     topicReadOnlyHint: { de: 'Du kannst den Chat weiter lesen. Neue Nachrichten sind möglich, sobald das Thema wieder freigegeben ist.', en: 'You can still read this chat. New messages are possible once the topic is released again.' },
     topicReadOnlyStartHint: { de: 'Du kannst deine Chats weiter lesen. Neue Nachrichten sind möglich, sobald das Thema wieder freigegeben ist.', en: 'You can still read your chats. New messages are possible once the topic is released again.' },
     topicWithdrawn: { de: 'Dieses Thema wird gerade überarbeitet. {agent} kann es im Moment nicht durchsuchen.', en: 'This topic is being revised. {agent} can’t search it at the moment.' },
+    topicRecommended: { de: '{agent} empfiehlt das Thema „{name}“. Tritt ihm bei, damit {agent} es durchsuchen kann.', en: '{agent} recommends the topic “{name}”. Join it so that {agent} can search it.' },
     topicNotJoined: { de: 'Du bist diesem Thema nicht beigetreten. {agent} kann es erst durchsuchen, wenn du beitrittst.', en: 'You haven’t joined this topic. {agent} can search it once you join.' },
     topicReleasedAgain: { de: 'Dieses Thema wurde aktualisiert. Neue Antworten können von früheren abweichen.', en: 'This topic was updated. New answers may differ from earlier ones.' },
     joinTopicError: { de: 'Du konntest dem Thema nicht beitreten. Bitte versuche es erneut.', en: 'Could not join the topic. Please try again.' },

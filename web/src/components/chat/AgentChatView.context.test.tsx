@@ -393,4 +393,22 @@ describe('agent chat context', () => {
     await act(async () => finish(true));
     expect(within(dialog).getByRole('option', { name: 'Mensa' })).toBeInTheDocument();
   });
+
+  // Oracle: the join buttons shown. The last answer recommends one topic the
+  // user has not joined and one they have: only the first gets a button, and
+  // it joins that topic.
+  it('offers to join a topic the last answer recommends', async () => {
+    const topics = new Map([
+      ['open', { id: 'open', name: 'Mensa Speiseplan', visibility: 'public', isPublished: true, isGlobal: true } as KnowledgeBase],
+      ['mine', { id: 'mine', name: 'Mensa intern', myRole: 'view' } as KnowledgeBase],
+    ]);
+    answering = [...messages, { id: 'reply', role: 'ai', content: 'Tritt bei.', createdAt: '2026-12-07T10:03:00Z',
+      trajectory: [{ stage: 'decision', decision: 'agent_tool_call', reason: 'recommend_topic', topics: ['open', 'mine'] }] }];
+    mount(entry, topics);
+    const notices = screen.getAllByText(/empfiehlt das Thema/);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toHaveTextContent('Atlas empfiehlt das Thema „Mensa Speiseplan“.');
+    await userEvent.click(screen.getByRole('button', { name: 'Beitreten' }));
+    expect(onJoinTopic).toHaveBeenCalledWith('open');
+  });
 });

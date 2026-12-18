@@ -160,7 +160,9 @@ Categories are the platform's; each user chooses which chips show.
   `republishedAt`), until the next message. Atlas Agent chats on the topic keep their composer: while
   it is offline, a notice above it says that Atlas cannot search it (`TopicWithdrawnNotice`); after leaving
   the topic with chats kept, a notice with a join button says that Atlas can search it once you join
-  (`TopicNotJoinedNotice`). For private and staged topics, the kept chats leave the
+  (`TopicNotJoinedNotice`). When the last answer of an Atlas chat recommends public topics the user has
+  not joined, a notice with a join button stands above the composer for each (`TopicRecommendationNotice`,
+  at most three). For private and staged topics, the kept chats leave the
   history at once (the server's history list hides them) until you regain access through a new
   invitation. The topic's usage counts are retained in either case (not shown in the dialog).
 - „+" in the chip row opens `CategoryManagerModal`.

@@ -151,6 +151,8 @@ function verbs(stem: string): ToolVerbs {
 /** The one verb table: per tool, the translation keys of its three forms. */
 export const TOOL_VERBS: Record<string, ToolVerbs> = {
     kb_search: verbs('verbKbSearch'),
+    topic_search: verbs('verbTopicSearch'),
+    recommend_topic: verbs('verbRecommendTopic'),
     graph_search: verbs('verbGraphSearch'),
     web_search: verbs('verbWebSearch'),
     recent_documents: verbs('verbRecentDocuments'),

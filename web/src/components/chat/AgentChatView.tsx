@@ -9,6 +9,8 @@ import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
 import { TopicWithdrawnNotice } from '../topics/TopicWithdrawnNotice';
 import { TopicNotJoinedNotice } from '../topics/TopicNotJoinedNotice';
+import { TopicRecommendationNotice } from '../topics/TopicRecommendationNotice';
+import { lastAnswerSteps, recommendedTopics } from './recommendedTopics';
 import { TopicReleasedNotice } from '../topics/TopicReleasedNotice';
 import { useTopicRefresh } from '../../hooks/useTopicRefresh';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
@@ -229,6 +231,9 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
     setPickerStatus('loading');
     void Promise.resolve(reloadTopics()).then(ok => { if (mounted.current) setPickerStatus(ok ? 'loaded' : 'failed'); });
   }, [reloadTopics]);
+  // The last answer's recommended topics the user has not joined yet: a join button each (Atlas#357).
+  const lastSteps = lastAnswerSteps(chat.messages);
+  const recommended = useMemo(() => recommendedTopics(lastSteps, topics), [lastSteps, topics]);
   const marker = useChatTurnMarker(chat.activeChatId);
   const paused = !!marker?.turn?.approvalPending;
   const sections = useMessageSections();
@@ -304,11 +309,22 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
   const workStart = useWorkStart((chat.loading && !(last && isQueuedAnswer(last))) || decided, carriedWork(last, messageTree, !!pausedAnswer),
     last?.role === 'ai' ? last.turnWorkStartedAt : undefined);
   const cancelEdit = useCallback(() => chat.setEditingMessageId(null), [chat]);
-  const { openKbFile, previewHost } = useLibraryPreview({ canDownload: !!kb && rights.downloadSources });
+  // A source names the topic it was found in (Atlas#357): it opens there, with that topic's rights.
+  const sourceTopics = useMemo(() => new Map(chat.messages.flatMap(message =>
+    (message.sources ?? []).flatMap(source => (source.fileId && source.kbId ? [[source.fileId, source.kbId] as const] : [])))), [chat.messages]);
+  const topicRights = useCallback((id: string | undefined) => {
+    const topic = id ? topics.get(id) ?? (id === kbId ? kb : undefined) : undefined;
+    return topic ? kbSourceRights(topic) : undefined;
+  }, [topics, kbId, kb]);
+  const cited = useMemo(() => [...new Set(sourceTopics.values())].map(topicRights), [sourceTopics, topicRights]);
+  const canPreview = (!!kb && rights.previewSources) || cited.some(r => r?.previewSources);
+  const canDownload = (!!kb && rights.downloadSources) || cited.some(r => r?.downloadSources);
+  const { openKbFile, previewHost } = useLibraryPreview({ canDownload });
   const openSource = useCallback((id: string, name: string, page?: number, focus?: PdfFocus) => {
-    if (kbId && kb && rights.previewSources) openKbFile({ id, name, mime: '', kbId, page, focus });
-  }, [kbId, kb, rights.previewSources, openKbFile]);
-  const preview = kb && rights.previewSources ? openSource : undefined;
+    const topic = sourceTopics.get(id) ?? kbId;
+    if (topic && topicRights(topic)?.previewSources) openKbFile({ id, name, mime: '', kbId: topic, page, focus });
+  }, [sourceTopics, kbId, topicRights, openKbFile]);
+  const preview = canPreview ? openSource : undefined;
   // A code step loads the code it ran when opened (the step list carries none); once per call.
   // A reader without citations sees no arguments, so no code either.
   const chatId = entry?.id;
@@ -333,12 +349,12 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
   return (
     <ToolCodeContext.Provider value={loadCode}>
     <ChatContentPanel messages={shown} answering={chat.loading} transcriptKey={chat.transcriptKey} seeCitations={!kbId || (!!kb && rights.seeCitations)}
-      sourceProps={{ canPreview: !!kb && rights.previewSources, canDownload: !!kb && rights.downloadSources, onPdfOpen: preview, onPreviewSource: preview }}
+      sourceProps={{ canPreview, canDownload, onPdfOpen: preview, onPreviewSource: preview }}
       extraEntries={isAdmin && entry ? [{ id: 'agent-protocol', label: t('agentProtocol'), closeLabel: t('agentCloseProtocol'),
         shortcut: 'P', icon: <ClipboardList aria-hidden="true" />, badge: 'Admin',
         content: <AgentProtocolPanel key={marker?.turn?.revision ?? 0} chatId={entry.id} /> }] : undefined}
       filesPanel={<LibrarySidePanel chatFiles={<AgentFileSection messages={chat.messages} />} kbId={kbId ?? ''} canAdd={false} canAttach={false}
-        canPreviewIn={id => id !== kbId || (!!kb && rights.previewSources)} />}>
+        canPreviewIn={id => (id === kbId ? !!kb && rights.previewSources : topicRights(id)?.previewSources ?? true)} />}>
       <ChatStage className="relative isolate" width={width} empty={!entry && !chat.messages.length} footer={context.compacting ? t(warningLevel ? 'contextCompactingFull' : 'contextCompactingFooter') : t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
@@ -352,6 +368,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
           {kb && kbRequiresJoin(kb) ? <TopicNotJoinedNotice agent={agent.name} onJoin={() => onJoinTopic(kb.id)} />
             : kbChatReadOnly(kb ?? null) ? <TopicWithdrawnNotice agent={agent.name} />
             : <TopicReleasedNotice kb={entry?.kbId ? kb : undefined} messages={chat.messages} />}
+          {recommended.map(topic => <TopicRecommendationNotice key={topic.id} agent={agent.name} name={topic.name} onJoin={() => onJoinTopic(topic.id)} />)}
           <AgentComposer agentId={agent.id} chat={chat} paused={paused} limited={limited} contextIndicator={contextIndicator} question={question}
             menuItems={entry?.kbId ? undefined : <PromptInputActionMenuItem role="menuitemcheckbox" aria-checked={!!kb} selected={!!kb}
               disabled={chat.loading || paused}
