@@ -29,6 +29,9 @@ one-step rollback** (`cmd/migrate` is up-only).
   - Do not set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`, or `ADK_TELEMETRY_SCHEMA_VERSION_OPT_IN` to `1` or `otel_semconv_1_36`: they can export document content.
   - The AG-UI agent chat (`chat_agent_chat_enabled`) now sends `enable_thinking=false` to models flagged as reasoning when the reasoning toggle is off.
 - **Agent mode for questions** (`chat_topic_agent_questions_enabled`, default off, global or per topic): after the normal topic search an agent may search again, read on and calculate before it answers. No migration. It takes the place of Supervisor, Plan-and-Execute and Agentic on these turns and makes more model calls per question, so answers take longer; try it on single topics first.
+- **Websites instead of crawls** (#380, #381): the source action "Crawl" is now "Website". Every link becomes its own source and only that page is loaded; the web app can no longer crawl several pages of a site. Existing crawls stay and keep syncing, and the crawl API routes still work. No migration, no flag.
+  - **API clients of `POST /api/kb/{id}/fetch-url`** now get an error with a `code` where an unusable page used to be stored: `400`/`502 page_unreachable` (refused address, also one with a user name or password; no answer or an error status), `415 unsupported_file_type` (a PDF or another binary file, which has to be uploaded instead), `422 no_text`.
+  - **Web sources can change to `error` at their next sync:** pages rendered in Chromium now report their real HTTP status, and an address that serves a binary file is refused. The stored copy stays as it is, so an error page, bot check or PDF stored as text earlier has to be removed by hand.
 
 ## v26.12.1 — 2026-12-11
 
