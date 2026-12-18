@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FileAudio, RotateCcw, X } from 'lucide-react';
+import { FileAudio, FileText, RotateCcw, X } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -57,6 +57,8 @@ export interface QueueRowProps {
   item: QueueItem;
   onRetry: (item: QueueItem) => void;
   onRemove: (item: QueueItem) => void;
+  /** Opens a completed file's result; without it the row has no such action. */
+  onOpenResult?: (item: QueueItem) => void;
 }
 
 /**
@@ -64,13 +66,14 @@ export interface QueueRowProps {
  * reason when it failed, and the actions: try again (only where the browser still has the bytes)
  * and remove.
  */
-export function QueueRow({ item, onRetry, onRemove }: QueueRowProps) {
+export function QueueRow({ item, onRetry, onRemove, onOpenResult }: QueueRowProps) {
   const { t, language } = useTheme();
   const playerLabels = usePlayerLabels();
   /** The recording's length, once the browser read it from the file. */
   const [length, setLength] = useState<number | null>(null);
   const tone = PHASE_TONES[item.phase];
   const canRetry = item.phase === 'failed' && item.file !== null;
+  const canOpen = item.phase === 'completed' && item.jobId !== null && onOpenResult !== undefined;
 
   const reason =
     item.error === null
@@ -115,6 +118,19 @@ export function QueueRow({ item, onRetry, onRemove }: QueueRowProps) {
         )}
       </ItemContent>
       <ItemActions>
+        {canOpen && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            // The name starts with the visible text, and says which file's result it is.
+            aria-label={t('transcriptionOpenResultNamed').replace('{name}', item.name)}
+            onClick={() => onOpenResult?.(item)}
+          >
+            <FileText aria-hidden="true" className="size-4" />
+            {t('transcriptionOpenResult')}
+          </Button>
+        )}
         {canRetry && (
           <Button
             type="button"

@@ -62,6 +62,15 @@ async function fetchJob(id: string, signal?: AbortSignal): Promise<Job> {
   return res.data;
 }
 
+async function fetchAudio(id: string, signal?: AbortSignal): Promise<Blob> {
+  // Through axios, so the session's header goes with it: an `<audio src>` would send none.
+  const res = await axios.get<Blob>(`${BASE}/jobs/${encodeURIComponent(id)}/audio/file`, {
+    responseType: 'blob',
+    signal,
+  });
+  return res.data;
+}
+
 async function deleteJob(id: string): Promise<void> {
   await axios.delete(`${BASE}/jobs/${encodeURIComponent(id)}`);
 }
@@ -72,5 +81,6 @@ export const transcriptionApi: TranscriptionApi = {
   createJob,
   uploadFile,
   fetchJob,
+  fetchAudio,
   deleteJob,
 };
