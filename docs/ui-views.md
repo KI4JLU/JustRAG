@@ -152,10 +152,15 @@ Categories are the platform's; each user chooses which chips show.
   feedback and the Word export give way to „Beitreten".
 - A public topic the user joined themselves that is set back to not published (staged,
   `chatReadOnly`): its chats stay readable, but the composer gives way to a notice („Dieses Thema
-  ist gerade nicht veröffentlicht. …", `TopicReadOnlyBar`) and edit, regenerate, „Von hier
+  wird gerade überprüft. …", `TopicReadOnlyBar`) and edit, regenerate, „Von hier
   abzweigen", answer feedback, starter questions and the rating card are hidden; a send refused
   with `kb_not_published_readonly` switches the open chat to this state. Explicit members and
-  topic admins are unaffected. For private and staged topics, the kept chats leave the
+  topic admins are unaffected. Once it is released again, a chat whose last message is older than
+  the release says above the composer that new answers can differ (`TopicReleasedNotice`,
+  `republishedAt`), until the next message. Atlas Agent chats on the topic keep their composer: while
+  it is offline, a notice above it says that Atlas cannot search it (`TopicWithdrawnNotice`); after leaving
+  the topic with chats kept, a notice with a join button says that Atlas can search it once you join
+  (`TopicNotJoinedNotice`). For private and staged topics, the kept chats leave the
   history at once (the server's history list hides them) until you regain access through a new
   invitation. The topic's usage counts are retained in either case (not shown in the dialog).
 - „+" in the chip row opens `CategoryManagerModal`.

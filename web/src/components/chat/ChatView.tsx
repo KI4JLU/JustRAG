@@ -15,6 +15,8 @@ import { useKbData } from '../../contexts/KbDataContext';
 import { TopicJoinBar } from '../topics/TopicJoinBar';
 import { TopicJoinGate } from '../topics/TopicJoinGate';
 import { TopicReadOnlyBar } from '../topics/TopicReadOnlyBar';
+import { useTopicRefresh } from '../../hooks/useTopicRefresh';
+import { TopicReleasedNotice } from '../topics/TopicReleasedNotice';
 import { fillTemplate } from '../../utils/sourceDisplay';
 import { KbSettingsDialog } from '../topics/KbSettingsDialog';
 import { useKbLayout } from '../../contexts/KbLayoutContext';
@@ -109,6 +111,10 @@ const ChatViewComp = () => {
   const readOnly = kbChatReadOnly(currentKb);
   // No new message, edit, branch, regeneration or answer feedback.
   const writesBlocked = requiresJoin || readOnly;
+  // The topic can be taken offline or released while one of its chats is open:
+  // read it again when the window is looked at. Opening a chat reads it anyway,
+  // and a refused send says so (onReadOnly, onJoinRequired).
+  useTopicRefresh(currentKb?.id, kbMgmt.refreshKb, false, undefined, false);
   // Composer files are uploaded as chat attachments as soon as they are attached.
   const composerUploads = useComposerUploads(currentKb?.id, t, language);
   // Per-turn web search is offered only when the admin gate is on; a state
@@ -422,8 +428,8 @@ const ChatViewComp = () => {
                       rejoin={!!routeChatId}
                       onJoin={() => kbMgmt.joinTopic(currentKb.id)}
                     />
-                  ) : readOnly ? (
-                    <TopicReadOnlyBar />
+                  ) : readOnly && currentKb ? (
+                    <TopicReadOnlyBar start={!routeChatId} />
                   ) : (
                   // The stage sizes it: on the start page as wide as the title card —
                   // composer, role cards and dropzone alike; with messages the
@@ -459,6 +465,7 @@ const ChatViewComp = () => {
                       attachmentsRef.current?.add([libraryRefFile(file)]);
                     }}
                   >
+                    <TopicReleasedNotice kb={currentKb} messages={chat.messages} />
                     {(rolesGate || taskGate) && startPage && (
                       <div>
                       <RoleStartCards

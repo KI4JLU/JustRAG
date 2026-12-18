@@ -3,6 +3,7 @@ import { Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, 
   DialogContent, DialogDescription, DialogHeader, DialogTitle, Skeleton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { KnowledgeBase } from '../../types';
+import { kbChatReadOnly } from '../../utils/kbAccess';
 
 interface Props {
   topics: ReadonlyMap<string, KnowledgeBase>;
@@ -30,6 +31,7 @@ export function AgentTopicPicker({ topics, status, open, onOpenChange, onSelect,
   }, [onOpenChange]);
   const words = useMemo(() => query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean), [query]);
   const matches = useMemo(() => open ? [...topics.values()].filter(topic => {
+    if (kbChatReadOnly(topic)) return false;
     const label = `${topic.name} ${topic.id}`.toLocaleLowerCase();
     return words.every(word => label.includes(word));
   }) : [], [open, topics, words]);

@@ -12,6 +12,7 @@ import { useToast } from '../contexts/ToastContext';
 import { nextChatRead } from '../utils/chatReadSequence';
 import { chatSourceSelection } from '../utils/kbAccess';
 import { addMessageToTree, updateMessageInTree, buildMessageMap, getPathToRoot, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
+import { errorInfo } from '../utils/userErrors';
 import { draftKeyFor, type ComposerDraftStore } from './composerDraft';
 import { submitAnswerFeedback } from './answerFeedback';
 import { useMessageTree } from './useMessageTree';
@@ -657,10 +658,13 @@ export function useChat({
       return copiedMessageId;
     } catch (err: unknown) {
       console.error('Failed to branch chat:', err);
-      toast.error(t('chatBranchFailed'));
+      if (currentKb && errorInfo(err).code === 'kb_not_published_readonly') {
+        onReadOnly?.(currentKb);
+        toast.error(t('errorKbNotPublishedReadOnly'));
+      } else toast.error(t('chatBranchFailed'));
       return null;
     }
-  }, [activeChatIdRef, handleSelectChat, toast, t, addChat, agent, draft]);
+  }, [activeChatIdRef, handleSelectChat, toast, t, addChat, agent, draft, currentKb, onReadOnly]);
 
   const handleEditSubmit = useCallback(async (messageId: string, newContent: string) => {
     const msg = messageTreeRef.current.get(messageId);

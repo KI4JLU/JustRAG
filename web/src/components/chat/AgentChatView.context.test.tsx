@@ -9,7 +9,7 @@ import { ChatTurnStore } from '../../chatTurns/store';
 import { ChatTurnContext } from '../../chatTurns/context';
 import { setKbPreview, PREVIEW_ROLE_HEADER } from '../../preview/kbPreview';
 import { translations } from '../../i18n/translations';
-import type { ChatEntry, Message } from '../../types';
+import type { ChatEntry, KnowledgeBase, Message } from '../../types';
 import { AgentChatView } from './AgentChatView';
 import { AgentCompactionNote } from './AgentContextIndicator';
 
@@ -55,10 +55,12 @@ let language: 'de' | 'en';
 // The transcript of a turn the agent is answering; null when no turn runs.
 let answering: Message[] | null;
 let store: ChatTurnStore;
-function mount(chat = entry) {
+const refreshTopic = vi.fn();
+const onJoinTopic = vi.fn(async () => undefined);
+function mount(chat = entry, topics: ReadonlyMap<string, KnowledgeBase> = new Map()) {
   return render(<ChatTurnContext.Provider value={store}>
-    <AgentChatView draftStore={draftStore} agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={new Map()}
-      topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} onBranch={vi.fn()} onNewChat={vi.fn()} />
+    <AgentChatView draftStore={draftStore} agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={topics}
+      topicsStatus="loaded" reloadTopics={vi.fn()} onJoinTopic={onJoinTopic} refreshTopic={refreshTopic} resolveTopic={async () => null} onEntry={vi.fn()} onBranch={vi.fn()} onNewChat={vi.fn()} />
   </ChatTurnContext.Provider>);
 }
 const action = () => screen.getByRole('button', { name: 'Jetzt zusammenfassen' });
@@ -69,6 +71,8 @@ beforeEach(() => {
   answering = null;
   store = new ChatTurnStore();
   request.mockReset();
+  refreshTopic.mockClear();
+  onJoinTopic.mockClear();
   vi.mocked(ProgressRing).mockClear();
   vi.mocked(SegmentedMeter).mockClear();
 });
@@ -199,6 +203,36 @@ describe('agent chat context', () => {
     // An answer before the first cited one keeps its literal brackets.
     expect(screen.getByTestId('bubble-early')).toHaveAttribute('data-literal', 'true');
     await waitFor(() => expect(screen.queryByLabelText(translations.loading.de)).not.toBeInTheDocument());
+  });
+
+  // Oracle: kbaccess.StagedReadOnly / kbaccess.RequiresJoin and the copy
+  // agreed for them. Only the topic payload differs between the cases.
+  it.each([
+    ['offline for a self-joined reader', { myRole: 'view', isPublished: false, chatReadOnly: true }, 'topicWithdrawn'],
+    ['offline for an explicit member', { myRole: 'view', isPublished: false }, null],
+    ['released again since the last message', { myRole: 'view', isPublished: true, republishedAt: '2026-12-08T00:00:00Z' }, 'topicReleasedAgain'],
+    ['released again before the last message', { myRole: 'view', isPublished: true, republishedAt: '2026-12-01T00:00:00Z' }, null],
+    ['the caller has not joined', { isPublished: true, republishedAt: '2026-12-08T00:00:00Z' }, 'topicNotJoined'],
+  ] as const)('a chat on a topic %s', async (_name, overrides, text) => {
+    request.mockResolvedValue(Response.json({ ...initial, enabled: false }));
+    const kb = { id: 'kb', name: 'Mensa', visibility: 'public', isGlobal: true, ...overrides } as KnowledgeBase;
+    mount({ ...entry, kbId: 'kb' }, new Map([['kb', kb]]));
+    expect(await screen.findByText('Dritte Nachricht')).toBeVisible();
+    for (const key of ['topicWithdrawn', 'topicReleasedAgain', 'topicNotJoined'] as const) {
+      expect(screen.queryByText(translations[key].de.replace('{agent}', 'Atlas')) !== null, key).toBe(key === text);
+    }
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    expect(refreshTopic.mock.calls).toEqual([['kb']]);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(refreshTopic).toHaveBeenCalledTimes(2);
+  });
+
+  it('joins an unjoined topic from its notice', async () => {
+    request.mockResolvedValue(Response.json({ ...initial, enabled: false }));
+    const kb = { id: 'kb', name: 'Mensa', visibility: 'public', isGlobal: true, isPublished: true } as KnowledgeBase;
+    mount({ ...entry, kbId: 'kb' }, new Map([['kb', kb]]));
+    fireEvent.click(await screen.findByRole('button', { name: translations.joinTopic.de }));
+    expect(onJoinTopic).toHaveBeenCalledWith('kb');
   });
 
   it('disables the action for a short tool-free thread and during a running turn', async () => {
