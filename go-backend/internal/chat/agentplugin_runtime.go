@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -82,19 +83,11 @@ func (p *pluginTurn) load(ctx context.Context, actor string, s installedSkill, r
 // tool with approval mode approval.
 func (p *pluginTurn) skills(actor string, plugins []livePlugin, approval adkbridge.Approval, files bool) (string, map[string]installedSkill, tool.Tool) {
 	catalog := map[string]installedSkill{}
-	counts := map[string]int{}
-	for _, plugin := range plugins {
-		for _, s := range plugin.Content.Skills {
-			counts[s.Name]++
-		}
-	}
+	command := skillCommands(plugins)
 	var b strings.Builder
 	for _, plugin := range plugins {
 		for _, s := range plugin.Content.Skills {
-			name := s.Name
-			if counts[name] > 1 {
-				name = plugin.ID + "/" + name
-			}
+			name := command(plugin.ID, s.Name)
 			is := installedSkill{Skill: s, plugin: plugin.ID, commit: plugin.Commit}
 			fmt.Fprintf(&b, "\n/%s — %q", name, s.Description)
 			if files {
@@ -130,6 +123,40 @@ func (p *pluginTurn) skills(actor string, plugins []livePlugin, approval adkbrid
 		return mcp.ToolResult{Text: body}, err
 	})
 	return b.String(), catalog, t
+}
+
+// skillCommands returns how plugins' skills are addressed — by load_skill,
+// a /command and the skill list: its name, or "<plugin UUID>/<name>" for a
+// name two of the plugins define.
+func skillCommands(plugins []livePlugin) func(pluginID, name string) string {
+	counts := map[string]int{}
+	for _, plugin := range plugins {
+		for _, s := range plugin.Content.Skills {
+			counts[s.Name]++
+		}
+	}
+	return func(pluginID, name string) string {
+		if counts[name] > 1 {
+			return pluginID + "/" + name
+		}
+		return name
+	}
+}
+
+// skillCommandPattern matches what a /command could name: a skill
+// identifier, optionally behind a plugin UUID. Anything else after a slash
+// (a path, a date) is no skill request.
+var skillCommandPattern = regexp.MustCompile(`^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?[a-z][a-z0-9_-]{0,31}$`)
+
+// unavailableSkillNote tells the model about a /command that loads no skill,
+// so it is not ignored silently: the user chose it, perhaps from a list that
+// was current when the composer opened. Empty for anything not shaped like a
+// skill name (a path, a date), so only that pattern reaches the prompt.
+func unavailableSkillNote(slash string) string {
+	if !skillCommandPattern.MatchString(slash) {
+		return ""
+	}
+	return "\nThe user's message starts with /" + slash + ", but no skill of that name is available in this chat. Say so in one sentence, then answer the rest of the message without it."
 }
 
 // skillCatalogPrefix introduces the skill list for the skill tools offered:
@@ -334,6 +361,7 @@ func (h *AgentChatHandler) addPluginTools(ctx context.Context, props *agentChatP
 	// Before the attached files and skills, which change between turns.
 	props.fileInstruction = progressInstruction + workspaceInstruction(files, false, slices.ContainsFunc(builtins, func(t tool.Tool) bool { return t.Name() == sendFileToolName })) + props.results.instruction(files) + props.fileInstruction
 	if p == nil {
+		props.fileInstruction += props.skillNote
 		return append(slices.Clone(builtins), files...), nil
 	}
 	all := slices.Clone(builtins)
@@ -361,6 +389,8 @@ func (h *AgentChatHandler) addPluginTools(ctx context.Context, props *agentChatP
 		} else {
 			instructions.WriteString("\nRequested skill instructions:\n" + body)
 		}
+	} else {
+		instructions.WriteString(unavailableSkillNote(p.slash))
 	}
 	discovery, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

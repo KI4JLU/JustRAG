@@ -95,6 +95,7 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	}
 	mux.HandleFunc("/api/admin/agent-plugins/{id}/{action}", h.AdminPlugins)
 	mux.HandleFunc("/user/{agentId}", h.UserPlugins)
+	mux.HandleFunc("/skills/{agentId}", h.UserSkills)
 	call := func(method, path, role, body string, want int) string {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -164,6 +165,11 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, on, len(live) == 1)
 	}
+	// The picker lists what a /command loads, under the same name.
+	var skills []userSkill
+	require.NoError(t, json.Unmarshal([]byte(call("GET", "/skills/atlas", "user", "", 200)), &skills))
+	require.Contains(t, skills, userSkill{Command: "deadlines", Name: "deadlines", Description: "Find deadlines", PluginID: id, PluginName: "Studies"})
+	call("GET", "/skills/unknown-agent", "user", "", 404)
 	h.d.pluginHTTP = endpoint.Client()
 	testPluginDispatchRevocation(t, h, f.userID, id, first, commit, allow)
 	toolTurn := func(name, callID, args string) []ai.StreamChunk {
@@ -332,6 +338,17 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	kbView := pluginContext(t, f, "/api/chats/"+resp.Header.Get("X-Chat-Id")+"/context", nil)
 	require.GreaterOrEqual(t, kbView.Shares.Instructions, 15)
 	require.LessOrEqual(t, kbView.Shares.KB, 1)
+	// A /command naming no available skill is not ignored silently; a path is no command.
+	for _, c := range []struct {
+		text string
+		told bool
+	}{{"/nosuch help", true}, {"/etc/hosts help", false}} {
+		asked = len(root.requests())
+		_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", c.text))
+		require.Contains(t, wire, "RUN_FINISHED")
+		raw, _ = json.Marshal(root.requests()[asked].Messages)
+		require.Equal(t, c.told, strings.Contains(string(raw), "no skill of that name is available"), c.text)
+	}
 	// The original chat granted the old always_ask definition. Changing back
 	// to always_ask requires fresh consent, even at the same endpoint and SHA.
 	askConnector := strings.Replace(allowConnector, "always_allow", "always_ask", 1)

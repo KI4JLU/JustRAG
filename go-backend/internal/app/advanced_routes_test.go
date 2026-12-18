@@ -95,7 +95,7 @@ func TestNoAgentTeamRoutes(t *testing.T) {
 	agentRoute := regexp.MustCompile(`"(?:[A-Z]+ )?/api/(?:agents|agent-teams|kb/\{id\}/(?:agents|teams))(?:/[^"]*)?"`)
 	assertNoRouteLiteral(t, agentRoute, "the user-created agents and teams routes were removed",
 		`"GET /api/agents"`, `"GET /api/agents/{agentId}/chats"`,
-		`"POST /api/agents/{agentId}/agui/chat"`, `"GET /api/agents/{agentId}/plugins"`, `"PUT /api/agents/{agentId}/plugins"`)
+		`"POST /api/agents/{agentId}/agui/chat"`, `"GET /api/agents/{agentId}/plugins"`, `"PUT /api/agents/{agentId}/plugins"`, `"GET /api/agents/{agentId}/skills"`)
 	// Self-check: the pattern still catches the forms it guards against.
 	for _, s := range []string{`"GET /api/agents"`, `"/api/agent-teams/"`, `"DELETE /api/kb/{id}/teams/{teamId}"`, `"POST /api/kb/{id}/agents"`} {
 		if !agentRoute.MatchString(s) {
