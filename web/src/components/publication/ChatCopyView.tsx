@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, FileText, Quote } from 'lucide-react';
 import {
-    Alert, AlertAction, AlertDescription, AppShellSidePanel, Badge, Button, ChatStage, ChatStageColumn, Notice,
+    Alert, AlertAction, AlertDescription, AppShellSidePanel, Badge, Button, ChatStage, ChatStageColumn,
     MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider,
     MessageScrollerViewport, usePersistedWidth,
 } from '@ki4jlu/design-system';
@@ -100,8 +100,8 @@ export function ChatCopyView({ load, onBack }: Props) {
     // rated it saw the answers without their sources.
     const notice = (
         <div className="flex flex-col gap-2" data-testid="chat-copy-notice">
-            <Notice tone="neutral">{t('feedbackCopyDescription')}</Notice>
-            {snapshot?.citationsHidden && <Notice tone="neutral">{t('feedbackCopyCitationsHidden')}</Notice>}
+            <Alert icon={null} tone="neutral"><AlertDescription>{t('feedbackCopyDescription')}</AlertDescription></Alert>
+            {snapshot?.citationsHidden && <Alert icon={null} tone="neutral"><AlertDescription>{t('feedbackCopyCitationsHidden')}</AlertDescription></Alert>}
         </div>
     );
 

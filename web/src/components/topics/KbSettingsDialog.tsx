@@ -3,7 +3,7 @@ import axios from 'axios';
 import { API_BASE_URL } from '../../api';
 import { LeaveGuard } from '../ui/LeaveGuard';
 import { Check, Globe, History, House, Info, Loader2, MessageSquare, Shield, SlidersHorizontal, Trash2, Users } from 'lucide-react';
-import { Button, Notice, SettingsDialog } from '@ki4jlu/design-system';
+import { Button, SettingsDialog, Alert, AlertDescription } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
 import { setKbPreview } from '../../preview/kbPreview';
@@ -53,12 +53,12 @@ function AssistantGate({ store, children }: { store: AssistantSettings; children
     if (store.status === 'error') {
         return (
             <div className="pt-6">
-                <Notice tone="warning" icon={<Info />}>
+                <Alert tone="warning" icon={<Info />}><AlertDescription>
                     <span className="flex flex-wrap items-center gap-x-3">
                         {t('asstLoadFailed')}
                         <Button variant="link" size="sm" className="px-0" onClick={store.retry}>{t('asstRetry')}</Button>
                     </span>
-                </Notice>
+                </AlertDescription></Alert>
             </div>
         );
     }
