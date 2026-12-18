@@ -295,7 +295,22 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	var shown, echo strings.Builder
 	lastShown := ""
 	echoing := false
-	repeated := false // the current response repeated lastShown
+	repeated := false      // the current response repeated lastShown
+	retryRepeated := false // the final retry repeated the shown answer
+	// closeShown ends what the current response showed: its text becomes
+	// lastShown and the next response starts the echo check. Also called for a
+	// cut response, which has no final event.
+	closeShown := func() {
+		if t := strings.TrimSpace(shown.String()); respReal && t != "" {
+			if repeated {
+				t = lastShown + "\n\n" + t
+			}
+			lastShown = t
+		}
+		shown.Reset()
+		echo.Reset()
+		echoing = p.Questions && lastShown != ""
+	}
 	write := func(text string) {
 		if p.Questions && !respReal {
 			// Nothing shows before the first word of a reply, so one that is
@@ -398,7 +413,8 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if p.Questions && !retrying {
 			// Held text that a call follows is a preamble: dropped, it counts
 			// as never written.
-			if t := held.String(); !called && strings.TrimSpace(t) != "" && len(ExtractCitationSpans(t)) == 0 &&
+			// After a repeat, its citations were in the repeated part.
+			if t := held.String(); !called && !repeated && strings.TrimSpace(t) != "" && len(ExtractCitationSpans(t)) == 0 &&
 				(len(p.FirstSources) > 0 || len(run.result().Sources) > 0) {
 				// A last reply that cites nothing although the turn has
 				// sources may be a note ("I have to check first"). It is
@@ -415,15 +431,9 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			separate = true
 		}
 		answered = (respReal || repeated) && (retrying || !called)
-		if t := strings.TrimSpace(shown.String()); respReal && t != "" {
-			if repeated {
-				t = lastShown + "\n\n" + t
-			}
-			lastShown = t
-		}
-		shown.Reset()
+		retryRepeated = retryRepeated || (retrying && repeated)
+		closeShown()
 		streamed, respText, respReal, repeated = false, false, false, false
-		echoing = p.Questions && lastShown != ""
 	}
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
@@ -441,7 +451,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// a preamble before a call that never came whole, or the start of a reply
 	// cut in its answer. The latter is asked again like a cut in a call, as no
 	// half answer is on the screen. A reply cut after it streamed fails.
-	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && held.Len() > 0
+	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && (held.Len() > 0 || strings.TrimSpace(echo.String()) != "")
 	endHold(runErr == nil)
 	// Only on a question turn. A reply cut in its answer once that was shown is
 	// not asked for again: a second answer would follow half of the first.
@@ -449,7 +459,8 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if cut {
 		// The cut reply had no final response to close what it wrote.
 		separate = separate || respReal
-		answered, streamed, respText, respReal = false, false, false, false
+		closeShown()
+		answered, streamed, respText, respReal, repeated = false, false, false, false, false
 	}
 	// The run ended without an answer (an empty last response, one that still
 	// called a tool past the budget, or one that was cut): ask once more,
@@ -494,7 +505,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		// ran out meanwhile. A cancelled turn shows nothing more.
 		outcome := "failed"
 		switch {
-		case retryWrote && answered:
+		case (retryWrote || retryRepeated) && answered:
 			outcome = "answered"
 		case !retryWrote && !errors.Is(ctx.Err(), context.Canceled):
 			outcome = "kept"

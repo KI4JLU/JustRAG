@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -54,5 +55,58 @@ func TestQuestionDifferentAnswerAfterACallStays(t *testing.T) {
 	rec, _, err := runHeld(t, true, preambleToolTurn("call-1", longAnswer), agentTextTurn(other))
 	if want := []string{longAnswer, "\n\n", other}; err != nil || !slices.Equal(rec.content, want) {
 		t.Fatalf("err = %v, content = %q", err, rec.content)
+	}
+}
+
+// runWithSources runs a question turn with a first search's source on
+// scripted model turns.
+func runWithSources(t *testing.T, turns ...[]ai.StreamChunk) (string, *agentFakeClient, error) {
+	t.Helper()
+	fc := &agentFakeClient{turns: turns}
+	got, err := runUncited(t, context.Background(), fc, true, true)
+	return got, fc, err
+}
+
+// A response cut in its call after it repeated the answer (or part of it)
+// leaves no echo behind: the retry's repeat is not shown again.
+func TestQuestionRepeatCutInACallIsShownOnce(t *testing.T) {
+	huge := ai.StreamChunk{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "c", Name: "kb_search", Arguments: strings.Repeat("x", topicAgentMaxToolArgBytes+1)}}}
+	for name, cut := range map[string]string{"whole repeat": longAnswer, "part of it": longAnswer[:200]} {
+		t.Run(name, func(t *testing.T) {
+			rec, _, err := runHeld(t, true,
+				preambleToolTurn("call-1", longAnswer),
+				[]ai.StreamChunk{{Content: cut}, huge},
+				agentTextTurn(longAnswer))
+			if got := strings.Join(rec.content, ""); err != nil || got != longAnswer {
+				t.Fatalf("err = %v, content = %q", err, got)
+			}
+		})
+	}
+}
+
+// A short tail without a citation after a repeat is part of a cited answer:
+// it is shown, and nothing is asked again.
+func TestQuestionRepeatWithAnUncitedTailIsAnswered(t *testing.T) {
+	tail := "Weitere Angaben habe ich nicht gefunden."
+	logs := captureLogs(t)
+	got, fc, err := runWithSources(t, preambleToolTurn("call-1", longAnswer), agentTextTurn(longAnswer+"\n\n"+tail))
+	if err != nil || got != longAnswer+"\n\n"+tail || len(fc.requests()) != 2 {
+		t.Fatalf("err = %v, %d calls, content = %q", err, len(fc.requests()), got)
+	}
+	if strings.Contains(logs.String(), "uncited_reply_retry") {
+		t.Errorf("the tail was held for a retry: %s", logs)
+	}
+}
+
+// A held note is replaced by a retry that repeats the shown answer: the note
+// stays off the screen and the answer is shown once.
+func TestQuestionNoteThenRepeatedRetryShowsTheAnswerOnce(t *testing.T) {
+	logs := captureLogs(t)
+	got, fc, err := runWithSources(t, preambleToolTurn("call-1", longAnswer), agentTextTurn(noteReply), agentTextTurn(longAnswer))
+	if err != nil || got != longAnswer || len(fc.requests()) != 3 {
+		t.Fatalf("err = %v, %d calls, content = %q", err, len(fc.requests()), got)
+	}
+	if !strings.Contains(logs.String(), "outcome=answered") {
+		t.Errorf("log: %s", logs)
 	}
 }
