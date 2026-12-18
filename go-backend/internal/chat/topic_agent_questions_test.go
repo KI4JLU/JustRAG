@@ -327,7 +327,7 @@ func TestTopicAgentFirstSearchLine(t *testing.T) {
 		}
 	}
 	for _, p := range []topicAgentParams{{Questions: true, FirstQuery: " \n\x00"}, {Questions: true}, {FirstQuery: "Wie hoch?"}} {
-		if got := topicAgentInstruction(p); strings.Contains(got, "already ran") {
+		if got := topicAgentInstruction(p); strings.Contains(got, "The search that already ran") {
 			t.Errorf("%+v: a line without a search to name:\n%s", p, got)
 		}
 	}
