@@ -68,6 +68,16 @@ export function chipCommand(text: string): string | null {
   return match ? match[1] : null;
 }
 
+// The server's skill command (agentplugin_runtime.go skillCommandPattern):
+// a skill identifier, optionally behind a plugin UUID, then whitespace or the end.
+const SENT_SKILL = /^\/((?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/)?[a-z][a-z0-9_-]{0,31})(?:\s+|$)/;
+
+/** A sent question split into the skill it called (`/<command>` first) and the rest. */
+export function sentSkill(text: string): { command: string; rest: string } | null {
+  const match = SENT_SKILL.exec(text);
+  return match ? { command: match[1], rest: text.slice(match[0].length) } : null;
+}
+
 /** The draft split into the chosen skill's prefix (`/<chip> `) and the rest. */
 export function splitSkill(text: string, chip: string | null): { prefix: string; rest: string } {
   const prefix = chip ? `/${chip} ` : '';
