@@ -57,10 +57,10 @@ let answering: Message[] | null;
 let store: ChatTurnStore;
 const refreshTopic = vi.fn();
 const onJoinTopic = vi.fn(async () => undefined);
-function mount(chat = entry, topics: ReadonlyMap<string, KnowledgeBase> = new Map()) {
+function mount(chat = entry, topics: ReadonlyMap<string, KnowledgeBase> = new Map(), reloadTopics: () => Promise<boolean> = vi.fn(async () => true)) {
   return render(<ChatTurnContext.Provider value={store}>
     <AgentChatView draftStore={draftStore} agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={topics}
-      topicsStatus="loaded" reloadTopics={vi.fn()} onJoinTopic={onJoinTopic} refreshTopic={refreshTopic} resolveTopic={async () => null} onEntry={vi.fn()} onBranch={vi.fn()} onNewChat={vi.fn()} />
+      topicsStatus="loaded" reloadTopics={reloadTopics} onJoinTopic={onJoinTopic} refreshTopic={refreshTopic} resolveTopic={async () => null} onEntry={vi.fn()} onBranch={vi.fn()} onNewChat={vi.fn()} />
   </ChatTurnContext.Provider>);
 }
 const action = () => screen.getByRole('button', { name: 'Jetzt zusammenfassen' });
@@ -222,9 +222,9 @@ describe('agent chat context', () => {
       expect(screen.queryByText(translations[key].de.replace('{agent}', 'Atlas')) !== null, key).toBe(key === text);
     }
     expect(screen.getByRole('textbox')).toBeEnabled();
-    expect(refreshTopic.mock.calls).toEqual([['kb']]);
+    expect(refreshTopic.mock.calls).toEqual([['kb', 5000]]);
     fireEvent(document, new Event('visibilitychange'));
-    expect(refreshTopic).toHaveBeenCalledTimes(2);
+    expect(refreshTopic.mock.calls).toEqual([['kb', 5000], ['kb', 0]]);
   });
 
   it('joins an unjoined topic from its notice', async () => {
@@ -370,5 +370,27 @@ describe('agent chat context', () => {
     act(() => store.receive({ chatId: 'chat', kbId: '', unread: true, turn: { id: 'turn', revision: 1, status: 'stopped', reason: null } }));
     await waitFor(() => expect(contextReads).toBe(before + 2));
     expect(screen.queryByText(note)).not.toBeInTheDocument();
+  });
+
+  // Oracle: what the picker offers. A topic list read before it opened may be
+  // stale (a topic withdrawn or left since), so nothing can be picked until
+  // the read it starts is back; a failed read offers the retry.
+  it('lets a topic be picked only once the picker read the topics again', async () => {
+    const topics = new Map([['kb', { id: 'kb', name: 'Mensa', myRole: 'view' } as KnowledgeBase]]);
+    let finish!: (ok: boolean) => void;
+    const reloadTopics = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    Element.prototype.scrollIntoView ??= vi.fn(); // cmdk scrolls the active option
+    mount(entry, topics, reloadTopics);
+    await userEvent.click(screen.getByRole('button', { name: translations.attachFiles.de }));
+    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: translations.agentTopic.de }));
+    const dialog = await screen.findByRole('dialog');
+    expect(reloadTopics).toHaveBeenCalledTimes(1);
+    expect(within(dialog).queryByRole('option', { name: 'Mensa' })).toBeNull();
+    await act(async () => finish(false));
+    expect(within(dialog).queryByRole('option', { name: 'Mensa' })).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: translations.topicsLoadRetry.de }));
+    expect(reloadTopics).toHaveBeenCalledTimes(2);
+    await act(async () => finish(true));
+    expect(within(dialog).getByRole('option', { name: 'Mensa' })).toBeInTheDocument();
   });
 });

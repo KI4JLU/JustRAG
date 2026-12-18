@@ -58,11 +58,12 @@ interface Props {
   entry: ChatEntry | null;
   topics: ReadonlyMap<string, KnowledgeBase>;
   topicsStatus: 'loading' | 'loaded' | 'failed';
-  reloadTopics: () => void;
+  /** Reads the topic lists again; resolves true once they are current. */
+  reloadTopics: () => Promise<boolean>;
   /** Joins a public topic (POST /api/kb/{id}/join) and re-reads the topics. */
   onJoinTopic: (kbId: string) => Promise<unknown>;
   /** Reads one topic again; `topics` then holds its new row. */
-  refreshTopic: (kbId: string) => void;
+  refreshTopic: (kbId: string, maxAgeMs?: number) => void;
   resolveTopic: (id: string) => Promise<KnowledgeBase | null>;
   onNewChat?: () => void;
   onEntry: (entry: ChatEntry) => void;
@@ -200,7 +201,12 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
   // The topic can be taken offline or released while the chat is open.
   useTopicRefresh(entry?.kbId, refreshTopic, chat.loading, entry?.id);
   // The picker lists what can be picked now: a topic withdrawn or left since the list was read drops out.
-  useEffect(() => { if (topicOpen) reloadTopics(); }, [topicOpen, reloadTopics]);
+  // Until this read is back nothing can be picked; a failed one offers the retry.
+  const [pickerStatus, setPickerStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  const readPickerTopics = useCallback(() => {
+    setPickerStatus('loading');
+    void Promise.resolve(reloadTopics()).then(ok => { if (mounted.current) setPickerStatus(ok ? 'loaded' : 'failed'); });
+  }, [reloadTopics]);
   const marker = useChatTurnMarker(chat.activeChatId);
   const paused = !!marker?.turn?.approvalPending;
   const sections = useMessageSections();
@@ -318,13 +324,13 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
             menuItems={entry?.kbId ? undefined : <PromptInputActionMenuItem role="menuitemcheckbox" aria-checked={!!kb} selected={!!kb}
               disabled={chat.loading || paused}
               // After the menu's own close: Radix hands focus back to the trigger first, then the dialog takes it.
-              onSelect={() => setTimeout(() => setTopicOpen(true), 0)}>
+              onSelect={() => setTimeout(() => { setTopicOpen(true); readPickerTopics(); }, 0)}>
               <Home className="mr-2 size-4" aria-hidden="true" />
               <span className="flex-1">{t('agentTopic')}</span>
               {kb && <Check size={14} aria-hidden="true" />}
             </PromptInputActionMenuItem>} />
-          {!entry?.kbId && <AgentTopicPicker topics={topics} status={topicsStatus} open={topicOpen} onOpenChange={setTopicOpen}
-            onSelect={setPicked} retry={reloadTopics} />}
+          {!entry?.kbId && <AgentTopicPicker topics={topics} status={topicsStatus === 'loaded' ? pickerStatus : topicsStatus}
+            open={topicOpen} onOpenChange={setTopicOpen} onSelect={setPicked} retry={readPickerTopics} />}
         </>}>
         {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :

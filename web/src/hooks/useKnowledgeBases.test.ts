@@ -561,4 +561,17 @@ describe('useKnowledgeBases refreshKb', () => {
     expect(next?.chatReadOnly).toBeUndefined();
     expect(next).toMatchObject({ isPublished: true, republishedAt: '2026-12-17T10:00:00Z' });
   });
+
+  // Oracle: the requests sent. Opening a chat passes a max age; a topic read
+  // within it is not read again, a forced read (visibility) always is.
+  it('skips a topic read within the max age', async () => {
+    const { result } = setup();
+    mockedAxios.get.mockResolvedValue({ data: joinedGlobalKb });
+    mockedAxios.get.mockClear();
+    await act(() => result.current.refreshKb('kb-2', 5000));
+    await act(() => result.current.refreshKb('kb-2', 5000));
+    expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+    await act(() => result.current.refreshKb('kb-2'));
+    expect(mockedAxios.get).toHaveBeenCalledTimes(2);
+  });
 });

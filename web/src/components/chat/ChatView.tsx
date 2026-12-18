@@ -112,9 +112,9 @@ const ChatViewComp = () => {
   // No new message, edit, branch, regeneration or answer feedback.
   const writesBlocked = requiresJoin || readOnly;
   // The topic can be taken offline or released while one of its chats is open:
-  // read it again when the window is looked at. Opening a chat reads it anyway,
-  // and a refused send says so (onReadOnly, onJoinRequired).
-  useTopicRefresh(currentKb?.id, kbMgmt.refreshKb, false, undefined, false);
+  // read it again when a chat opens and when the window is looked at. A refused
+  // send says so too (onReadOnly, onJoinRequired).
+  useTopicRefresh(currentKb?.id, kbMgmt.refreshKb, false, routeChatId ?? undefined);
   // Composer files are uploaded as chat attachments as soon as they are attached.
   const composerUploads = useComposerUploads(currentKb?.id, t, language);
   // Per-turn web search is offered only when the admin gate is on; a state

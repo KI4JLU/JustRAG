@@ -215,3 +215,18 @@ describe('useFileManagement.fetchFiles ordering', () => {
     expect(result.current.files.map(f => f.id)).toEqual(['f-1', 'f-2']);
   });
 });
+
+// Oracle: the user's selection. Reading the open topic's files again (a
+// background re-read of the topic) keeps an excluded source excluded; another
+// topic's list starts all selected.
+describe('useFileManagement.fetchFiles selection', () => {
+  it('keeps the selection when the same topic is read again', async () => {
+    const list = [row('f-1', 'a.md', 'completed'), row('f-2', 'b.md', 'completed')];
+    vi.mocked(axios.get).mockReset().mockResolvedValue({ data: list });
+    const { result } = renderHook(() => useFileManagement({ currentKb: kb }));
+    await act(() => result.current.fetchFiles(kb.id));
+    act(() => result.current.handleToggleFilesSelection(['f-2'], false));
+    await act(() => result.current.fetchFiles(kb.id));
+    expect(result.current.files.map(f => [f.id, f.selected])).toEqual([['f-1', true], ['f-2', false]]);
+  });
+});
