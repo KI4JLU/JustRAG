@@ -56,15 +56,16 @@ type kbFullRow struct {
 	IsGlobal    bool    `db:"is_global"`
 	// Visibility ist die gespeicherte Wahrheit; IsGlobal daneben ist der aus
 	// ihr berechnete Alias, den bestehende Konsumenten weiter lesen.
-	Visibility     string    `db:"visibility"`
-	IsPublished    bool      `db:"is_published"`
-	Language       string    `db:"language"`
-	SystemPrompt   *string   `db:"system_prompt"`
-	HeaderText     *string   `db:"header_text"`
-	ExamplePrompts *string   `db:"example_prompts"`
-	ChunkSize      *int      `db:"chunk_size"`
-	ChunkOverlap   *int      `db:"chunk_overlap"`
-	CreatedAt      time.Time `db:"created_at"`
+	Visibility     string     `db:"visibility"`
+	IsPublished    bool       `db:"is_published"`
+	RepublishedAt  *time.Time `db:"republished_at"`
+	Language       string     `db:"language"`
+	SystemPrompt   *string    `db:"system_prompt"`
+	HeaderText     *string    `db:"header_text"`
+	ExamplePrompts *string    `db:"example_prompts"`
+	ChunkSize      *int       `db:"chunk_size"`
+	ChunkOverlap   *int       `db:"chunk_overlap"`
+	CreatedAt      time.Time  `db:"created_at"`
 	// Source permissions (migration 0089).
 	ViewerSeeSources      bool `db:"viewer_see_sources"`
 	ViewerPreviewSources  bool `db:"viewer_preview_sources"`
@@ -83,7 +84,7 @@ type kbFullRow struct {
 }
 
 const kbSelectCols = `kb.id, kb.name, kb.user_id, kb.description,
-       (kb.visibility = 'public') AS is_global, kb.visibility, kb.is_published,
+       (kb.visibility = 'public') AS is_global, kb.visibility, kb.is_published, kb.republished_at,
        kb.language,
        kb.system_prompt, kb.header_text, kb.example_prompts,
        kb.chunk_size, kb.chunk_overlap, kb.created_at,
@@ -141,7 +142,7 @@ const kbStatsJoins = `
        ) us ON true`
 
 const kbSelectColsNoAlias = `id, name, user_id, description,
-       (visibility = 'public') AS is_global, visibility, is_published,
+       (visibility = 'public') AS is_global, visibility, is_published, republished_at,
        language,
        system_prompt, header_text, example_prompts, chunk_size, chunk_overlap, created_at,
        viewer_see_sources, viewer_preview_sources, viewer_download_sources,
@@ -234,6 +235,7 @@ func toKBRow(r kbFullRow) KBRow {
 		IsGlobal:       r.IsGlobal,
 		Visibility:     r.Visibility,
 		IsPublished:    r.IsPublished,
+		RepublishedAt:  r.RepublishedAt,
 		Language:       r.Language,
 		SystemPrompt:   r.SystemPrompt,
 		HeaderText:     r.HeaderText,

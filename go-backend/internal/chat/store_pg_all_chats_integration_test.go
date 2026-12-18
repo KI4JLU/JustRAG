@@ -435,12 +435,14 @@ func TestPGStore_ChatHistoryReadOnly(t *testing.T) {
 	inPreview := chat(staged, caller, &view)
 	onPublished := chat(published, caller, nil)
 	explicitChat := chat(staged, explicit, nil)
+	agentChat := chat(staged, caller, nil)
+	exec(`UPDATE chats SET type='agent', harness_agent_id='atlas' WHERE id = $1::uuid`, agentChat)
 
 	for _, tc := range []struct {
 		userID, sysRole string
 		want            map[string]bool
 	}{
-		{caller, "user", map[string]bool{readOnly: true, inPreview: false, onPublished: false}},
+		{caller, "user", map[string]bool{readOnly: true, inPreview: false, onPublished: false, agentChat: false}},
 		{caller, "admin", map[string]bool{readOnly: false, inPreview: false, onPublished: false}},
 		{explicit, "user", map[string]bool{explicitChat: false}},
 	} {

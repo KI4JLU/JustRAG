@@ -313,6 +313,8 @@ session routes:
   their role is a self-join (`POST /kb/{id}/join`) and the public KB is staged
   (`is_published = false`); the chat routes then answer
   `403 kb_not_published_readonly`. Absent otherwise and in a role preview.
+- `republishedAt`: when the public topic was released again after it had been
+  taken offline; absent if that never happened.
 
 #### Previewing a KB as another role
 

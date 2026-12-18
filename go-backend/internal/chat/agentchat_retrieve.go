@@ -54,8 +54,27 @@ type AgentRetriever struct {
 // Dispatch implements adkbridge.DispatchFunc for kb_search. Sources of a
 // later call continue the turn's numbering, and the returned context text
 // carries those numbers, so the model's [n] markers address Sources(). A
-// chunk seen in an earlier call keeps its first number.
+// chunk seen in an earlier call keeps its first number. A withdrawn topic is
+// told to the model instead of searched.
 func (r *AgentRetriever) Dispatch(ctx context.Context, kbID, name string, args json.RawMessage) (mcp.ToolResult, error) {
+	res, err := r.search(ctx, kbID, name, args)
+	if topicUnavailable(err) {
+		text, _ := topicRefusal(err)
+		return mcp.ToolResult{Text: text}, nil
+	}
+	return res, err
+}
+
+// mayView is checkView, nil without one.
+func (r *AgentRetriever) mayView(ctx context.Context, kbID string) error {
+	if r.checkView == nil {
+		return nil
+	}
+	return r.checkView(ctx, kbID)
+}
+
+// search is Dispatch with a topic refusal (topicUnavailable) as an error.
+func (r *AgentRetriever) search(ctx context.Context, kbID, name string, args json.RawMessage) (mcp.ToolResult, error) {
 	if name != "kb_search" {
 		return mcp.ToolResult{}, fmt.Errorf("%w: %s", mcp.ErrUnknownTool, name)
 	}
@@ -68,10 +87,8 @@ func (r *AgentRetriever) Dispatch(ctx context.Context, kbID, name string, args j
 	if strings.TrimSpace(a.Query) == "" {
 		return mcp.ToolResult{}, errors.New("kb_search: query is required")
 	}
-	if r.checkView != nil {
-		if err := r.checkView(ctx, kbID); err != nil {
-			return mcp.ToolResult{}, err
-		}
+	if err := r.mayView(ctx, kbID); err != nil {
+		return mcp.ToolResult{}, err
 	}
 	prepare := r.prepare
 	if prepare == nil {
@@ -88,6 +105,11 @@ func (r *AgentRetriever) Dispatch(ctx context.Context, kbID, name string, args j
 		FileDates:       r.FileDates,
 	})
 	if err != nil {
+		return mcp.ToolResult{}, err
+	}
+	// The topic can be withdrawn or left while the search runs: nothing it
+	// found then reaches the prompt, the sources or the result.
+	if err := r.mayView(ctx, kbID); err != nil {
 		return mcp.ToolResult{}, err
 	}
 
@@ -181,6 +203,21 @@ func (r *AgentRetriever) answerWith(prompt string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.called, r.prompt = true, prompt
+}
+
+// dropTopicEvidence takes the topic's chunks out of a restored answer: the
+// prompt becomes instruction, and each topic source keeps only its number and
+// file name, so the answer's markers still address the same entries. Web pages
+// and the user's own files stay.
+func (r *AgentRetriever) dropTopicEvidence(instruction string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.called, r.prompt = true, instruction
+	for i, s := range r.sources {
+		if s.FileID != "" {
+			r.sources[i] = ChatSource{Index: s.Index, FileName: s.FileName}
+		}
+	}
 }
 
 // filesGone corrects a prompt of answerWith for files that cannot be opened now.

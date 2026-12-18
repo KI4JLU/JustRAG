@@ -838,7 +838,8 @@ func (h *Handler) RenameChat(w http.ResponseWriter, r *http.Request) {
 
 // chatRenameReadOnly reports whether the caller's chat lies on a staged
 // topic they only joined themselves (kbaccess.StagedReadOnly) — the rule
-// the KB chat routes apply. Not the caller's chat, no KB chat, a chat started
+// the KB chat routes apply. Not the caller's chat, no KB chat (an agent chat
+// stays usable), a chat started
 // in a preview, a missing KB: false, the store's UPDATE then decides. Without
 // a KB access store (wired in production) there is nothing to check.
 func (h *Handler) chatRenameReadOnly(ctx context.Context, chatID string, user *auth.Claims) (bool, error) {
@@ -849,7 +850,7 @@ func (h *Handler) chatRenameReadOnly(ctx context.Context, chatID string, user *a
 	if err != nil {
 		return false, fmt.Errorf("load chat: %w", err)
 	}
-	if c == nil || c.UserID != user.ID || c.KbID == "" || c.PreviewRole != nil {
+	if c == nil || c.UserID != user.ID || c.KbID == "" || c.PreviewRole != nil || c.Type == "agent" {
 		return false, nil
 	}
 	kb, err := h.kbAccess.GetKBByID(ctx, c.KbID)

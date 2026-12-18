@@ -361,7 +361,8 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 // sysRole. ChatReadOnly is kbaccess.StagedReadOnly over the row's raw facts;
 // the member role it takes is kb_role, which is the kb_members role whenever
 // the rule can hold (a self-join exists and the caller is no superadmin). A
-// chat started in a preview is never read-only, as on the KB payload.
+// chat started in a preview is never read-only, as on the KB payload. Nor is an
+// agent chat: only its topic is left out (errTopicWithdrawn).
 func chatListRows(rows []allChatsDBRow, sysRole string) []ChatListRow {
 	result := make([]ChatListRow, len(rows))
 	for i, r := range rows {
@@ -372,7 +373,7 @@ func chatListRows(rows []allChatsDBRow, sysRole string) []ChatListRow {
 			KBName:       r.KBName,
 			KBVisibility: r.KBVisibility,
 			KBRole:       r.KBRole,
-			ChatReadOnly: r.PreviewRole == nil && kbaccess.StagedReadOnly(kb, sysRole, r.KBRole, r.JoinedPublic),
+			ChatReadOnly: r.PreviewRole == nil && r.Type != "agent" && kbaccess.StagedReadOnly(kb, sysRole, r.KBRole, r.JoinedPublic),
 		}
 	}
 	return result
