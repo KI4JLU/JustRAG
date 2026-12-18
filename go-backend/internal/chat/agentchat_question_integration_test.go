@@ -96,9 +96,9 @@ func resolved(entry map[string]any, payload any) map[string]any {
 	return map[string]any{"interruptId": entry["id"], "status": "resolved", "payload": payload}
 }
 
-// answered sends the card's own "answer" action, as the A2UI renderer does.
-func answered(entry map[string]any, list ...map[string]any) map[string]any {
-	return resolved(entry, cardAction(entry["id"].(string), "answer", map[string]any{"answers": list}))
+// answered accepts the question's form with content, as an elicitation client does.
+func answered(entry map[string]any, content map[string]any) map[string]any {
+	return resolved(entry, map[string]any{"action": "accept", "content": content})
 }
 
 // steps are the stored question steps of the chat's last answer.
@@ -146,15 +146,16 @@ func TestAgentQuestionPausesAndResumes(t *testing.T) {
 	meta := open[0]["metadata"].(map[string]any)
 	require.NotContains(t, meta, "allowChat")
 	require.NotContains(t, meta, "questions")
-	surface, err := json.Marshal(meta[a2uiOperationsKey])
+	form, err := json.Marshal(meta[requestedSchemaKey])
 	require.NoError(t, err)
 	parsed, err := parseAgentQuestions(json.RawMessage(askPeriod))
 	require.NoError(t, err)
-	want, err := json.Marshal(questionSurface(open[0]["id"].(string), parsed, "de"))
+	want, err := json.Marshal(questionSchema(parsed))
 	require.NoError(t, err)
-	require.JSONEq(t, string(want), string(surface))
-	require.Contains(t, wire, `"a2ui_operations":[`)
-	require.Equal(t, open, q.pending(t), "a second reload shows the same card")
+	require.JSONEq(t, string(want), string(form))
+	require.Contains(t, wire, `"requestedSchema":{`)
+	require.NotContains(t, wire, "a2ui")
+	require.Equal(t, open, q.pending(t), "a second reload shows the same questions")
 	q.requireHistoryApproval(t, true)
 	asked := TrajectoryEvent{Stage: "decision", Decision: "agent_tool_call", Reason: agui.UserQuestionTool, ToolCallID: "a1", Questions: []string{"Welcher Zeitraum?"}}
 	require.Equal(t, []TrajectoryEvent{asked}, q.steps(t))
@@ -168,12 +169,10 @@ func TestAgentQuestionPausesAndResumes(t *testing.T) {
 	resp, body := surfaceRequest(t, q.server, agentRoute, q.userID, agentUserMsg(q.chatID, "Doch etwas anderes"))
 	require.Equal(t, 409, resp.StatusCode, body)
 	require.Contains(t, body, "thread_has_open_interrupt")
-	good := answered(open[0], map[string]any{"selected": []string{"Alle"}})
+	good := answered(open[0], map[string]any{"q1": "Alle"})
 	refuse(agentChatUser(t, q.pool), good, 404, "thread_not_found")
-	refuse(q.userID, answered(open[0], map[string]any{"selected": []string{"2020"}}), 400, "invalid_answer")
-	refuse(q.userID, answered(open[0],
-		map[string]any{"selected": []string{"Alle"}},
-		map[string]any{"selected": []string{"Alle"}}), 400, "invalid_answer")
+	refuse(q.userID, answered(open[0], map[string]any{"q1": []string{"Alle"}}), 400, "invalid_answer")
+	refuse(q.userID, answered(open[0], map[string]any{"q1": "Alle", "q2": "Alle"}), 400, "invalid_answer")
 	refuse(q.userID, resolved(open[0], map[string]any{"approved": true}), 400, "invalid_answer")
 	refuse(q.userID, resolved(open[0], map[string]any{"approved": true, "scope": "chat"}), 400, "invalid_answer")
 	require.Equal(t, open, q.pending(t), "a refused answer leaves the question open")
@@ -235,10 +234,10 @@ func TestAgentQuestionSkipAndBlock(t *testing.T) {
 
 	open := q.pending(t)
 	q.setLevel(agui.UserQuestionTool, ToolBlock)
-	resp, body = q.resume(t, q.userID, answered(open[0], map[string]any{"selected": []string{"Chemie", "Physik"}, "other": "Biologie"}))
+	resp, body = q.resume(t, q.userID, answered(open[0], map[string]any{"q1": []string{"Chemie", "Physik"}}))
 	require.Equal(t, 200, resp.StatusCode, body)
 	require.Contains(t, body, "Fertig.")
-	require.JSONEq(t, `{"answers":{"Welche Themen?":"Physik, Chemie, Biologie"}}`, q.toolResult(t, "a3"))
+	require.JSONEq(t, `{"answers":{"Welche Themen?":"Physik, Chemie"}}`, q.toolResult(t, "a3"))
 	reqs := q.client.requests()
 	require.Contains(t, declaredTools(reqs[2]), agui.UserQuestionTool)
 	require.NotContains(t, declaredTools(reqs[3]), agui.UserQuestionTool)
@@ -266,13 +265,13 @@ func TestAgentQuestionBesideOtherTools(t *testing.T) {
 		byCall[e["toolCallId"].(string)] = e
 	}
 	require.Equal(t, "tool_approval", byCall["w2"]["reason"])
-	period := answered(byCall["a1"], map[string]any{"other": "seit 1607"})
-	topics := answered(byCall["a2"], map[string]any{"selected": []string{"Physik"}})
+	period := answered(byCall["a1"], map[string]any{"q1": " seit 1607 "})
+	topics := answered(byCall["a2"], map[string]any{"q1": []string{"Physik"}})
 
 	resp, body := q.resume(t, q.userID, period)
 	require.Equal(t, 409, resp.StatusCode, body)
 	require.Contains(t, body, "interrupt_mismatch")
-	resp, body = q.resume(t, q.userID, period, topics, answered(byCall["w2"]))
+	resp, body = q.resume(t, q.userID, period, topics, answered(byCall["w2"], map[string]any{}))
 	require.Equal(t, 400, resp.StatusCode, body)
 	require.Contains(t, body, "bad_resume", "an answer approves no tool")
 	require.EqualValues(t, 1, q.search.calls.Load())
@@ -300,8 +299,8 @@ func TestAgentQuestionKeepsTopicSources(t *testing.T) {
 	require.Contains(t, wire, "Nur neue Quellen")
 	q.chatID = resp.Header.Get("X-Chat-Id")
 	open := q.pending(t)
-	require.Len(t, open[0]["metadata"].(map[string]any)[a2uiOperationsKey], 3)
-	_, wire = q.resume(t, q.userID, answered(open[0], map[string]any{"selected": []string{"Alle"}}))
+	require.Contains(t, open[0]["metadata"].(map[string]any), requestedSchemaKey)
+	_, wire = q.resume(t, q.userID, answered(open[0], map[string]any{"q1": "Alle"}))
 	require.Contains(t, wire, "Laut Quelle.")
 	require.Contains(t, wire, `\"answers\":{\"Welcher Zeitraum?\":\"Alle\"}`)
 	require.Equal(t, map[string]string{"Welcher Zeitraum?": "Alle"}, q.steps(t)[1].Answers)
@@ -316,7 +315,7 @@ func TestAgentQuestionReplySurvivesLostResume(t *testing.T) {
 	q := newQuestionFixture(t, toolTurn([3]string{"a1", agui.UserQuestionTool, askPeriod}), agentTextTurn("Fertig."))
 	q.ask(t)
 	open := q.pending(t)
-	resp, body := q.resume(t, q.userID, answered(open[0], map[string]any{"selected": []string{"Alle"}}))
+	resp, body := q.resume(t, q.userID, answered(open[0], map[string]any{"q1": "Alle"}))
 	require.Equal(t, 200, resp.StatusCode, body)
 	want := q.steps(t)
 	// The state a stop in the queue leaves: the turn and its answer row, no agent events of the resumed run.

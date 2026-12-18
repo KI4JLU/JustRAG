@@ -289,7 +289,7 @@ func TestRetryKeepsTheUsersAnswer(t *testing.T) {
 	q := newQuestionFixture(t, toolTurn([3]string{"q1", "AskUserQuestion", askPeriod}), brokenStream(), agentTextTurn("Done."))
 	q.ask(t)
 	entry := q.pending(t)[0]
-	resp, wire := q.resume(t, q.userID, answered(entry, map[string]any{"selected": []string{"Alle"}, "other": ""}))
+	resp, wire := q.resume(t, q.userID, answered(entry, map[string]any{"q1": "Alle"}))
 	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
 	messages := chatMessages(t, q.asyncAgentFixture)
 	failed := messages[len(messages)-1]

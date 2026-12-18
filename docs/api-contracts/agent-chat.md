@@ -820,39 +820,44 @@ chat" covers pending calls with the same `grantKey`, not every call of the tool.
 An `AskUserQuestion` call pauses the turn as a tool approval does: durable for the same 24 hours, in the
 turn snapshot after a reload or a server restart, and a new message answers 409
 `thread_has_open_interrupt` while it is open. It is no approval: no `allowChat`, no
-`toolApprovals` entry. Its interrupt carries the card as an [A2UI](https://a2ui.org) v1.0 surface: the
-server builds it from the checked questions, in the language of `forwardedProps.language`, and the model
-never writes any of it. `a2ui_operations` is AG-UI's name for a list of A2UI messages, complete and in order:
+`toolApprovals` entry. Its interrupt carries the questions as an elicitation request in the shape MCP
+(`elicitation/create`) and ACP give one: `toolCallId` names the `AskUserQuestion` call, and
+`metadata.requestedSchema` is a restricted JSON Schema the server builds from the checked questions (the
+model writes none of it). It has one property per question, `q1` … `qN` in the order asked, all listed in
+`required` in that order. `title` is the question's `header` (absent when empty), `description` the
+question. A single choice is a string with titled consts in `oneOf` (MCP SEP-1330), a multiple choice
+(`multiSelect`) an array of at least one of them in `items.anyOf`. An option's `description` and `preview`
+(plain text to compare options by; absent when empty or equal to the label) are annotations:
 
 ```json
 {"id":"…","reason":"user_question","toolCallId":"call-id","message":"The agent asks a question.",
- "metadata":{"tool":"AskUserQuestion","a2ui_operations":[
-   {"version":"1.0","createSurface":{"surfaceId":"<interrupt id>","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}},
-   {"version":"1.0","updateDataModel":{"surfaceId":"…","path":"/","value":{"answers":[{"selected":[],"other":""}]}}},
-   {"version":"1.0","updateComponents":{"surfaceId":"…","components":[…]}}]}}
+ "metadata":{"tool":"AskUserQuestion","requestedSchema":{"type":"object","required":["q1","q2"],"properties":{
+   "q1":{"type":"string","title":"Zeitraum","description":"Welcher Zeitraum?","oneOf":[
+     {"const":"2025 (Empfohlen)","title":"2025 (Empfohlen)","description":"Nur neue Quellen"},
+     {"const":"Alle","title":"Alle","preview":"1607 bis heute"}]},
+   "q2":{"type":"array","title":"Themen","description":"Welche Themen?","minItems":1,"uniqueItems":true,
+     "items":{"anyOf":[{"const":"Physik","title":"Physik"},{"const":"Chemie","title":"Chemie"}]}}}}}}
 ```
 
-It uses `Column`, `Row`, `Text`, `ChoicePicker`, `TextField`, `Tabs` (option previews) and `Button` of the
-basic catalog and its functions `required`, `regex` and `or`. A full example is
-`go-backend/internal/chat/testdata/a2ui/question_surface.json`. Render every `Text` as plain text: it holds the model's words.
-
-Resume with the surface's action, unchanged, as `payload`. `answer` sends `/answers`: one entry per
-question in the order asked, the chosen options' labels in `selected`, the user's own text (≤1,000
-characters) in `other`. Each needs one of the two; a question without `multiSelect` takes at most one label.
+Every question also takes the user's own text in place of a choice (Claude's "Other"): a string of at
+most 1,000 characters, for a multiple choice too. The texts are the model's words: show the question as Markdown without HTML at most, everything else as plain text.
+Resume with an elicitation result as `payload`: `accept` with one value per question in `content`,
+or `decline` / `cancel` without `content`, both of which skip:
 
 ```json
-{"threadId":"…","messages":[],"resume":[{"interruptId":"…","status":"resolved","payload":{"version":"1.0",
-  "action":{"name":"answer","surfaceId":"<interrupt id>","sourceComponentId":"send","timestamp":"…","context":{"answers":[{"selected":["Alle"],"other":""}]}}}}]}
+{"threadId":"…","messages":[],"resume":[{"interruptId":"…","status":"resolved",
+  "payload":{"action":"accept","content":{"q1":"Alle","q2":["Chemie","Physik"]}}}]}
 ```
 
 The server checks the answer against the questions stored with the pause, in the claim's
 transaction: 400 `invalid_answer` leaves the question open, a second submit answers 409
 `chat_turn_busy` while the resumed turn runs and 404 `no_open_interrupt` after it (one with the same `Idempotency-Key` attaches to the resumed turn). The reply is
-saved with the admission, so the steps show it even if the resumed turn is stopped before it runs. The model reads `{"answers":{"Welcher Zeitraum?":"Alle"}}` (several answers joined
-with `", "`). The action `skip`, or `status:"cancelled"` from a client that cannot show the surface, skips:
-the model is told to go on with sensible assumptions.
+saved with the admission, so the steps show it even if the resumed turn is stopped before it runs. The model reads
+`{"answers":{"Welcher Zeitraum?":"Alle","Welche Themen?":"Physik, Chemie"}}` (the labels of a multiple
+choice joined with `", "` in the order offered; own text as the user wrote it, trimmed). A skip, or
+`status:"cancelled"`, tells the model to go on with sensible assumptions.
 Several requests of one model response — questions and approvals — are one pause and resolved in one
-resume. A surface action never approves a tool. If an admin blocks the tool while a question is
+resume. An elicitation result never approves a tool, and an approval decision never answers a question. If an admin blocks the tool while a question is
 open, the answer still reaches the model, which is no longer offered the tool. A reader without `seeCitations` gets the questions and their own answers in full.
 
 ### Python approval on independent agent chats

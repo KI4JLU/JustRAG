@@ -526,7 +526,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		toolName, _ := in.Metadata["tool"].(string)
 		entry := adkbridge.OpenInterrupt{Tool: toolName, ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID}
 		bindScriptInterrupt(&entry, in.Metadata["request"])
-		if err := bindQuestionInterrupt(&entry, in.Metadata, props.language); err != nil {
+		if err := bindQuestionInterrupt(&entry, in.Metadata); err != nil {
 			return err
 		}
 		pending = append(pending, entry)

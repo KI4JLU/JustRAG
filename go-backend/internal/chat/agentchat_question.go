@@ -1,12 +1,12 @@
 package chat
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -225,8 +225,9 @@ func pausedInAnswer(interrupts []types.Interrupt) bool {
 
 // bindQuestionInterrupt stores what was asked with the pause. The questions
 // are checked again: a model can emit the framework's confirmation call
-// itself, with any content. The client gets them as an A2UI surface.
-func bindQuestionInterrupt(entry *adkbridge.OpenInterrupt, metadata types.Metadata, lang string) error {
+// itself, with any content. The client gets them as an elicitation form
+// (questionSchema), the shape MCP and ACP give a request for user input.
+func bindQuestionInterrupt(entry *adkbridge.OpenInterrupt, metadata types.Metadata) error {
 	if entry.Reason != agui.UserQuestionReason {
 		return nil
 	}
@@ -239,7 +240,7 @@ func bindQuestionInterrupt(entry *adkbridge.OpenInterrupt, metadata types.Metada
 		return fmt.Errorf("invalid question pause: %w", err)
 	}
 	delete(metadata, "questions")
-	metadata[a2uiOperationsKey] = questionSurface(entry.ID, questions, lang)
+	metadata[requestedSchemaKey] = questionSchema(questions)
 	if raw, err = json.Marshal(questions); err != nil {
 		return fmt.Errorf("encode asked questions: %w", err)
 	}
@@ -247,13 +248,89 @@ func bindQuestionInterrupt(entry *adkbridge.OpenInterrupt, metadata types.Metada
 	return nil
 }
 
-// questionAnswer is one question's answer in the surface's data model.
-type questionAnswer struct {
-	Selected []string `json:"selected"`
-	Other    string   `json:"other"`
+// requestedSchemaKey names the form in a question interrupt's metadata, as
+// MCP's elicitation/create and ACP's elicitation request name it.
+const requestedSchemaKey = "requestedSchema"
+
+// questionKey is the form property of the question at index i.
+func questionKey(i int) string { return "q" + strconv.Itoa(i+1) }
+
+type schemaObject = map[string]any
+
+// questionSchema is the restricted JSON Schema of MCP elicitation for
+// questions: one property per question, q1 to qN in the order asked and all
+// required. A single choice is a string with titled consts (oneOf, SEP-1330),
+// a multiple choice an array of them (items.anyOf). Header and question are
+// title and description; an option's description and preview are its
+// annotations. Every question also takes the user's own text instead: a
+// string of at most maxOtherAnswerRunes characters (Claude's "Other").
+func questionSchema(questions []AgentQuestion) schemaObject {
+	properties := make(schemaObject, len(questions))
+	required := make([]string, len(questions))
+	for i, q := range questions {
+		options := make([]schemaObject, len(q.Options))
+		for j, o := range q.Options {
+			option := schemaObject{"const": o.Label, "title": o.Label}
+			if o.Description != "" {
+				option["description"] = o.Description
+			}
+			// Models often repeat the label here; that previews nothing.
+			if p := strings.TrimSpace(o.Preview); p != "" && p != o.Label {
+				option["preview"] = o.Preview
+			}
+			options[j] = option
+		}
+		property := schemaObject{"description": q.Question}
+		if q.Header != "" {
+			property["title"] = q.Header
+		}
+		if q.MultiSelect {
+			property["type"], property["minItems"], property["uniqueItems"] = "array", 1, true
+			property["items"] = schemaObject{"anyOf": options}
+		} else {
+			property["type"], property["oneOf"] = "string", options
+		}
+		properties[questionKey(i)], required[i] = property, questionKey(i)
+	}
+	return schemaObject{"type": "object", "properties": properties, "required": required}
 }
 
 var errInvalidAnswer = &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_answer"}
+
+// elicitationResult is the reply to a question interrupt, MCP's
+// ElicitResult: "accept" with the form's content, "decline" or "cancel".
+type elicitationResult struct {
+	Action  string
+	Content map[string]json.RawMessage
+}
+
+// readElicitationResult reads a resume payload as an elicitation result. Keys
+// match exactly (encoding/json would take "Content"); a skip has no content.
+func readElicitationResult(payload any) (elicitationResult, bool) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return elicitationResult{}, false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return elicitationResult{}, false
+	}
+	var out elicitationResult
+	if json.Unmarshal(fields["action"], &out.Action) != nil {
+		return elicitationResult{}, false
+	}
+	content, hasContent := fields["content"]
+	switch {
+	case out.Action == "accept" && len(fields) == 2 && hasContent:
+		if json.Unmarshal(content, &out.Content) != nil || out.Content == nil {
+			return elicitationResult{}, false
+		}
+		return out, true
+	case (out.Action == "decline" || out.Action == "cancel") && len(fields) == 1:
+		return out, true
+	}
+	return elicitationResult{}, false
+}
 
 // bindQuestionAnswers checks each answer against the questions stored with
 // the claimed pause and puts the result into the confirmation ADK resumes
@@ -278,19 +355,19 @@ func bindQuestionAnswers(parent adkbridge.Run, entries []types.ResumeEntry, msg 
 		case types.ResumeStatusCancelled:
 			resp["confirmed"] = false
 		case types.ResumeStatusResolved:
-			action, context, ok := readSurfaceAction(entry.Payload, p.ID)
-			if ok && action == questionSkipAction {
+			result, ok := readElicitationResult(entry.Payload)
+			if !ok {
+				return errInvalidAnswer
+			}
+			if result.Action != "accept" {
 				resp["confirmed"] = false
 				continue
-			}
-			if !ok || action != questionSendAction {
-				return errInvalidAnswer
 			}
 			var questions []AgentQuestion
 			if err := json.Unmarshal(p.Questions, &questions); err != nil {
 				return fmt.Errorf("read stored questions: %w", err)
 			}
-			answers, ok := checkAnswers(questions, context)
+			answers, ok := checkAnswers(questions, result.Content)
 			if !ok {
 				return errInvalidAnswer
 			}
@@ -302,21 +379,19 @@ func bindQuestionAnswers(parent adkbridge.Run, entries []types.ResumeEntry, msg 
 	return nil
 }
 
-// checkAnswers returns the answer text per question: the chosen labels in
-// the order they were offered, then the user's own text. ok is false unless
-// context has one valid answer per question, in order, and nothing else.
-func checkAnswers(questions []AgentQuestion, context json.RawMessage) (map[string]string, bool) {
-	var in struct {
-		Answers []questionAnswer `json:"answers"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(context))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || len(in.Answers) != len(questions) {
+// checkAnswers returns the answer text per question. ok is false unless
+// content has exactly one valid answer per question of questionSchema.
+func checkAnswers(questions []AgentQuestion, content map[string]json.RawMessage) (map[string]string, bool) {
+	if len(content) != len(questions) {
 		return nil, false
 	}
 	out := make(map[string]string, len(questions))
 	for i, q := range questions {
-		text, ok := q.answer(in.Answers[i])
+		raw, ok := content[questionKey(i)]
+		if !ok {
+			return nil, false
+		}
+		text, ok := q.answer(raw)
 		if !ok {
 			return nil, false
 		}
@@ -325,27 +400,33 @@ func checkAnswers(questions []AgentQuestion, context json.RawMessage) (map[strin
 	return out, true
 }
 
-// answer is a's text. A single choice takes at most one option; the user's
-// own text may stand alone or add to what was chosen.
-func (q AgentQuestion) answer(a questionAnswer) (string, bool) {
-	other := strings.TrimSpace(a.Other)
-	if utf8.RuneCountInString(other) > maxOtherAnswerRunes || strings.ContainsRune(other, 0) {
+// answer is the text of a question's form value: an offered label, for a
+// multiple choice a list of them (joined in the order offered), or the
+// user's own text in their place.
+func (q AgentQuestion) answer(raw json.RawMessage) (string, bool) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		if slices.ContainsFunc(q.Options, func(o AgentQuestionOption) bool { return o.Label == text }) {
+			return text, true
+		}
+		other := strings.TrimSpace(text)
+		if other == "" || utf8.RuneCountInString(other) > maxOtherAnswerRunes || strings.ContainsRune(other, 0) {
+			return "", false
+		}
+		return other, true
+	}
+	var labels []string
+	if !q.MultiSelect || json.Unmarshal(raw, &labels) != nil || len(labels) == 0 {
 		return "", false
 	}
 	var parts []string
 	for _, o := range q.Options {
-		if slices.Contains(a.Selected, o.Label) {
+		if slices.Contains(labels, o.Label) {
 			parts = append(parts, o.Label)
 		}
 	}
-	if len(parts) != len(a.Selected) || len(parts) > 1 && !q.MultiSelect {
-		return "", false // an unknown label, one sent twice, or two for a single choice
-	}
-	if other != "" {
-		parts = append(parts, other)
-	}
-	if len(parts) == 0 {
-		return "", false
+	if len(parts) != len(labels) {
+		return "", false // an unknown label, or one sent twice
 	}
 	return strings.Join(parts, ", "), true
 }
