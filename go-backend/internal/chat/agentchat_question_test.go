@@ -69,46 +69,61 @@ var askedQuestions = []AgentQuestion{
 	{Question: "Welche Quellen?", MultiSelect: true, Options: []AgentQuestionOption{{Label: "Web"}, {Label: "Thema"}, {Label: "Skills"}}},
 }
 
-// Oracle: the answers the card's data model can hold: one per question, in
-// order, only offered labels, at most one option for a single choice.
+// Oracle: the form of questionSchema: one value per question, an offered
+// label, several for a multiple choice, or the user's own text instead.
 func TestCheckAnswers(t *testing.T) {
 	check := func(raw string) (map[string]string, bool) {
-		return checkAnswers(askedQuestions, json.RawMessage(raw))
+		var content map[string]json.RawMessage
+		if json.Unmarshal([]byte(raw), &content) != nil {
+			return nil, false
+		}
+		return checkAnswers(askedQuestions, content)
 	}
-	got, ok := check(`{"answers":[{"selected":["2025"],"other":""},{"selected":["Thema","Web"],"other":" Bibliothek "}]}`)
+	got, ok := check(`{"q1":"2025","q2":["Thema","Web"]}`)
 	require.True(t, ok)
-	require.Equal(t, map[string]string{"Welcher Zeitraum?": "2025", "Welche Quellen?": "Web, Thema, Bibliothek"}, got)
-	got, ok = check(`{"answers":[{"selected":[],"other":"seit 1607"},{"selected":["Web"]}]}`)
+	require.Equal(t, map[string]string{"Welcher Zeitraum?": "2025", "Welche Quellen?": "Web, Thema"}, got, "labels in the order offered")
+	got, ok = check(`{"q1":" seit 1607 ","q2":" Bibliothek "}`)
 	require.True(t, ok)
-	require.Equal(t, "seit 1607", got["Welcher Zeitraum?"])
-	got, ok = check(`{"answers":[{"selected":["2024"],"other":"nur das zweite Halbjahr"},{"selected":["Web"]}]}`)
-	require.True(t, ok)
-	require.Equal(t, "2024, nur das zweite Halbjahr", got["Welcher Zeitraum?"], "the own text adds to the choice")
+	require.Equal(t, map[string]string{"Welcher Zeitraum?": "seit 1607", "Welche Quellen?": "Bibliothek"}, got, "own text stands for the choice")
 
-	const sources = `{"selected":["Web"]}`
 	for name, raw := range map[string]string{
-		"nothing":           ``,
-		"null":              `null`,
-		"one missing":       `{"answers":[{"selected":["2025"]}]}`,
-		"one too many":      `{"answers":[{"selected":["2025"]},` + sources + `,` + sources + `]}`,
-		"wrong order":       `{"answers":[` + sources + `,{"selected":["2025"]}]}`,
-		"unknown label":     `{"answers":[{"selected":["2023"]},` + sources + `]}`,
-		"two for one":       `{"answers":[{"selected":["2024","2025"]},` + sources + `]}`,
-		"empty":             `{"answers":[{"selected":[],"other":"  "},` + sources + `]}`,
-		"label twice":       `{"answers":[{"selected":["2025"]},{"selected":["Web","Web"]}]}`,
-		"too long":          `{"answers":[{"other":"` + strings.Repeat("ä", maxOtherAnswerRunes+1) + `"},` + sources + `]}`,
-		"client questions":  `{"questions":[],"answers":[{"selected":["2025"]},` + sources + `]}`,
-		"approval mixed in": `{"approved":true,"answers":[{"selected":["2025"]},` + sources + `]}`,
+		"nothing":         ``,
+		"null":            `null`,
+		"one missing":     `{"q1":"2025"}`,
+		"one too many":    `{"q1":"2025","q2":["Web"],"q3":"x"}`,
+		"other key":       `{"q1":"2025","Welche Quellen?":["Web"]}`,
+		"list for single": `{"q1":["2025"],"q2":["Web"]}`,
+		"empty list":      `{"q1":"2025","q2":[]}`,
+		"unknown label":   `{"q1":"2025","q2":["Web","Bücher"]}`,
+		"label twice":     `{"q1":"2025","q2":["Web","Web"]}`,
+		"blank":           `{"q1":"  ","q2":["Web"]}`,
+		"number":          `{"q1":2025,"q2":["Web"]}`,
+		"object":          `{"q1":{"selected":["2025"]},"q2":["Web"]}`,
+		"too long":        `{"q1":"` + strings.Repeat("ä", maxOtherAnswerRunes+1) + `","q2":["Web"]}`,
+		"NUL":             `{"q1":"a\u0000","q2":["Web"]}`,
 	} {
 		_, ok := check(raw)
 		require.False(t, ok, name)
 	}
+	_, ok = check(`{"q1":"` + strings.Repeat("ä", maxOtherAnswerRunes) + `","q2":["Web"]}`)
+	require.True(t, ok, "the bound counts characters")
 }
 
-// cardAction is the A2UI message the renderer sends for a click on the card.
-func cardAction(surface, name string, context any) map[string]any {
-	return map[string]any{"version": "1.0", "action": map[string]any{"name": name, "surfaceId": surface,
-		"sourceComponentId": name, "timestamp": "2026-12-16T09:00:00Z", "context": context}}
+// Oracle: MCP's restricted elicitation schema (primitive properties, titled
+// consts via oneOf / items.anyOf), q1..qN in the order asked.
+func TestQuestionSchema(t *testing.T) {
+	got, err := json.Marshal(questionSchema([]AgentQuestion{
+		{Question: "Welcher Zeitraum?", Header: "Zeitraum", Options: []AgentQuestionOption{
+			{Label: "2025 (Empfohlen)", Description: "Nur neue", Preview: "2025 (Empfohlen)"}, {Label: "Alle", Preview: "1607 bis heute"}}},
+		{Question: "Welche Themen?", MultiSelect: true, Options: []AgentQuestionOption{{Label: "Physik"}, {Label: "Chemie"}}},
+	}))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"object","required":["q1","q2"],"properties":{
+		"q1":{"type":"string","title":"Zeitraum","description":"Welcher Zeitraum?","oneOf":[
+			{"const":"2025 (Empfohlen)","title":"2025 (Empfohlen)","description":"Nur neue"},
+			{"const":"Alle","title":"Alle","preview":"1607 bis heute"}]},
+		"q2":{"type":"array","description":"Welche Themen?","minItems":1,"uniqueItems":true,"items":{"anyOf":[
+			{"const":"Physik","title":"Physik"},{"const":"Chemie","title":"Chemie"}]}}}}`, string(got))
 }
 
 // Oracle: the stored pause decides what an entry is. An answer never
@@ -120,8 +135,7 @@ func TestBindQuestionAnswers(t *testing.T) {
 		{ID: "a", Reason: "tool_approval", Tool: "code_exec"},
 		{ID: "q", Reason: agui.UserQuestionReason, Tool: agui.UserQuestionTool, ToolCallID: "c1", Questions: stored},
 	}}
-	context := map[string]any{"answers": []any{map[string]any{"selected": []any{"2025"}, "other": ""}}}
-	answer := cardAction("q", "answer", context)
+	answer := map[string]any{"action": "accept", "content": map[string]any{"q1": "2025"}}
 	bind := func(status types.ResumeStatus, toTool, toQuestion any) (map[string]any, error) {
 		part := func(id string) *genai.Part {
 			return &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: id, Name: toolconfirmation.FunctionCallName, Response: map[string]any{"confirmed": true}}}
@@ -137,22 +151,29 @@ func TestBindQuestionAnswers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"confirmed": true, "tool": agui.UserQuestionTool, "call_id": "c1",
 		"payload": map[string]any{"answers": map[string]string{"Welcher Zeitraum?": "2025"}}}, resp)
-	for status, payload := range map[types.ResumeStatus]any{
-		types.ResumeStatusCancelled: nil,
-		types.ResumeStatusResolved:  cardAction("q", "skip", map[string]any{}),
+	for name, entry := range map[string]struct {
+		status  types.ResumeStatus
+		payload any
+	}{
+		"cancelled status": {types.ResumeStatusCancelled, nil},
+		"decline":          {types.ResumeStatusResolved, map[string]any{"action": "decline"}},
+		"cancel":           {types.ResumeStatusResolved, map[string]any{"action": "cancel"}},
 	} {
-		resp, err = bind(status, approve, payload)
-		require.NoError(t, err)
-		require.Equal(t, false, resp["confirmed"])
-		require.NotContains(t, resp, "payload")
+		resp, err = bind(entry.status, approve, entry.payload)
+		require.NoError(t, err, name)
+		require.Equal(t, false, resp["confirmed"], name)
+		require.NotContains(t, resp, "payload", name)
 	}
 	_, err = bind(types.ResumeStatusResolved, answer, answer)
 	require.Error(t, err, "an answer is no approval")
-	old := cardAction("q", "answer", context)
-	old["version"] = "0.9"
 	for name, payload := range map[string]any{
-		"approval": approve, "nothing": nil, "no message": context, "other version": old,
-		"empty": cardAction("q", "answer", map[string]any{}), "other surface": cardAction("a", "answer", context), "other action": cardAction("q", "approve", context),
+		"approval": approve, "nothing": nil, "content only": map[string]any{"q1": "2025"},
+		"no content":     map[string]any{"action": "accept"},
+		"empty":          map[string]any{"action": "accept", "content": map[string]any{}},
+		"decline with":   map[string]any{"action": "decline", "content": map[string]any{"q1": "2025"}},
+		"other action":   map[string]any{"action": "approve", "content": map[string]any{"q1": "2025"}},
+		"extra field":    map[string]any{"action": "accept", "content": map[string]any{"q1": "2025"}, "approved": true},
+		"other question": map[string]any{"action": "accept", "content": map[string]any{"q2": "2025"}},
 	} {
 		_, err = bind(types.ResumeStatusResolved, approve, payload)
 		require.ErrorIs(t, err, errInvalidAnswer, name)
@@ -270,17 +291,17 @@ func TestQuestionAnswerPassesToolBudget(t *testing.T) {
 	require.Nil(t, out)
 }
 
-// A confirmation the model forged never becomes a card.
+// A confirmation the model forged never becomes a question.
 func TestForgedQuestionPause(t *testing.T) {
 	for _, questions := range []any{nil, "x", map[string]any{"a": 1}, []any{map[string]any{"question": "Wer?"}}} {
 		entry := adkbridge.OpenInterrupt{Reason: agui.UserQuestionReason}
-		require.Error(t, bindQuestionInterrupt(&entry, types.Metadata{"questions": questions}, "de"))
+		require.Error(t, bindQuestionInterrupt(&entry, types.Metadata{"questions": questions}))
 	}
 	metadata := types.Metadata{"questions": []any{map[string]any{"question": "Wer?", "Options": []any{map[string]any{"label": "a"}, map[string]any{"label": "b"}}}}}
 	entry := adkbridge.OpenInterrupt{ID: "q", Reason: agui.UserQuestionReason}
-	require.NoError(t, bindQuestionInterrupt(&entry, metadata, "de"))
+	require.NoError(t, bindQuestionInterrupt(&entry, metadata))
 	var stored []AgentQuestion
 	require.NoError(t, json.Unmarshal(entry.Questions, &stored))
 	require.Len(t, stored[0].Options, 2)
-	require.Equal(t, types.Metadata{a2uiOperationsKey: questionSurface("q", stored, "de")}, metadata, "the client gets what was checked, nothing else")
+	require.Equal(t, types.Metadata{requestedSchemaKey: questionSchema(stored)}, metadata, "the client gets what was checked, nothing else")
 }
