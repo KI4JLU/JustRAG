@@ -154,6 +154,8 @@ export interface ApiMockParameters {
   kbMembers?: unknown;
   /** GET /api/kb/{id}/invite-links — MembersModal's third tab. */
   kbInviteLinks?: unknown;
+  /** GET /api/transcription/config — the transcription's switch and limits. */
+  transcriptionConfig?: unknown;
   /** GET /api/translator/config — the translation extension's switch, languages and limits. */
   translatorConfig?: unknown;
   /** GET /api/glossaries — `{glossaries, languages}`, each glossary with the caller's role and flags. */
@@ -201,6 +203,7 @@ const URLS = {
    * anchor is what makes that independent of the verb. */
   kbMembers: /\/api\/kb\/[^/]+\/members(\?|$)/,
   kbInviteLinks: /\/api\/kb\/[^/]+\/invite-links(\?|$)/,
+  transcriptionConfig: /\/api\/transcription\/config$/,
   /* The translation extension. `/api/glossaries` is tail-anchored, so a glossary's own
    * routes (`/api/glossaries/{id}/…`) are not answered by the list. */
   translatorConfig: /\/api\/translator\/config$/,
@@ -355,6 +358,10 @@ export function installApiMock(params: ApiMockParameters): () => void {
    * above. */
   for (const key of ['kbCategories', 'kbCatalog', 'kbMembers', 'kbInviteLinks'] as const) {
     if (params[key] !== undefined) mock.onGet(URLS[key]).reply(200, params[key]);
+  }
+
+  if (params.transcriptionConfig !== undefined) {
+    mock.onGet(URLS.transcriptionConfig).reply(200, params.transcriptionConfig);
   }
 
   /* -- The translation extension ------------------------------------------ */
