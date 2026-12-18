@@ -50,3 +50,23 @@ func TestFactualityEmptyAnswerIsClassified(t *testing.T) {
 		t.Errorf("class of %v = %q", err, class)
 	}
 }
+
+// A reply that is no valid JSON quotes the answer: only its length is logged.
+func TestFactualityParseFailureLogsNoReplyText(t *testing.T) {
+	const canary = "CANARY-QUOTED-CLAIM-4711"
+	var logs bytes.Buffer
+	logctx.SetBase(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { logctx.SetBase(nil) })
+	r := newTestResolverWithCompletion(t, func(context.Context, *ConfigResolver, string, string, string, string) (*CompletionResult, error) {
+		return &CompletionResult{Content: `{"claims": [{"claim": "` + canary}, nil
+	})
+	_, _ = VerifyFactuality(context.Background(), r, "q", "a", "src", "kb", "de", "")
+	_, _ = VerifySelfRAG(context.Background(), r, "q", "a", "src", "kb", "de", "")
+	logged := logs.String()
+	if !strings.Contains(logged, "factuality_verifier: parse failed") || !strings.Contains(logged, "self_rag: parse failed") {
+		t.Fatalf("no parse failure logged: %s", logged)
+	}
+	if strings.Contains(logged, canary) {
+		t.Errorf("the reply reached the log: %s", logged)
+	}
+}

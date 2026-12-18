@@ -64,6 +64,9 @@ func regularOrNew(path string) error {
 	return nil
 }
 
+// mountPoint is isMountPoint; tests replace it.
+var mountPoint = isMountPoint
+
 // CheckWritable fails when WritePrivateFile could not write next to path,
 // without changing an existing file: call it before a long run whose report
 // must not be lost at the end.
@@ -73,6 +76,9 @@ func CheckWritable(path string) error {
 	}
 	if err := regularOrNew(path); err != nil {
 		return err
+	}
+	if mountPoint(path) {
+		return fmt.Errorf("%s is a mount point: the report cannot replace it at the end; mount its directory instead", path)
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".check-*")
 	if err != nil {

@@ -67,6 +67,14 @@ func (h *Handler) runRefineGate(
 		rejected = true
 		logctx.From(ctx).Warn("factuality refine: surgical rewrite dropped unflagged text; keeping original answer",
 			"triggering", len(triggering), "len_before", len(aiResponse), "len_after", len(refined), "messageId", aiMsgID)
+	} else if mode == prompts.RefineModeHolistic && !forceHolistic &&
+		utf8.RuneCountInString(refined) < utf8.RuneCountInString(aiResponse)/holisticCollapseShare {
+		// Without thinking a holistic rewrite can collapse to one refusal
+		// sentence, too. Only where the answer as a whole was judged useless
+		// (forceHolistic) may it shrink that far.
+		rejected = true
+		logctx.From(ctx).Warn("factuality refine: holistic rewrite dropped most of the answer; keeping original answer",
+			"triggering", len(triggering), "len_before", len(aiResponse), "len_after", len(refined), "messageId", aiMsgID)
 	}
 	if rejected || strings.TrimSpace(refined) == strings.TrimSpace(aiResponse) {
 		// The original stays: skip persist + v2 verifier (on identical text
@@ -146,9 +154,57 @@ func (h *Handler) runRefineGate(
 // model without thinking sometimes answers with the prompt's example "the
 // sources don't say" for the whole answer instead.
 func dropsUnflaggedText(original, refined string, claims []ai.FlaggedClaim) bool {
-	unflagged := utf8.RuneCountInString(original)
+	// A correction may rewrite the whole sentence a claim stands in, so the
+	// sentences that hold a quoted claim count as flagged.
+	flagged := make([]bool, len(original))
 	for _, c := range claims {
-		unflagged -= utf8.RuneCountInString(c.ClaimText)
+		quote := strings.TrimSpace(c.ClaimText)
+		i := strings.Index(original, quote)
+		if quote == "" || i < 0 {
+			continue
+		}
+		start, end := sentenceAround(original, i, i+len(quote))
+		for j := start; j < end; j++ {
+			flagged[j] = true
+		}
+	}
+	var kept strings.Builder
+	for i, r := range original {
+		if !flagged[i] {
+			kept.WriteRune(r)
+		}
+	}
+	unflagged := utf8.RuneCountInString(strings.TrimSpace(kept.String()))
+	for _, c := range claims {
+		if q := strings.TrimSpace(c.ClaimText); q != "" && !strings.Contains(original, q) {
+			unflagged -= utf8.RuneCountInString(q) // a claim not quoted verbatim
+		}
 	}
 	return unflagged > 0 && utf8.RuneCountInString(refined) < unflagged/2
+}
+
+// holisticCollapseShare: a holistic rewrite shorter than 1/holisticCollapseShare
+// of the answer is taken for a collapse (measured rewrites kept about half).
+const holisticCollapseShare = 4
+
+// sentenceAround widens the byte range [from, to) of text to the sentence or
+// sentences it lies in: from after the end of the sentence before (". ", "! ",
+// "? " or a line break) to the end of the last one.
+func sentenceAround(text string, from, to int) (int, int) {
+	isEnd := func(i int) bool { // text[i] ends a sentence
+		switch text[i] {
+		case '\n':
+			return true
+		case '.', '!', '?':
+			return i+1 >= len(text) || text[i+1] == ' ' || text[i+1] == '\n'
+		}
+		return false
+	}
+	for from > 0 && !isEnd(from-1) {
+		from--
+	}
+	for to < len(text) && !isEnd(to-1) {
+		to++
+	}
+	return from, to
 }

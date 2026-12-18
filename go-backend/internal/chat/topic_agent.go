@@ -296,28 +296,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// long: if its start does not resemble lastShown (similarStart) it streams
 	// from there; else it is held to its end and dropped when it adds nothing
 	// to the shown answer (addsNothing), shown whole otherwise.
-	var shown, echo strings.Builder
-	lastShown := ""
-	echoing := false
-	echoWhole := false     // the response departed from lastShown
-	echoKeep := false      // its start resembles lastShown: held to its end
-	repeated := false      // the current response repeated lastShown
+	var guard repeatGuard
+	repeated := false      // the current response repeated the shown text
 	retryRepeated := false // the final retry repeated the shown answer
-	// closeShown ends what the current response showed: its text becomes
-	// lastShown and the next response starts the echo check. Also called for a
-	// cut response, which has no final event.
-	closeShown := func() {
-		if t := strings.TrimSpace(shown.String()); respReal && t != "" {
-			if repeated {
-				t = lastShown + "\n\n" + t
-			}
-			lastShown = t
-		}
-		shown.Reset()
-		echo.Reset()
-		echoWhole, echoKeep = false, false
-		echoing = p.Questions && lastShown != ""
-	}
+	// closeShown ends what the current response showed. Also called for a cut
+	// response, which has no final event.
+	closeShown := func() { guard.next(respReal, repeated, p.Questions) }
 	write := func(text string) {
 		if p.Questions && !respReal {
 			// Nothing shows before the first word of a reply, so one that is
@@ -335,7 +319,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			wrote, respReal = true, true
 			retryWrote = retryWrote || retrying
 		}
-		shown.WriteString(text)
+		guard.shown.WriteString(text)
 		content(text)
 	}
 	// A question turn holds the start of each response back (see
@@ -359,32 +343,13 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 	}
 	emit := func(text string) {
-		if echoing {
-			echo.WriteString(text)
-			got := strings.TrimLeftFunc(echo.String(), unicode.IsSpace)
-			if !echoWhole && strings.HasPrefix(lastShown, got) {
-				return // still the repeat
+		if guard.on {
+			out, pass, rep := guard.feed(text)
+			repeated = repeated || rep
+			if !pass {
+				return
 			}
-			if rest, ok := strings.CutPrefix(got, lastShown); ok && !echoWhole {
-				echoing = false
-				echo.Reset()
-				repeated = true
-				if text = rest; text == "" {
-					return
-				}
-			} else {
-				echoWhole = true
-				if echoKeep || utf8.RuneCountInString(got) <= topicAgentPreambleLimit {
-					return
-				}
-				if echoKeep = similarStart(got, lastShown); echoKeep {
-					return // a likely rewrite: held to its end
-				}
-				// Another text: it streams from here on.
-				echoing, echoWhole = false, false
-				echo.Reset()
-				text = got
-			}
+			text = out
 		}
 		// The final retry writes at once: its calls are ignored, so its text
 		// is the answer.
@@ -406,6 +371,22 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			write(text)
 		}
 	}
+	// settleEcho decides on what a response held as a possible repeat, at its
+	// end or when it was cut in a tool call: a repeat, or a rewrite that adds
+	// nothing, shows nothing new; anything else is shown.
+	settleEcho := func() {
+		got, outcome := guard.settle()
+		switch outcome {
+		case echoRewrite:
+			logctx.From(ctx).Info("chat.topic_agent.rewrite_dropped", "chat_id", p.ChatID, "kb_id", p.KbID,
+				"runes", utf8.RuneCountInString(got))
+			repeated = true
+		case echoRepeat:
+			repeated = true
+		case echoShow:
+			emit(got)
+		}
+	}
 	show := func(c *genai.Content, partial bool) {
 		text := answerText(c)
 		if partial {
@@ -420,24 +401,8 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if !streamed && text != "" {
 			emit(text)
 		}
-		if echoing {
-			got := strings.TrimSpace(echo.String())
-			echoing = false
-			echo.Reset()
-			switch {
-			case got == "":
-			case !echoWhole || addsNothing(got, lastShown):
-				// The response ended inside the repeat, or rewrote the
-				// shown answer: it shows nothing new.
-				repeated = true
-				if echoWhole {
-					logctx.From(ctx).Info("chat.topic_agent.rewrite_dropped", "chat_id", p.ChatID, "kb_id", p.KbID,
-						"runes", utf8.RuneCountInString(got))
-				}
-			default:
-				emit(got)
-			}
-			echoWhole, echoKeep = false, false
+		if guard.on {
+			settleEcho()
 		}
 		called := hasFunctionCall(c)
 		if p.Questions && !retrying {
@@ -481,7 +446,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// a preamble before a call that never came whole, or the start of a reply
 	// cut in its answer. The latter is asked again like a cut in a call, as no
 	// half answer is on the screen. A reply cut after it streamed fails.
-	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && (held.Len() > 0 || strings.TrimSpace(echo.String()) != "")
+	if p.Questions && repeated && !respReal && !guard.on && held.Len() == 0 && errors.Is(runErr, adkbridge.ErrAnswerCut) {
+		// The response repeated the whole shown answer and was cut after
+		// it, before anything new: the shown answer is the turn's answer.
+		answered, runErr = true, nil
+	}
+	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && (held.Len() > 0 || guard.held())
 	endHold(runErr == nil)
 	// Only on a question turn. A reply cut in its answer once that was shown is
 	// not asked for again: a second answer would follow half of the first.
@@ -520,8 +490,17 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			}
 			if errors.Is(retryErr, adkbridge.ErrStreamCut) && !errors.Is(retryErr, adkbridge.ErrAnswerCut) {
 				// Without text it counts as empty. With text it was cut in a
-				// tool call, which does not count here.
-				answered, retryErr = respReal, nil
+				// tool call, which does not count here. What it held as a
+				// possible repeat is decided as at the end of a response.
+				if guard.on {
+					settleEcho()
+				}
+				answered, retryErr = respReal || repeated, nil
+				retryRepeated = retryRepeated || repeated
+			} else if repeated && !respReal && !guard.on && errors.Is(retryErr, adkbridge.ErrAnswerCut) {
+				// Cut after it repeated the whole shown answer.
+				answered, retryErr = true, nil
+				retryRepeated = true
 			}
 			if retryErr != nil || answered {
 				runErr = retryErr
@@ -1186,6 +1165,88 @@ func capTopicAgentOutput(s string) string {
 	return truncatePreview(s, topicAgentOutputCap-len("…"))
 }
 
+// repeatGuard holds back a question turn's response that may repeat or
+// rewrite the text the last response showed (see runTopicAgent).
+type repeatGuard struct {
+	last  string          // what the last response that showed text showed
+	shown strings.Builder // what the current response showed
+	buf   strings.Builder // what it holds as a possible repeat
+	on    bool            // the current response is checked
+	whole bool            // it departed from last
+	keep  bool            // its start resembles last: held to its end
+}
+
+// feed takes text of the current response. It returns the text to pass on
+// (pass false: held) and whether the response repeated all of last.
+func (g *repeatGuard) feed(text string) (out string, pass, repeated bool) {
+	g.buf.WriteString(text)
+	got := strings.TrimLeftFunc(g.buf.String(), unicode.IsSpace)
+	if !g.whole && strings.HasPrefix(g.last, got) {
+		return "", false, false // still the repeat
+	}
+	if rest, ok := strings.CutPrefix(got, g.last); ok && !g.whole {
+		g.on = false
+		g.buf.Reset()
+		return rest, rest != "", true
+	}
+	g.whole = true
+	if g.keep || utf8.RuneCountInString(got) <= topicAgentPreambleLimit {
+		return "", false, false
+	}
+	if g.keep = similarStart(got, g.last); g.keep {
+		return "", false, false // a likely rewrite: held to its end
+	}
+	// Another text: it streams from here on.
+	g.on, g.whole = false, false
+	g.buf.Reset()
+	return got, true, false
+}
+
+type echoOutcome int
+
+const (
+	echoNothing echoOutcome = iota // nothing was held
+	echoRepeat                     // the response ended inside the repeat
+	echoRewrite                    // it rewrote last and adds nothing
+	echoShow                       // it is new: show it
+)
+
+// settle decides on what the response held, at its end or when it was cut in
+// a tool call.
+func (g *repeatGuard) settle() (string, echoOutcome) {
+	got := strings.TrimSpace(g.buf.String())
+	whole := g.whole
+	g.on, g.whole, g.keep = false, false, false
+	g.buf.Reset()
+	switch {
+	case got == "":
+		return "", echoNothing
+	case !whole:
+		return got, echoRepeat
+	case addsNothing(got, g.last):
+		return got, echoRewrite
+	}
+	return got, echoShow
+}
+
+// held reports text held as a possible repeat.
+func (g *repeatGuard) held() bool { return strings.TrimSpace(g.buf.String()) != "" }
+
+// next ends the current response: what it showed becomes last (after last
+// when it repeated it), and the next response of a question turn is checked.
+func (g *repeatGuard) next(showedText, repeated, questions bool) {
+	if t := strings.TrimSpace(g.shown.String()); showedText && t != "" {
+		if repeated {
+			t = g.last + "\n\n" + t
+		}
+		g.last = t
+	}
+	g.shown.Reset()
+	g.buf.Reset()
+	g.whole, g.keep = false, false
+	g.on = questions && g.last != ""
+}
+
 // textWords splits a text into case-folded words of letters and digits.
 func textWords(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
@@ -1228,6 +1289,12 @@ func similarStart(got, shown string) bool {
 // Measured on real turns: rewrites of a shown answer have 0–0.14.
 const addsNewShare = 0.15
 
+// addsNothingMaxNewRunes is the longest new word a rewrite may bring and still
+// add nothing: short words such as „im", „zu", „am". A longer one
+// („unzulässig", „Dekanat") may carry a correction, so the rewrite is shown.
+// On real turns this still dropped 13 of 17 rewrites of a shown answer.
+const addsNothingMaxNewRunes = 3
+
 // negations turn a statement around; a rewrite that puts one next to another
 // word than the shown text did may correct it.
 var negations = map[string]bool{
@@ -1237,11 +1304,12 @@ var negations = map[string]bool{
 }
 
 // addsNothing reports whether got adds nothing to shown: it has no word with a
-// digit (a figure, a date, a citation) that shown lacks, no negation next to
-// another word than in shown, and at most addsNewShare of its words are not in
-// shown. A rewrite that corrects or adds a figure, or negates a statement, is
-// therefore shown. One that only swaps words shown already has (before /
-// after) is not told apart.
+// digit (a figure, a date, a citation) and no word longer than
+// addsNothingMaxNewRunes that shown lacks, no negation next to another word
+// than in shown, and at most addsNewShare of its words are not in shown. A
+// rewrite that corrects or adds a figure or a content word, or negates a
+// statement, is therefore shown. One that only swaps words shown already has
+// (before / after) is not told apart.
 func addsNothing(got, shown string) bool {
 	known := map[string]bool{}
 	shownWords := textWords(shown)
@@ -1263,7 +1331,7 @@ func addsNothing(got, shown string) bool {
 		if known[w] {
 			continue
 		}
-		if strings.ContainsFunc(w, unicode.IsDigit) {
+		if strings.ContainsFunc(w, unicode.IsDigit) || utf8.RuneCountInString(w) > addsNothingMaxNewRunes {
 			return false
 		}
 		novel++

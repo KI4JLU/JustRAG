@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
@@ -91,7 +92,8 @@ func VerifyFactuality(ctx context.Context, resolver *ConfigResolver, question, a
 	if perr != nil {
 		observability.RecordFactualityVerifier("error")
 		observability.ObserveFactualityVerifierSeconds(time.Since(start).Seconds())
-		logctx.From(ctx).Warn("factuality_verifier: parse failed", "error", perr, "raw", firstNChars(res.Content, 240))
+		// The reply quotes claims of the answer: only its length is logged.
+		logctx.From(ctx).Warn("factuality_verifier: parse failed", "error_type", fmt.Sprintf("%T", perr), "reply_runes", utf8.RuneCountInString(res.Content))
 		return nil, fmt.Errorf("factuality_verifier: parse: %w", perr)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/justrag/go-backend/internal/ai"
 )
@@ -166,6 +167,8 @@ func TestAddsNothing(t *testing.T) {
 		{strings.Replace(a, "Raum B 12", "Raum B 14", 1), false}, // a corrected figure
 		{strings.Replace(a, "[2]", "[3]", 1), false},             // another source
 		{a + " Die Frist kann auf Antrag verlängert werden.", false},
+		{strings.Replace(a, "beim Prüfungsamt", "beim Dekanat", 1), false}, // one new content word
+		{strings.Replace(a, "einzureichen", "unzulässig einzureichen", 1), false},
 		{strings.Replace(a, "ist bis", "ist nicht bis", 1), false}, // a negation, "nicht" is not new
 		{strings.Replace(a, "ist bis", "ist nicht bis", 1) + " Das gilt nicht für Gasthörer.", false},
 		{"", false},
@@ -183,5 +186,100 @@ func TestSimilarStart(t *testing.T) {
 	}
 	if similarStart(strings.Repeat("Die Bibliothek öffnet um 8 Uhr [2]. ", 12), shown) {
 		t.Error("another text counts as a rewrite")
+	}
+}
+
+// stallClient plays scripted turns; a turn in stall goes silent after its
+// chunks (thinking only), so the stream watch cuts it in its answer.
+type stallClient struct {
+	agentFakeClient
+	stall   map[int]bool
+	scripts [][]ai.StreamChunk
+	n       int
+}
+
+func (c *stallClient) StreamChatCompletion(ctx context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+	i := c.n
+	c.n++
+	var chunks []ai.StreamChunk
+	if i < len(c.scripts) {
+		chunks = c.scripts[i]
+	}
+	if !c.stall[i] {
+		ch := make(chan ai.StreamChunk, len(chunks)+1)
+		for _, chunk := range chunks {
+			ch <- chunk
+		}
+		if len(chunks) == 0 {
+			ch <- ai.StreamChunk{FinishReason: "stop", Done: true}
+		}
+		close(ch)
+		return ch, nil
+	}
+	ch := make(chan ai.StreamChunk)
+	go func() {
+		defer close(ch)
+		for _, chunk := range chunks {
+			select {
+			case ch <- chunk:
+			case <-ctx.Done():
+				return
+			}
+		}
+		for {
+			select {
+			case ch <- ai.StreamChunk{ReasoningContent: "x"}:
+				time.Sleep(time.Millisecond)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ch, nil
+}
+
+func runStall(t *testing.T, stall map[int]bool, turns ...[]ai.StreamChunk) (string, *stallClient, error) {
+	t.Helper()
+	client := &stallClient{stall: stall, scripts: turns}
+	p := topicAgentTestParams(false)
+	p.Questions = true
+	h := topicAgentHandler(client, topicAgentRegistry(t))
+	h.topicAgent.noTextLimit, h.topicAgent.totalLimit = 300*time.Millisecond, 5*time.Second
+	var rec topicRecorder
+	_, err := h.runTopicAgent(context.Background(), p, rec.onContent, rec.onStep)
+	return strings.Join(rec.content, ""), client, err
+}
+
+// A response cut in its answer after it repeated the whole shown answer adds
+// nothing: the shown answer is the turn's answer, no retry, no normal answer.
+func TestQuestionRepeatCutInItsAnswerIsAnswered(t *testing.T) {
+	got, client, err := runStall(t, map[int]bool{1: true},
+		preambleToolTurn("call-1", longAnswer),
+		[]ai.StreamChunk{{Content: longAnswer}})
+	if err != nil || got != longAnswer || client.n != 2 {
+		t.Fatalf("err = %v, %d calls, content = %q", err, client.n, got)
+	}
+}
+
+// The final retry cut after a repeat counts as answered; a different short
+// text it still held is shown.
+func TestQuestionRetryCutAfterARepeat(t *testing.T) {
+	huge := ai.StreamChunk{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "c", Name: "kb_search", Arguments: strings.Repeat("x", topicAgentMaxToolArgBytes+1)}}}
+	for name, c := range map[string]struct {
+		retry []ai.StreamChunk
+		stall bool
+		want  string
+	}{
+		"repeat, cut in a call":     {[]ai.StreamChunk{{Content: longAnswer}, huge}, false, longAnswer},
+		"repeat, cut in its answer": {[]ai.StreamChunk{{Content: longAnswer}}, true, longAnswer},
+		"short text, cut in a call": {[]ai.StreamChunk{{Content: "Kurz gesagt: bis Mitte März [1]."}, huge}, false, longAnswer + "\n\nKurz gesagt: bis Mitte März [1]."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _, err := runStall(t, map[int]bool{2: c.stall},
+				preambleToolTurn("call-1", longAnswer), emptyTurn(), c.retry)
+			if err != nil || got != c.want {
+				t.Fatalf("err = %v, content = %q", err, got)
+			}
+		})
 	}
 }

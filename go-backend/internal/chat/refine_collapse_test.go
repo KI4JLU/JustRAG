@@ -50,3 +50,47 @@ func TestSurgicalRefineKeepsUnflaggedText(t *testing.T) {
 		})
 	}
 }
+
+// runGate runs the refine gate with a model that replies reply.
+func runGate(t *testing.T, original, reply string, claims []ai.FlaggedClaim, forceHolistic bool) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { parityReply(w, reply) }))
+	defer srv.Close()
+	h := &Handler{aiResolver: ai.NewConfigResolver(topicWiringConfig{baseURL: srv.URL})}
+	turn := withPostResponseContext(context.Background(), context.Background())
+	refined, _, _ := h.runRefineGate(turn, nil, "Frage", original, "Kontext", "kb1", "de", "m1", claims, claims, forceHolistic)
+	return refined
+}
+
+// A correction may rewrite the whole sentence its claim stands in: a short
+// answer of one sentence can be corrected, a rewrite that also drops the
+// sentence after it cannot.
+func TestSurgicalRefineMayRewriteTheFlaggedSentence(t *testing.T) {
+	first := "Laut der Prüfungsordnung ist der Antrag auf Verlängerung der Abgabefrist schriftlich beim Prüfungsausschuss des jeweiligen Fachbereichs bis spätestens zwei Wochen vor dem regulären Abgabetermin einzureichen [1]."
+	claims := []ai.FlaggedClaim{{ClaimText: "bis spätestens zwei Wochen vor dem", Reason: "contradicted"}}
+	const fix = "Der Antrag ist formlos einzureichen [1]."
+	if got := runGate(t, first, fix, claims, false); got != fix {
+		t.Errorf("a correction of the only sentence was refused: %q", got)
+	}
+	second := " Über den Antrag entscheidet der Vorsitz des Prüfungsausschusses nach Anhörung der betreuenden Lehrperson innerhalb von zehn Arbeitstagen [2]."
+	if got := runGate(t, first+second, fix, claims, false); got != "" {
+		t.Errorf("a rewrite that drops an unflagged sentence was kept: %q", got)
+	}
+}
+
+// A holistic rewrite (four claims or more) that collapses to a refusal is
+// dropped, unless the answer as a whole was judged useless.
+func TestHolisticRefineCollapseIsDropped(t *testing.T) {
+	original := strings.Repeat("Der Antrag ist bis zum 15.03. beim Prüfungsamt einzureichen [1]. ", 8)
+	claims := []ai.FlaggedClaim{
+		{ClaimText: "15.03.", Reason: "unsupported"}, {ClaimText: "Prüfungsamt", Reason: "unsupported"},
+		{ClaimText: "einzureichen", Reason: "unsupported"}, {ClaimText: "Antrag", Reason: "unsupported"},
+	}
+	const refusal = "Die Quellen geben dazu keine Auskunft."
+	if got := runGate(t, original, refusal, claims, false); got != "" {
+		t.Errorf("a collapsed holistic rewrite was kept: %q", got)
+	}
+	if got := runGate(t, original, refusal, claims, true); got != refusal {
+		t.Errorf("a rewrite of a useless answer was refused: %q", got)
+	}
+}

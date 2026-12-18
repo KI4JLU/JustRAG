@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
@@ -128,8 +129,9 @@ func VerifySelfRAG(ctx context.Context, resolver *ConfigResolver, question, answ
 	parsed, perr := parseSelfRAGJSON(res.Content)
 	if perr != nil {
 		observability.RecordSelfRAG("error")
+		// The reply quotes claims of the answer: only its length is logged.
 		logctx.From(ctx).Warn("self_rag: parse failed",
-			"error", perr, "raw", firstNChars(res.Content, 240))
+			"error_type", fmt.Sprintf("%T", perr), "reply_runes", utf8.RuneCountInString(res.Content))
 		return SelfRAGResult{}, fmt.Errorf("self_rag: parse: %w", perr)
 	}
 

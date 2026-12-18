@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -138,5 +139,23 @@ func TestCheckWritable(t *testing.T) {
 	}
 	if err := CheckWritable(filepath.Join(dir, "missing", "out.json")); err == nil {
 		t.Error("missing directory accepted")
+	}
+}
+
+// A file mounted on its own (docker -v file:file) cannot be replaced by a
+// rename: the check refuses it before a long run.
+func TestCheckWritableRefusesAMountPoint(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "report.json")
+	if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isMountPoint(p) {
+		t.Fatal("a plain file counts as a mount point")
+	}
+	orig := mountPoint
+	t.Cleanup(func() { mountPoint = orig })
+	mountPoint = func(string) bool { return true }
+	if err := CheckWritable(p); err == nil || !strings.Contains(err.Error(), "mount point") {
+		t.Errorf("CheckWritable = %v", err)
 	}
 }
