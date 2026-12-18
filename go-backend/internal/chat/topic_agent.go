@@ -292,12 +292,15 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// again. shown is what the current response showed; lastShown is the text
 	// the last response that showed any wrote. The next response is held while
 	// it repeats lastShown (echo); only what follows the repeat is shown. One
-	// that departs from it is held to its end: a rewrite of the shown answer
-	// (nearRepeat) is dropped, anything else is shown whole.
+	// that departs from it is held until it is topicAgentPreambleLimit runes
+	// long: if its start does not resemble lastShown (similarStart) it streams
+	// from there; else it is held to its end and dropped when it adds nothing
+	// to the shown answer (addsNothing), shown whole otherwise.
 	var shown, echo strings.Builder
 	lastShown := ""
 	echoing := false
-	echoWhole := false     // the response departed from lastShown: held to its end
+	echoWhole := false     // the response departed from lastShown
+	echoKeep := false      // its start resembles lastShown: held to its end
 	repeated := false      // the current response repeated lastShown
 	retryRepeated := false // the final retry repeated the shown answer
 	// closeShown ends what the current response showed: its text becomes
@@ -312,7 +315,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 		shown.Reset()
 		echo.Reset()
-		echoWhole = false
+		echoWhole, echoKeep = false, false
 		echoing = p.Questions && lastShown != ""
 	}
 	write := func(text string) {
@@ -359,19 +362,28 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if echoing {
 			echo.WriteString(text)
 			got := strings.TrimLeftFunc(echo.String(), unicode.IsSpace)
-			if echoWhole || strings.HasPrefix(lastShown, got) {
-				return // still the repeat, or held to the end
+			if !echoWhole && strings.HasPrefix(lastShown, got) {
+				return // still the repeat
 			}
-			rest, ok := strings.CutPrefix(got, lastShown)
-			if !ok {
+			if rest, ok := strings.CutPrefix(got, lastShown); ok && !echoWhole {
+				echoing = false
+				echo.Reset()
+				repeated = true
+				if text = rest; text == "" {
+					return
+				}
+			} else {
 				echoWhole = true
-				return
-			}
-			echoing = false
-			echo.Reset()
-			repeated = true
-			if text = rest; text == "" {
-				return
+				if echoKeep || utf8.RuneCountInString(got) <= topicAgentPreambleLimit {
+					return
+				}
+				if echoKeep = similarStart(got, lastShown); echoKeep {
+					return // a likely rewrite: held to its end
+				}
+				// Another text: it streams from here on.
+				echoing, echoWhole = false, false
+				echo.Reset()
+				text = got
 			}
 		}
 		// The final retry writes at once: its calls are ignored, so its text
@@ -414,7 +426,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			echo.Reset()
 			switch {
 			case got == "":
-			case !echoWhole || nearRepeat(got, lastShown):
+			case !echoWhole || addsNothing(got, lastShown):
 				// The response ended inside the repeat, or rewrote the
 				// shown answer: it shows nothing new.
 				repeated = true
@@ -425,7 +437,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			default:
 				emit(got)
 			}
-			echoWhole = false
+			echoWhole, echoKeep = false, false
 		}
 		called := hasFunctionCall(c)
 		if p.Questions && !retrying {
@@ -1174,32 +1186,67 @@ func capTopicAgentOutput(s string) string {
 	return truncatePreview(s, topicAgentOutputCap-len("…"))
 }
 
-// nearRepeatShare is the share of words two texts must have in common for the
-// second to count as a rewrite of the first. Measured on real turns: rewrites
-// of a shown answer share 0.80–0.99, answers to different questions at most
-// about 0.6.
-const nearRepeatShare = 0.75
+// textWords splits a text into case-folded words of letters and digits.
+func textWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
 
-// nearRepeat reports whether b rewrites a: the Dice coefficient of their word
-// multisets (case-folded letters and digits) is at least nearRepeatShare.
-func nearRepeat(a, b string) bool {
-	words := func(s string) map[string]int {
+// similarStartShare is the share of words the start of a response must have
+// in common with as long a start of the shown answer to be held as a likely
+// rewrite. Measured on real turns: rewrites start with 0.7–1.0, other texts
+// mostly below 0.6.
+const similarStartShare = 0.6
+
+// similarStart reports whether got starts like shown: the Dice coefficient of
+// the word counts of got and of the start of shown with as many runes.
+func similarStart(got, shown string) bool {
+	if r := []rune(shown); len(r) > utf8.RuneCountInString(got) {
+		shown = string(r[:utf8.RuneCountInString(got)])
+	}
+	count := func(ws []string) map[string]int {
 		m := map[string]int{}
-		for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}) {
+		for _, w := range ws {
 			m[w]++
 		}
 		return m
 	}
-	wa, wb := words(a), words(b)
+	a, b := count(textWords(got)), count(textWords(shown))
 	total, common := 0, 0
-	for w, n := range wa {
+	for w, n := range a {
 		total += n
-		common += min(n, wb[w])
+		common += min(n, b[w])
 	}
-	for _, n := range wb {
+	for _, n := range b {
 		total += n
 	}
-	return total > 0 && float64(2*common) >= nearRepeatShare*float64(total)
+	return total > 0 && float64(2*common) >= similarStartShare*float64(total)
+}
+
+// addsNewShare is the share of new words up to which a rewrite adds nothing.
+// Measured on real turns: rewrites of a shown answer have 0–0.14.
+const addsNewShare = 0.15
+
+// addsNothing reports whether got adds nothing to shown: it has no word with a
+// digit (a figure, a date, a citation) that shown lacks, and at most
+// addsNewShare of its words are not in shown. A rewrite that corrects or adds
+// a figure is therefore shown.
+func addsNothing(got, shown string) bool {
+	known := map[string]bool{}
+	for _, w := range textWords(shown) {
+		known[w] = true
+	}
+	words := textWords(got)
+	novel := 0
+	for _, w := range words {
+		if known[w] {
+			continue
+		}
+		if strings.ContainsFunc(w, unicode.IsDigit) {
+			return false
+		}
+		novel++
+	}
+	return len(words) > 0 && float64(novel) <= addsNewShare*float64(len(words))
 }
