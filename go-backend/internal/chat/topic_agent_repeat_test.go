@@ -156,7 +156,7 @@ func TestQuestionDifferentLongAnswerAfterANoteStreams(t *testing.T) {
 }
 
 func TestAddsNothing(t *testing.T) {
-	a := "Der Antrag ist bis zum 15.03. beim Prüfungsamt einzureichen [1]. Zuständig ist Raum B 12 [2]."
+	a := "Der Antrag ist bis zum 15.03. beim Prüfungsamt einzureichen [1]. Zuständig ist Raum B 12 [2]. Das gilt nicht für Gasthörer."
 	for _, c := range []struct {
 		b    string
 		want bool
@@ -166,6 +166,8 @@ func TestAddsNothing(t *testing.T) {
 		{strings.Replace(a, "Raum B 12", "Raum B 14", 1), false}, // a corrected figure
 		{strings.Replace(a, "[2]", "[3]", 1), false},             // another source
 		{a + " Die Frist kann auf Antrag verlängert werden.", false},
+		{strings.Replace(a, "ist bis", "ist nicht bis", 1), false}, // a negation, "nicht" is not new
+		{strings.Replace(a, "ist bis", "ist nicht bis", 1) + " Das gilt nicht für Gasthörer.", false},
 		{"", false},
 	} {
 		if got := addsNothing(c.b, a); got != c.want {

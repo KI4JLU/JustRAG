@@ -1228,16 +1228,36 @@ func similarStart(got, shown string) bool {
 // Measured on real turns: rewrites of a shown answer have 0–0.14.
 const addsNewShare = 0.15
 
+// negations turn a statement around; a rewrite that puts one next to another
+// word than the shown text did may correct it.
+var negations = map[string]bool{
+	"nicht": true, "kein": true, "keine": true, "keinen": true, "keinem": true, "keiner": true, "keines": true,
+	"nie": true, "niemals": true, "nein": true, "ohne": true,
+	"not": true, "no": true, "never": true, "none": true, "without": true,
+}
+
 // addsNothing reports whether got adds nothing to shown: it has no word with a
-// digit (a figure, a date, a citation) that shown lacks, and at most
-// addsNewShare of its words are not in shown. A rewrite that corrects or adds
-// a figure is therefore shown.
+// digit (a figure, a date, a citation) that shown lacks, no negation next to
+// another word than in shown, and at most addsNewShare of its words are not in
+// shown. A rewrite that corrects or adds a figure, or negates a statement, is
+// therefore shown. One that only swaps words shown already has (before /
+// after) is not told apart.
 func addsNothing(got, shown string) bool {
 	known := map[string]bool{}
-	for _, w := range textWords(shown) {
+	shownWords := textWords(shown)
+	pairs := map[[2]string]bool{}
+	for i, w := range shownWords {
 		known[w] = true
+		if i > 0 {
+			pairs[[2]string{shownWords[i-1], w}] = true
+		}
 	}
 	words := textWords(got)
+	for i := 1; i < len(words); i++ {
+		if pair := [2]string{words[i-1], words[i]}; !pairs[pair] && (negations[pair[0]] || negations[pair[1]]) {
+			return false
+		}
+	}
 	novel := 0
 	for _, w := range words {
 		if known[w] {
