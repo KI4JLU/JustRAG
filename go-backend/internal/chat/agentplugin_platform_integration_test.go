@@ -4,6 +4,7 @@ package chat
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,7 +23,8 @@ func TestPlatformPluginLifecycle(t *testing.T) {
 	f := workspaceFixture(t, &agentFakeClient{})
 	store := f.messages
 	t.Cleanup(func() {
-		_, _ = f.pool.Exec(t.Context(), `DELETE FROM harness_plugins WHERE platform_key LIKE 'test-%'`)
+		// Not t.Context(): it is cancelled before cleanups run.
+		_, _ = f.pool.Exec(context.Background(), `DELETE FROM harness_plugins WHERE platform_key LIKE 'test-%'`)
 	})
 	release := func(body string) []agentplugin.PlatformPlugin {
 		files := map[string]string{"plugin.json": `{"name":"Test Skill","description":"d"}`, "skills/test/SKILL.md": "---\nname: test\ndescription: d\n---\n" + body}
@@ -78,6 +80,12 @@ func TestPlatformPluginLifecycle(t *testing.T) {
 	got = live()
 	require.Equal(t, id, got[0].ID)
 	require.Equal(t, "two", got[0].Content.Skills[0].Body)
+	skills := httptest.NewRecorder()
+	list := httptest.NewRequest("GET", "/api/agents/atlas/skills", nil).WithContext(auth.WithUser(ctx, &auth.Claims{ID: f.userID, Role: auth.RoleUser}))
+	list.SetPathValue("agentId", "atlas")
+	h.UserSkills(skills, list)
+	require.Equal(t, 200, skills.Code, skills.Body.String())
+	require.Contains(t, skills.Body.String(), `{"command":"test","name":"test","description":"d","plugin_id":"`+id+`","plugin_name":"Test Skill","platform":true}`)
 	_, err := f.pool.Exec(ctx, `INSERT INTO harness_plugin_preferences(user_id,plugin_id,enabled) VALUES($1,$2,false)`, f.userID, id)
 	require.NoError(t, err)
 	require.NoError(t, store.InstallPlatformPlugins(ctx, release("three")))
