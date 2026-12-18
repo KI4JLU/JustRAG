@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { blockAt, buildBlocks, formatTimestamp, joinTexts, needsSpace, speakerColor } from './blocks';
+import {
+  blockAt,
+  buildBlocks,
+  defaultSpeakerColor,
+  formatTimestamp,
+  joinTexts,
+  needsSpace,
+  nextSpeakerColor,
+  speakerColor,
+} from './blocks';
 import type { Segment } from './types';
 
 function seg(id: number, start: number, end: number, text: string, speaker: string | null = null): Segment {
@@ -100,18 +109,40 @@ describe('blockAt', () => {
 });
 
 describe('speakerColor', () => {
-  it('goes through the nine categorical tokens in its own order, the calmer first, then again', () => {
-    // ORACLE: blue, teal, purple, orange, green, pink, sky blue, yellow, cyan.
+  it('goes through the nine categorical tokens in its own order, the calmer first, the brand blue last, then again', () => {
+    // ORACLE: blue, teal, purple, orange, green, pink, sky blue, yellow, cyan, then the brand blue.
     const order = [6, 2, 8, 4, 3, 1, 7, 5, 9];
     expect(order.map((_, index) => speakerColor(index))).toEqual(
       order.map((category) => `var(--color-category-${category})`),
     );
-    expect(speakerColor(9)).toBe(speakerColor(0));
+    expect(speakerColor(9)).toBe('var(--color-speaker-brand)');
+    expect(speakerColor(10)).toBe(speakerColor(0));
   });
 
-  it('gives every token once, and the first speaker is not pink', () => {
-    const tokens = new Set(Array.from({ length: 9 }, (_, index) => speakerColor(index)));
-    expect(tokens.size).toBe(9);
+  it('gives every colour once, and the first speaker is not pink', () => {
+    const tokens = new Set(Array.from({ length: 10 }, (_, index) => speakerColor(index)));
+    expect(tokens.size).toBe(10);
     expect(speakerColor(0)).not.toBe('var(--color-category-1)');
+  });
+
+  it('takes the colour picked for a speaker, and its default for anything the palette does not know', () => {
+    expect(speakerColor(0, 'category-1')).toBe('var(--color-category-1)');
+    expect(speakerColor(0, 'brand')).toBe('var(--color-speaker-brand)');
+    for (const own of [undefined, '', 'category-10', '#ff0000', 3]) expect(speakerColor(1, own)).toBe('var(--color-category-2)');
+  });
+});
+
+describe('defaultSpeakerColor and nextSpeakerColor', () => {
+  it('give the n-th speaker its colour by the order, as a key', () => {
+    expect(defaultSpeakerColor(0)).toBe('category-6');
+    expect(defaultSpeakerColor(9)).toBe('brand');
+    expect(defaultSpeakerColor(10)).toBe('category-6');
+  });
+
+  it('give a new voice the first colour none of the others has', () => {
+    expect(nextSpeakerColor([])).toBe('category-6');
+    expect(nextSpeakerColor(['category-6', 'category-8'])).toBe('category-2');
+    const all = Array.from({ length: 10 }, (_, index) => defaultSpeakerColor(index));
+    expect(nextSpeakerColor(all)).toBe('category-6');
   });
 });

@@ -4,6 +4,8 @@
  * contract. A change on the server's side only touches this file and `api.ts`.
  */
 
+import type { SpeakerColor } from '@ki4jlu/design-system';
+
 /** Audio the queue takes: by MIME type, or by the file name's extension. */
 export const TRANSCRIPTION_EXTENSIONS = ['mp3', 'wav', 'm4a', 'mp4', 'ogg', 'webm'] as const;
 
@@ -59,12 +61,22 @@ export interface JobResult {
   segments: Segment[];
   /** The language the recording was found to be in, if the server says. */
   language: string | null;
+  /**
+   * The colours picked for the speakers (a segment's `speaker` → a key of the DS `SPEAKER_COLORS`,
+   * such as `"category-3"`). A speaker it leaves out, or a key the palette does not know, has its
+   * default colour.
+   */
+  speakerColors?: Record<string, string>;
 }
 
 export interface Job {
   id: string;
   /** The group (one transcript) this file belongs to; `null` when the server has none. */
   groupId?: string | null;
+  /** The transcript's name the file was started under („Transkript 1“); `null` when the server has none. */
+  groupName?: string | null;
+  /** The file's place in its transcript, from 0. */
+  groupOrder?: number;
   filename: string;
   size: number;
   mimeType: string;
@@ -87,6 +99,11 @@ export interface TranscriptionConfig {
   enabled: boolean;
   /** Whether the AI optimisation is offered; the option is off and disabled when it is not. */
   llmCorrection: boolean;
+  /**
+   * Whether the server analyses the speakers of a file before it is transcribed, so the user can
+   * name them („Sprecher anpassen“). Off unless the server says so: the contract has no such step yet.
+   */
+  speakerAnalysis: boolean;
   limits: {
     maxFileBytes: number;
     /** Jobs a user may have on their way at once. */
@@ -126,14 +143,59 @@ export interface Summary {
   generatedAt: string;
 }
 
+/** One voice the analysis found in a file, with stretches of it to listen to. */
+export interface SpeakerVoice {
+  id: string;
+  /** The name the user gave it; empty while it has none. */
+  name: string;
+  /** Stretches of the audio where the voice is clear, in seconds. */
+  samples: readonly { start: number; end: number }[];
+  /** The colour picked for it, a key of the DS `SPEAKER_COLORS`; the queue gives each voice one. */
+  color?: SpeakerColor;
+}
+
 export interface JobCreate extends JobSettings {
-  /** The group (one transcript) the file belongs to, and its place in it, from 0. */
+  /** The names the user gave the voices of the analysis (voice id → name); only the named ones. */
+  speakerNames?: Record<string, string>;
+  /** The colours of the voices of the analysis (voice id → a key of the DS `SPEAKER_COLORS`). */
+  speakerColors?: Record<string, SpeakerColor>;
+  /** The group (one transcript) the file belongs to, its name as the queue shows it, and its place in it, from 0. */
   groupId: string;
+  groupName: string;
   groupOrder: number;
   filename: string;
   /** Bytes the browser will upload; the server accepts exactly these. */
   size: number;
   mimeType: string;
+}
+
+/** One file of a transcript: its job, and where its audio starts on the transcript's time line. */
+export interface TranscriptFile {
+  jobId: string;
+  filename: string;
+  size: number;
+  /** Seconds. */
+  duration: number;
+  /** Seconds from the start of the transcript: the lengths of the files before it. */
+  start: number;
+}
+
+/**
+ * One transcript: the files of a group (ki-chat's „Transcript 1“), their texts joined in their order
+ * with the later timestamps shifted by the lengths of the files before, and the speakers of the same
+ * name one speaker. `GET /transcripts/{groupId}`.
+ */
+export interface Transcript {
+  /** The group's id. */
+  id: string;
+  name: string;
+  /** `completed` once every file is; `failed` when one failed; else `processing`. */
+  status: 'processing' | 'completed' | 'failed';
+  files: TranscriptFile[];
+  /** The joined result; only once `completed`. */
+  result: JobResult | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /** Where and how the browser uploads the bytes: one `PUT` of the whole file. */
@@ -154,6 +216,11 @@ export interface TranscriptionApi {
   /** The user's jobs that are not saved, deleted or expired. */
   listJobs(signal?: AbortSignal): Promise<Job[]>;
   createJob(input: JobCreate, signal?: AbortSignal): Promise<JobCreated>;
+  /**
+   * The voices in a file the user has chosen, before it is started (only when the config offers
+   * `speakerAnalysis`). Left out by a server without the step.
+   */
+  analyzeSpeakers?(file: File, speakerCount: SpeakerCount, signal?: AbortSignal): Promise<SpeakerVoice[]>;
   /** `onProgress` gets the share of the bytes sent so far, 0 to 1. */
   uploadFile(
     target: UploadTarget,
@@ -162,6 +229,10 @@ export interface TranscriptionApi {
     signal?: AbortSignal,
   ): Promise<void>;
   fetchJob(id: string, signal?: AbortSignal): Promise<Job>;
+  /** One transcript: its files and, once all are completed, their joined result (`404` when gone). */
+  fetchTranscript(id: string, signal?: AbortSignal): Promise<Transcript>;
+  /** Deletes a transcript with all its files; also answers when it is gone already. */
+  deleteTranscript(id: string): Promise<void>;
   /** The summary templates: the built-in ones, then the user's own. */
   listTemplates(signal?: AbortSignal): Promise<Template[]>;
   /** One of the user's own; a built-in cannot be deleted. */
@@ -170,8 +241,8 @@ export interface TranscriptionApi {
   createTemplate(input: TemplateInput, signal?: AbortSignal): Promise<Template>;
   /** Changes one of the user's own templates (`403` for a built-in one, `404` when gone). */
   updateTemplate(id: string, input: TemplateInput, signal?: AbortSignal): Promise<Template>;
-  /** Writes a summary of a completed job's transcript by a template; takes a while. */
-  createSummary(jobId: string, templateId: string, signal?: AbortSignal): Promise<Summary>;
+  /** Writes a summary of a completed transcript (all its files) by a template; takes a while. */
+  createSummary(transcriptId: string, templateId: string, signal?: AbortSignal): Promise<Summary>;
   /** The job's audio, for the player; the session's header goes with the request. */
   fetchAudio(id: string, signal?: AbortSignal): Promise<Blob>;
   /** Also answers when the job is gone already. */

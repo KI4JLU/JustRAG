@@ -14,6 +14,8 @@ export function usePlayerLabels(): Partial<WaveformPlayerLabels> {
       time: (current: string, total: string) =>
         t('transcriptionPlayerTime').replace('{current}', current).replace('{total}', total),
       waveformUnavailable: t('transcriptionPlayerNoWaveform'),
+      regionStart: t('transcriptionPlayerRegionStart'),
+      regionEnd: t('transcriptionPlayerRegionEnd'),
     }),
     [t],
   );

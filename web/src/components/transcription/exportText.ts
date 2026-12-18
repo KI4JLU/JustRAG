@@ -38,16 +38,6 @@ export function fileNameWith(filename: string, extension: string): string {
   return `${base.trim() || 'transkription'}.${extension}`;
 }
 
-/** The text file's name for an audio file: its name without the extension, `.txt` instead. */
-export function textFileName(filename: string): string {
-  return fileNameWith(filename, 'txt');
-}
-
-/** Hands a text to the browser as a download. */
-export function downloadTextFile(name: string, text: string, type = 'text/plain'): void {
-  downloadBlob(name, new Blob([text], { type: `${type};charset=utf-8` }));
-}
-
 /** Hands a file to the browser as a download. */
 export function downloadBlob(name: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);

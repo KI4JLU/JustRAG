@@ -1,8 +1,11 @@
+import { isSpeakerColor, type SpeakerColor } from '@ki4jlu/design-system';
 import { errorInfo, type ErrorInfo } from '../../utils/userErrors';
+import { defaultSpeakerColor } from './blocks';
 import {
   DEFAULT_SETTINGS,
   type Job,
   type JobSettings,
+  type SpeakerVoice,
   type TranscriptionApi,
 } from './types';
 import { checkFile, fileKey } from './validation';
@@ -35,6 +38,11 @@ const CREATED = 2;
 export interface QueueGroup {
   /** A uuid, which the server's jobs carry as `groupId`. */
   id: string;
+  /**
+   * Its name once its files were started („Transkript 1“, sent with each file as `groupName`), or the
+   * server's for a restored one; `null` before: the view names it by its place.
+   */
+  name: string | null;
 }
 
 export interface QueueItem {
@@ -49,6 +57,17 @@ export interface QueueItem {
   /** 0 to 100, for the bar. */
   progress: number;
   error: ErrorInfo | null;
+  /**
+   * The speaker analysis of a file that is not started yet (`none` where the server offers none, or
+   * for a job restored from it). `ready`: `voices` holds what it found, named or not. While it runs
+   * again, and when that fails, `voices` keeps what the run before found: the dialog keeps showing it.
+   */
+  analysis: 'none' | 'processing' | 'ready' | 'failed';
+  voices: readonly SpeakerVoice[];
+  /** Counts the analyses that found voices: a new one starts the dialog's form anew, also with the same voices. */
+  analysisRun: number;
+  /** The voices were saved in „Sprecher anpassen“ since the last analysis (ki-chat's green button). */
+  voicesSaved: boolean;
 }
 
 export interface RefusedFile {
@@ -60,8 +79,6 @@ export interface QueueState {
   /** In the order shown; their names are their places (`Transkript 1`, …), so a deletion renumbers. */
   groups: readonly QueueGroup[];
   items: readonly QueueItem[];
-  /** Files the last choice left out, with the reason; until dismissed. */
-  refused: readonly RefusedFile[];
   settings: JobSettings;
 }
 
@@ -72,6 +89,8 @@ export interface QueueOptions {
   maxActiveJobs: number;
   /** How often the jobs on their way are asked for. */
   pollMs?: number;
+  /** Analyse the speakers of each file as it is chosen (the config offers it and the API can). */
+  analyzeSpeakers?: boolean;
 }
 
 const DEFAULT_POLL_MS = 3000;
@@ -119,8 +138,23 @@ function phaseOf(job: Job): ItemPhase {
   }
 }
 
+/**
+ * The names the user gave the voices of a file, for its job (nothing when none is named), and every
+ * voice's colour (nothing when the file has no voices).
+ */
+function namesOf(item: QueueItem): { speakerNames?: Record<string, string>; speakerColors?: Record<string, SpeakerColor> } {
+  // The voices of a run that is being replaced, or failed to be, are not this file's any more.
+  if (item.analysis !== 'ready') return {};
+  const named = item.voices.filter((voice) => voice.name !== '');
+  const colored = item.voices.flatMap((voice) => (voice.color ? [[voice.id, voice.color] as const] : []));
+  return {
+    ...(named.length > 0 ? { speakerNames: Object.fromEntries(named.map((voice) => [voice.id, voice.name])) } : {}),
+    ...(colored.length > 0 ? { speakerColors: Object.fromEntries(colored) } : {}),
+  };
+}
+
 export class TranscriptionQueue {
-  private state: QueueState = { groups: [], items: [], refused: [], settings: DEFAULT_SETTINGS };
+  private state: QueueState = { groups: [], items: [], settings: DEFAULT_SETTINGS };
   private readonly listeners = new Set<() => void>();
   private readonly aborts = new Map<string, AbortController>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -131,12 +165,14 @@ export class TranscriptionQueue {
   private readonly maxFileBytes: number;
   private readonly maxActiveJobs: number;
   private readonly pollMs: number;
+  private readonly analyzeSpeakersOn: boolean;
 
   constructor(options: QueueOptions) {
     this.api = options.api;
     this.maxFileBytes = options.maxFileBytes;
     this.maxActiveJobs = Math.max(1, options.maxActiveJobs);
     this.pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+    this.analyzeSpeakersOn = (options.analyzeSpeakers ?? false) && typeof options.api.analyzeSpeakers === 'function';
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -163,14 +199,10 @@ export class TranscriptionQueue {
     this.set({ settings: { ...this.state.settings, ...patch } });
   }
 
-  dismissRefused(): void {
-    this.set({ refused: [] });
-  }
-
   /** Adds an empty transcript at the end and answers its id. */
   addGroup(): string {
     const id = newGroupId();
-    this.set({ groups: [...this.state.groups, { id }] });
+    this.set({ groups: [...this.state.groups, { id, name: null }] });
     return id;
   }
 
@@ -190,14 +222,14 @@ export class TranscriptionQueue {
   /**
    * Adds the files that pass the check as ready rows, to `groupId`, else to the last transcript
    * (one is made when there is none). A file the check refuses, or one already in the queue (same
-   * name, size and modification time), adds no row and is named in `refused`.
+   * name, size and modification time), adds no row and is answered, with the reason.
    */
-  addFiles(files: readonly File[], groupId?: string): void {
+  addFiles(files: readonly File[], groupId?: string): readonly RefusedFile[] {
     let groups = this.state.groups;
     let target = groups.find((group) => group.id === groupId)?.id ?? groups[groups.length - 1]?.id;
     if (target === undefined) {
       target = newGroupId();
-      groups = [...groups, { id: target }];
+      groups = [...groups, { id: target, name: null }];
     }
     const known = new Set(
       this.state.items.flatMap((item) => (item.file ? [fileKey(item.file)] : [])),
@@ -228,9 +260,91 @@ export class TranscriptionQueue {
         phase: 'ready',
         progress: 0,
         error: null,
+        analysis: this.analyzeSpeakersOn ? 'processing' : 'none',
+        voices: [],
+        analysisRun: 0,
+        voicesSaved: false,
       });
     }
-    this.set({ groups, items: [...this.state.items, ...added], refused });
+    this.set({ groups, items: [...this.state.items, ...added] });
+    for (const item of added) if (this.analyzeSpeakersOn) void this.analyze(item.id);
+    return refused;
+  }
+
+  /** Asks the server which voices a ready file has; a failure only means the file has none to name. */
+  private async analyze(id: string): Promise<void> {
+    const item = this.item(id);
+    if (!item?.file || !this.api.analyzeSpeakers) return;
+    const controller = new AbortController();
+    this.aborts.set(`analysis:${id}`, controller);
+    // A voice found again (same id) keeps the colour it had; the others get theirs by the order.
+    const colors = new Map(item.voices.flatMap((voice) => (voice.color ? [[voice.id, voice.color] as const] : [])));
+    // The voices found before stay while it runs: the dialog shows them, disabled, until the new ones come.
+    this.update(id, { analysis: 'processing', voicesSaved: false });
+    try {
+      const found = await this.api.analyzeSpeakers(item.file, this.state.settings.speakerCount, controller.signal);
+      if (this.disposed || !this.item(id)) return;
+      const voices = found.map((voice, index) => ({
+        ...voice,
+        color: colors.get(voice.id) ?? (isSpeakerColor(voice.color) ? voice.color : defaultSpeakerColor(index)),
+      }));
+      this.update(id, { analysis: 'ready', voices, analysisRun: (this.item(id)?.analysisRun ?? 0) + 1 });
+    } catch {
+      if (this.disposed || !this.item(id) || controller.signal.aborted) return;
+      this.update(id, { analysis: 'failed' });
+    } finally {
+      this.aborts.delete(`analysis:${id}`);
+    }
+  }
+
+  /**
+   * Runs the analysis of a ready file again: it finds the voices anew, so the names given so far are
+   * gone; a voice found again keeps its colour.
+   */
+  reanalyze(id: string): void {
+    if (this.item(id)?.phase !== 'ready') return;
+    this.aborts.get(`analysis:${id}`)?.abort();
+    void this.analyze(id);
+  }
+
+  /** Replaces the voices of a file with the list the user edited (names, voices taken out or put in). */
+  setVoices(id: string, voices: readonly SpeakerVoice[]): void {
+    if (!this.item(id)) return;
+    this.update(id, { voices: voices.map((voice) => ({ ...voice, name: voice.name.trim() })), voicesSaved: true });
+  }
+
+  /** Gives voices their names (voice id → name); a voice the map does not name keeps its own. */
+  nameVoices(id: string, names: Readonly<Record<string, string>>): void {
+    const item = this.item(id);
+    if (!item) return;
+    this.update(id, {
+      voices: item.voices.map((voice) => (voice.id in names ? { ...voice, name: (names[voice.id] ?? '').trim() } : voice)),
+    });
+  }
+
+  /**
+   * Puts the ready files in the order, and under the transcripts, the user dragged them to (`order`
+   * names the ready files of each transcript, first to last). A file that has a job stays where it
+   * is, ahead of the ready ones; a ready file the order does not name stays last in its transcript.
+   */
+  arrangeReady(order: Readonly<Record<string, readonly string[]>>): void {
+    const ready = new Map(this.state.items.filter((item) => item.phase === 'ready').map((item) => [item.id, item]));
+    const fixed = this.state.items.filter((item) => item.phase !== 'ready');
+    const named = new Set(Object.values(order).flat());
+    const placed = new Set<string>();
+    const next: QueueItem[] = [];
+    for (const group of this.state.groups) {
+      next.push(...fixed.filter((item) => item.groupId === group.id));
+      for (const id of order[group.id] ?? []) {
+        const item = ready.get(id);
+        if (!item || placed.has(id)) continue;
+        placed.add(id);
+        next.push({ ...item, groupId: group.id });
+      }
+      // What the order leaves out stays at the end of the transcript it was in.
+      next.push(...[...ready.values()].filter((item) => item.groupId === group.id && !named.has(item.id)));
+    }
+    this.set({ items: next });
   }
 
   /** Whether a start has something to do. */
@@ -238,9 +352,14 @@ export class TranscriptionQueue {
     return this.state.items.some((item) => item.phase === 'ready');
   }
 
-  /** Starts every ready file; more than the server's limit wait for a place. */
-  start(): void {
+  /**
+   * Starts every ready file; more than the server's limit wait for a place. `nameOf` names each
+   * transcript as the view shows it: a transcript keeps the name it was started under (the server
+   * gets it with each file), also when one before it is removed later.
+   */
+  start(nameOf: (groupId: string, index: number) => string): void {
     this.set({
+      groups: this.state.groups.map((group, index) => (group.name ? group : { ...group, name: nameOf(group.id, index) })),
       items: this.state.items.map((item) => (item.phase === 'ready' ? { ...item, phase: 'waiting' as const } : item)),
     });
     this.pump();
@@ -263,6 +382,8 @@ export class TranscriptionQueue {
     if (!item) return true;
     this.aborts.get(id)?.abort();
     this.aborts.delete(id);
+    this.aborts.get(`analysis:${id}`)?.abort();
+    this.aborts.delete(`analysis:${id}`);
     if (item.jobId) {
       try {
         await this.api.deleteJob(item.jobId);
@@ -287,7 +408,7 @@ export class TranscriptionQueue {
       const phase = phaseOf(job);
       // A job without a group is a transcript of its own.
       const groupId = job.groupId ?? job.id;
-      if (!groups.some((group) => group.id === groupId)) groups = [...groups, { id: groupId }];
+      if (!groups.some((group) => group.id === groupId)) groups = [...groups, { id: groupId, name: job.groupName ?? null }];
       restored.push({
         id: `job-${job.id}`,
         groupId,
@@ -297,6 +418,10 @@ export class TranscriptionQueue {
         jobId: job.id,
         phase,
         progress: serverProgress(job),
+        analysis: 'none',
+        voices: [],
+        analysisRun: 0,
+        voicesSaved: false,
         // A job that stopped while its bytes were on their way has nothing to go on with.
         error:
           phase === 'failed'
@@ -353,6 +478,7 @@ export class TranscriptionQueue {
       const created = await this.api.createJob(
         {
           groupId: item.groupId,
+          groupName: this.state.groups.find((group) => group.id === item.groupId)?.name ?? '',
           groupOrder: Math.max(0, groupOrder),
           filename: file.name,
           size: file.size,
@@ -360,6 +486,7 @@ export class TranscriptionQueue {
           language: settings.language,
           speakerCount: settings.speakerCount,
           llmCorrection: settings.llmCorrection,
+          ...namesOf(item),
         },
         controller.signal,
       );

@@ -43,11 +43,11 @@ export interface SummaryController {
 }
 
 /**
- * The summary of one completed job: the templates to choose from, the chosen one (remembered in the
+ * The summary of one finished transcript (all its files): the templates to choose from, the chosen one (remembered in the
  * browser) and the summaries written so far, one per template. It lives in the result view, so it
  * stays when the tab changes.
  */
-export function useSummary(api: TranscriptionApi, jobId: string): SummaryController {
+export function useSummary(api: TranscriptionApi, transcriptId: string): SummaryController {
   const [templates, setTemplates] = useState<SummaryController['templates']>({ status: 'loading', list: [] });
   const [chosen, setChosen] = useState<string | null>(readStoredTemplate);
   const [summaries, setSummaries] = useState<Record<string, Summary>>({});
@@ -129,7 +129,7 @@ export function useSummary(api: TranscriptionApi, jobId: string): SummaryControl
     const templateId = template.id;
     setWorking({ templateId, failed: false });
     api
-      .createSummary(jobId, templateId)
+      .createSummary(transcriptId, templateId)
       .then((summary) => {
         if (!alive.current) return;
         setSummaries((current) => ({ ...current, [templateId]: summary }));
@@ -138,7 +138,7 @@ export function useSummary(api: TranscriptionApi, jobId: string): SummaryControl
       .catch(() => {
         if (alive.current) setWorking({ templateId, failed: true });
       });
-  }, [api, jobId, template]);
+  }, [api, transcriptId, template]);
 
   const here = working?.templateId === template?.id ? working : null;
   return {

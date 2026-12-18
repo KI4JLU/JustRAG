@@ -1,7 +1,8 @@
-import { Copy, Pause } from 'lucide-react';
-import { Button } from '@ki4jlu/design-system';
+import { Pause } from 'lucide-react';
+import { Button, CopyButton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
-import { blockElementId, formatTimestamp, speakerColor, type SpeakerBlock } from './blocks';
+import { useToast } from '../../contexts/ToastContext';
+import { blockElementId, formatTimestamp, type SpeakerBlock } from './blocks';
 
 export interface TranscriptBlocksProps {
   blocks: readonly SpeakerBlock[];
@@ -11,10 +12,11 @@ export interface TranscriptBlocksProps {
   /** Without audio the blocks only show text: no playing, no jumping. */
   hasAudio: boolean;
   speakerName: (block: SpeakerBlock) => string;
+  /** The speaker's colour, as a CSS colour (`speakerColor`). */
+  colorOf: (block: SpeakerBlock) => string;
   onPlay: (block: SpeakerBlock) => void;
   onPause: () => void;
   onSeek: (block: SpeakerBlock) => void;
-  onCopy: (block: SpeakerBlock) => void;
 }
 
 /**
@@ -29,12 +31,13 @@ export function TranscriptBlocks({
   playing,
   hasAudio,
   speakerName,
+  colorOf,
   onPlay,
   onPause,
   onSeek,
-  onCopy,
 }: TranscriptBlocksProps) {
   const { t } = useTheme();
+  const toast = useToast();
   return (
     <ol aria-label={t('transcriptionTranscriptLabel')} className="m-0 flex list-none flex-col gap-stack-md p-0">
       {blocks.map((block) => {
@@ -54,7 +57,7 @@ export function TranscriptBlocks({
               variant="ghost"
               size="icon"
               className="size-10 shrink-0 rounded-full"
-              style={{ backgroundColor: speakerColor(block.speakerIndex) }}
+              style={{ backgroundColor: colorOf(block) }}
               disabled={!hasAudio}
               aria-label={
                 isPlaying
@@ -79,16 +82,12 @@ export function TranscriptBlocks({
                 >
                   [{time}]
                 </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="ml-auto size-8"
-                  aria-label={t('transcriptionCopyBlock').replace('{name}', name)}
-                  onClick={() => onCopy(block)}
-                >
-                  <Copy aria-hidden="true" className="size-4" />
-                </Button>
+                <CopyButton
+                  text={`${name}: ${block.text}`}
+                  labels={{ copy: t('transcriptionCopyBlock').replace('{name}', name), copied: t('transcriptionCopied') }}
+                  className="ml-auto"
+                  onCopyError={() => toast.error(t('transcriptionCopyFailed'))}
+                />
               </div>
               <p className="m-0 text-body-base text-on-surface">{block.text}</p>
             </div>

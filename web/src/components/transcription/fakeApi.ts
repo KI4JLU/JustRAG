@@ -3,10 +3,13 @@ import { FAKE_TEMPLATES } from './fakeTemplates';
 import { FAKE_DURATION_SECONDS, FAKE_RESULT } from './fakeResult';
 import { TEMPLATE_BLOCKS_MAX, TEMPLATE_NAME_MAX } from './templateDraft';
 import { blockMarkdown } from './templateStructure';
+import { joinTranscript, transcriptIdOf } from './transcripts';
 import {
   DEFAULT_MAX_FILE_BYTES,
   type Job,
   type JobCreate,
+  type JobResult,
+  type SpeakerCount,
   type Template,
   type TemplateInput,
   type TranscriptionApi,
@@ -24,6 +27,10 @@ export interface FakeApiOptions {
   enabled?: boolean;
   /** Whether the AI optimisation is offered. */
   llmCorrection?: boolean;
+  /** Whether the speaker analysis is offered (on in the fake: it is what the page is worked on with). */
+  speakerAnalysis?: boolean;
+  /** Milliseconds the speaker analysis of a file takes. */
+  analysisMs?: number;
   limits?: Partial<TranscriptionConfig['limits']>;
   /** Milliseconds one step of the upload takes. */
   stepMs?: number;
@@ -81,8 +88,34 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
   const templates = new Map(FAKE_TEMPLATES.map((template) => [template.id, template]));
   const jobs = new Map<string, Job>((options.jobs ?? []).map((job) => [job.id, job]));
   const answers = new Map<string, number>();
+  /** The voices' colours each job was created with (voice id → key), in the order of the voices. */
+  const voiceColors = new Map<string, Record<string, string>>();
+  /**
+   * The canned result of a job. As the server would, it carries the voices' colours over to the
+   * speakers of the segments: the n-th voice's colour goes to the n-th named speaker to appear.
+   */
+  const resultFor = (id: string): JobResult => {
+    const colors = Object.values(voiceColors.get(id) ?? {});
+    if (colors.length === 0) return FAKE_RESULT;
+    const speakers = [...new Set(FAKE_RESULT.segments.flatMap((segment) => (segment.speaker ? [segment.speaker] : [])))];
+    const speakerColors = Object.fromEntries(
+      speakers.flatMap((speaker, index) => (colors[index] ? [[speaker, colors[index]] as const] : [])),
+    );
+    return { ...FAKE_RESULT, speakerColors };
+  };
   let counter = 0;
+  let analyses = 0;
   let templateCounter = 0;
+
+  /** A group's jobs; `404` when it has none. */
+  const groupJobs = (id: string): Job[] => {
+    const members = [...jobs.values()].filter((job) => transcriptIdOf(job) === id);
+    if (members.length === 0) throw new FakeHttpError(404, 'not_found');
+    return members;
+  };
+  /** A group joined as the server would: the files' results after each other, times shifted. */
+  const transcriptOf = (id: string) =>
+    joinTranscript(id, groupJobs(id), (job) => (job.status === 'completed' ? (job.result ?? resultFor(job.id)) : null));
 
   const touch = (job: Job, patch: Partial<Job>): Job => {
     const next = { ...job, ...patch, updatedAt: new Date().toISOString() };
@@ -95,6 +128,7 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       return {
         enabled: options.enabled ?? true,
         llmCorrection: options.llmCorrection ?? true,
+        speakerAnalysis: options.speakerAnalysis ?? true,
         limits: {
           maxFileBytes: DEFAULT_MAX_FILE_BYTES,
           maxActiveJobs: 3,
@@ -108,12 +142,32 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       return [...jobs.values()];
     },
 
+    async analyzeSpeakers(_file: File, speakerCount: SpeakerCount, signal?: AbortSignal) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, options.analysisMs ?? stepMs * 4);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('aborted', 'AbortError'));
+        });
+      });
+      analyses += 1;
+      // One voice when the user said there is one, else two, each with five stretches to listen to.
+      const voices = speakerCount === 'single' ? 1 : 2;
+      return Array.from({ length: voices }, (_unused, index) => ({
+        id: `voice-${analyses}-${index + 1}`,
+        name: '',
+        samples: Array.from({ length: 5 }, (_stretch, at) => ({ start: at * 12 + index * 6, end: at * 12 + index * 6 + 4 })),
+      }));
+    },
+
     async createJob(input: JobCreate) {
       counter += 1;
       const now = new Date().toISOString();
       const job: Job = {
         id: `fake-job-${counter}`,
         groupId: input.groupId,
+        groupName: input.groupName,
+        groupOrder: input.groupOrder,
         filename: input.filename,
         size: input.size,
         mimeType: input.mimeType,
@@ -126,6 +180,7 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
         expiresAt: null,
       };
       jobs.set(job.id, job);
+      if (input.speakerColors) voiceColors.set(job.id, input.speakerColors);
       return { job, upload: { url: `/fake/${job.id}/upload`, method: 'PUT' as const, headers: {} } };
     },
 
@@ -147,7 +202,7 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       const job = jobs.get(id);
       if (!job) throw new FakeHttpError(404, 'not_found');
       // A job's own answer carries its result once it is completed; the list leaves it out.
-      if (job.status === 'completed') return { ...job, result: job.result ?? FAKE_RESULT };
+      if (job.status === 'completed') return { ...job, result: job.result ?? resultFor(id) };
       if (job.status !== 'queued' && job.status !== 'transcribing') return job;
       const seen = (answers.get(id) ?? 0) + 1;
       answers.set(id, seen);
@@ -160,6 +215,19 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
         return touch(job, { status: 'failed', error: { code: 'transcription_failed', message: 'engine error' } });
       }
       return touch(job, { status: 'completed', progress: { percent: 100 }, duration: FAKE_DURATION_SECONDS });
+    },
+
+    async fetchTranscript(id) {
+      return transcriptOf(id);
+    },
+
+    async deleteTranscript(id) {
+      for (const job of [...jobs.values()]) {
+        if (transcriptIdOf(job) !== id) continue;
+        jobs.delete(job.id);
+        voiceColors.delete(job.id);
+        answers.delete(job.id);
+      }
     },
 
     async fetchAudio(id) {
@@ -199,18 +267,19 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       return template;
     },
 
-    async createSummary(jobId, templateId, signal) {
-      const job = jobs.get(jobId);
+    async createSummary(transcriptId, templateId, signal) {
       const template = templates.get(templateId);
-      if (!job || !template) throw new FakeHttpError(404, 'not_found');
+      if (!template) throw new FakeHttpError(404, 'not_found');
+      const transcript = transcriptOf(transcriptId);
+      if (transcript.status !== 'completed' || !transcript.result) throw new FakeHttpError(409, 'not_completed');
       await wait(summaryMs, signal);
       if (templateId === options.failingTemplateId) throw new FakeHttpError(502, 'module_unavailable');
-      const title = job.filename.replace(/\.[^.]+$/, '');
+      const length = transcript.files.reduce((sum, file) => sum + file.duration, 0);
       const values = {
-        title,
-        date: new Date(job.createdAt).toLocaleDateString('de-DE'),
-        participants: [...new Set(FAKE_RESULT.segments.flatMap((segment) => (segment.speaker ? [segment.speaker] : [])))].join(', '),
-        duration: `${Math.floor((job.duration ?? FAKE_DURATION_SECONDS) / 60)} Min.`,
+        title: transcript.name,
+        date: new Date(transcript.createdAt).toLocaleDateString('de-DE'),
+        participants: [...new Set(transcript.result.segments.flatMap((segment) => (segment.speaker ? [segment.speaker] : [])))].join(', '),
+        duration: `${Math.floor(length / 60)} Min.`,
       };
       // What the model would write: the instruction taken up, so a story shows each section.
       const written = (instruction: string): string => `- ${instruction.replace(/\.$/, '')}: hier steht, was das Modell dazu im Gespräch gefunden hat.\n- Es ging um die **Evaluation**, die Freitexte und das Budget.`;
@@ -220,6 +289,7 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
 
     async deleteJob(id) {
       jobs.delete(id);
+      voiceColors.delete(id);
       answers.delete(id);
     },
   };

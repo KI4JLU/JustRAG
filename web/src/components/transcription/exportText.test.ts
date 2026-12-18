@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildBlocks } from './blocks';
-import { textFileName, transcriptText } from './exportText';
+import { fileNameWith, transcriptText } from './exportText';
 import type { Segment } from './types';
 
 const segments: Segment[] = [
@@ -23,15 +23,15 @@ describe('transcriptText', () => {
   });
 });
 
-describe('textFileName', () => {
+describe('fileNameWith', () => {
   it('swaps the audio extension for .txt', () => {
-    expect(textFileName('Sitzung.mp3')).toBe('Sitzung.txt');
-    expect(textFileName('a.b.wav')).toBe('a.b.txt');
+    expect(fileNameWith('Sitzung.mp3', 'txt')).toBe('Sitzung.txt');
+    expect(fileNameWith('a.b.wav', 'txt')).toBe('a.b.txt');
   });
 
   it('keeps a name without an extension and falls back for a blank one', () => {
-    expect(textFileName('Aufnahme')).toBe('Aufnahme.txt');
-    expect(textFileName('.mp3')).toBe('.mp3.txt');
-    expect(textFileName('  ')).toBe('transkription.txt');
+    expect(fileNameWith('Aufnahme', 'txt')).toBe('Aufnahme.txt');
+    expect(fileNameWith('.mp3', 'txt')).toBe('.mp3.txt');
+    expect(fileNameWith('  ', 'txt')).toBe('transkription.txt');
   });
 });
