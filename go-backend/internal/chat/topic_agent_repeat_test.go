@@ -110,3 +110,38 @@ func TestQuestionNoteThenRepeatedRetryShowsTheAnswerOnce(t *testing.T) {
 		t.Errorf("log: %s", logs)
 	}
 }
+
+// A rewrite of the shown answer after a call (a few words changed) is not
+// shown a second time; it counts as the answer.
+func TestQuestionRewrittenAnswerAfterACallIsDropped(t *testing.T) {
+	logs := captureLogs(t)
+	rewrite := strings.Replace(longAnswer, "beim Prüfungsamt", "im Prüfungsamt", 3)
+	rec, fc, err := runHeld(t, true, preambleToolTurn("call-1", longAnswer), chunked(rewrite, 3))
+	if got := strings.Join(rec.content, ""); err != nil || got != longAnswer || len(fc.requests()) != 2 {
+		t.Fatalf("err = %v, %d calls, content = %q", err, len(fc.requests()), got)
+	}
+	if !strings.Contains(logs.String(), "rewrite_dropped") {
+		t.Errorf("log: %s", logs)
+	}
+}
+
+func TestNearRepeat(t *testing.T) {
+	a := "Der Antrag ist bis zum 15.03. beim Prüfungsamt einzureichen [1]. Zuständig ist Raum B 12 [2]."
+	for _, c := range []struct {
+		b    string
+		want bool
+	}{
+		{a, true},
+		{strings.Replace(a, "Raum B 12", "Raum B 14", 1), true},
+		{"Die Bibliothek öffnet um 8 Uhr und schließt um 20 Uhr [3].", false},
+		{"Der Antrag ist bis zum 15.03. einzureichen [1].", false}, // a part, not a rewrite
+		{"", false},
+	} {
+		if got := nearRepeat(a, c.b); got != c.want {
+			t.Errorf("nearRepeat(a, %q) = %v, want %v", c.b, got, c.want)
+		}
+	}
+	if nearRepeat("", "") {
+		t.Error("two empty texts are no repeat")
+	}
+}
