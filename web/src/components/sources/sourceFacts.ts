@@ -3,7 +3,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import type { SourceDetailsTarget } from './sourceDetails';
 import type { SourceTone } from './SourceStatusDot';
 
-const KIND_LABEL = { rss: 'sourceKindRss', confluence: 'sourceKindConfluence', git: 'sourceKindGit' } as const;
+const KIND_LABEL = { rss: 'sourceKindRss', confluence: 'sourceKindConfluence', git: 'sourceKindGit', web: 'sourceKindWebsite' } as const;
 
 /**
  * What a synced source (RSS feed, Confluence space, git repository, web source) says
@@ -48,10 +48,7 @@ export function useSourceFacts(target: SourceDetailsTarget) {
     const nextAt = s.syncSchedule !== 'manual' ? s.nextSyncAt : null;
 
     return {
-        // A web source is a crawl's pages or one fetched page.
-        kindLabel: target.kind === 'web'
-            ? t(target.source.kind === 'crawl' ? 'sourceKindCrawl' : 'sourceKindWebPage')
-            : t(KIND_LABEL[target.kind]),
+        kindLabel: t(KIND_LABEL[target.kind]),
         count, countLabel,
         statusLabel, statusTone, progress,
         schedule: scheduleLabel[s.syncSchedule],
