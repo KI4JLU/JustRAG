@@ -51,7 +51,7 @@ Rules that apply to every message:
   time.
 - **A status that means something else on one endpoint is handled before the
   mapping.** The URL fetch's 502 means "the remote page is unreachable" (B09),
-  not an outage.
+  not an outage; it carries `page_unreachable`.
 
 ## 2. Shared messages
 
@@ -386,7 +386,7 @@ codes. A code in parentheses is the `code` the response now carries.
 - `files/http.go:609`, `:613` – 400 topic limits: `Knowledge base has reached the maximum of %d files`, `… the 500 MB storage limit` (`kb_full`)
 - `files/from_library.go:111` (body from `userfiles/http.go:84–92`) – 413 `quota_exceeded` (in `error` and `code`)
 - `files/from_library.go:126`, `:143` – 409 `already_in_kb` (in `error` and `code`)
-- `files/http_ingest.go:467`, `:487`, `:506` – URL fetch: 400 validation error, 502 `Failed to fetch URL` (no code; B08, B09)
+- `files/http_ingest.go` (`FetchURL`, `pageRefusal`) – URL fetch: 400 validation error, 502 `Failed to fetch URL` or `The page answered with status …` (`page_unreachable`), 415 `The address is not a web page` (`unsupported_file_type`), 422 `The page contains no text` (`no_text`); the preview's 502 has no code
 - `chat/attachments_http.go:80`, `:95`, `:103`, `:111` – 503 `chat attachments are not available` (no code); the upload cap `chat_attachments_max_file_bytes` on the file (the body may exceed it by the multipart framing) and the `uploadcheck` error with its code (413 `file_too_large` with `limitBytes` = the file cap)
 - `chat/attachments_http.go:167–180` (used at `:137` and `:288`) – 415 `unsupported file type` (`unsupported_file_type`), 422 `the file %q could not be read` (`file_unreadable`), 422 `the file %q took too long to read` (`parse_timeout`), 422 `the file contained no extractable text` (`no_text`), 500 `failed to read the file` (no code)
 - `chat/attachments_http.go:184–191` – 422 `too_large_for_context` (in `error` and `code`) with `tokens`, `limit`
