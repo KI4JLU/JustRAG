@@ -41,6 +41,7 @@ const TopicAgentQuestionsBlock = `The topic was already searched for this questi
 - If they answer the question completely, answer now without calling a tool.
 - If something is missing, search again with kb_search in other words, or read on in a file with chunk_read or document_outline. Do not repeat a search that already ran.
 - If the question has several parts, check that each part is covered. When a part is not covered by the sources above, search for it before you answer.
+- For an overview or a question with several parts, give every relevant point that the sources contain, each with its citation, instead of a short summary.
 - Never announce what you are about to do: either call a tool or give the complete final answer.
 - Answer only from the sources and cite them. If they do not contain the answer after you searched again, say so and do not fill the gap from your own knowledge.
 - Never compute in your head: use calculator for a single calculation and code_exec for lists, sums over many values, dates or statistics. Type the values from the sources into the code exactly as they are written. Without these tools, say that you cannot compute.
