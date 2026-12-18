@@ -114,7 +114,7 @@ export function SharedTopicsView({
             label={t('filterTopics')}
             showSharedVisibility
             action={(
-              <Button className="shrink-0" onClick={onViewDiscover}>
+              <Button size="toolbar" className="shrink-0" onClick={onViewDiscover}>
                 <Plus className="size-4" aria-hidden="true" /> {t('addTopic')}
               </Button>
             )}

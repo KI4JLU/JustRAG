@@ -131,7 +131,7 @@ export function MyTopicsView({
             label={t('filterTopics')}
             showOwnership
             action={(
-              <Button className="shrink-0" onClick={onCreateKB}>
+              <Button size="toolbar" className="shrink-0" onClick={onCreateKB}>
                 <Plus className="size-4" aria-hidden="true" /> {t('newTopic')}
               </Button>
             )}

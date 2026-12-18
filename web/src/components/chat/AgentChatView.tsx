@@ -29,11 +29,16 @@ import { AgentSummaryCards } from './AgentSummaryCards';
 import { contextDividers } from './contextDividers';
 import { useAgentContext } from '../../hooks/useAgentContext';
 import { AgentInterruptCard } from './AgentInterruptCard';
+import { usePauseDecisions } from './usePauseDecisions';
+import { AgentQuestionDrawer } from '../agentQuestion/AgentQuestionDrawer';
+import { QuestionActions, QuestionAnswerTextarea } from '../agentQuestion/AgentQuestionComposer';
+import { useQuestionAnswering, type OpenQuestion } from '../agentQuestion/useQuestionAnswering';
+import { parseQuestionForm } from '../agentQuestion/questionForm';
 import { usePendingInterrupts } from './usePendingInterrupts';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, Notice, PromptInputActionMenuItem, PromptInputSubmit,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
-  MessageScrollerButton, Skeleton } from '@ki4jlu/design-system';
+  MessageScrollerButton, Skeleton, cn } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { ComposerDraft, ComposerDraftStore } from '../../hooks/composerDraft';
 import { useChat } from '../../hooks/useChat';
@@ -93,25 +98,37 @@ function AgentDraftSubmit({ draft, disabled }: { draft: ComposerDraft; disabled:
   </PromptInputSubmit>;
 }
 
-function AgentComposer({ agentId, chat, paused, limited, contextIndicator, menuItems }: { agentId: string; chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
+function AgentComposer({ agentId, chat, paused, limited, contextIndicator, menuItems, question }: { agentId: string; chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode; question?: OpenQuestion }) {
   const { t } = useTheme();
   const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
-  const locked = paused || !!limited || chatLoadFailed;
+  const answering = useQuestionAnswering(question, draft);
+  // An open question takes the text field: its text is the answer, the chat's draft waits.
+  const locked = (paused && !answering) || !!limited || chatLoadFailed;
+  const menuLocked = locked || !!answering;
   // At its step limit the chat stays readable and the composer stays in place, switched off.
   const placeholder = t(limited ? 'agentChatPaused' : paused ? WORK_STATE_KEY.waiting : 'agentPrompt');
   const { notch, observeNotch } = useComposerNotch();
-  const picker = useSkillPicker(agentId, draft, locked, textareaRef);
+  const picker = useSkillPicker(agentId, draft, menuLocked, textareaRef);
+  // The answer starts in the text field, as in t3code: ⌥+digit picks, typing answers in own words.
+  const questionId = question?.id;
+  useEffect(() => {
+    if (questionId && !(document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement)) textareaRef.current?.focus();
+  }, [questionId, textareaRef]);
   // Laid out like the topic chat's composer: controls in the bottom corners, the text between them.
   return (
     <AgentSkillMenu picker={picker}>
-    <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')} leading={picker.chipNode} onMenuCloseAutoFocus={picker.onMenuCloseAutoFocus}
-      menuItems={<>{picker.menuItem}{menuItems}</>}>
+    {answering && <AgentQuestionDrawer answering={answering} />}
+    <AgentComposerForm chat={chat} locked={locked} attachLocked={menuLocked} actionsRef={observeNotch('left')} leading={picker.chipNode} onMenuCloseAutoFocus={picker.onMenuCloseAutoFocus}
+      menuItems={<>{picker.menuItem}{menuItems}</>} onAnswer={answering?.advance}>
+      {answering ? <QuestionAnswerTextarea id="chat-message-input" ref={textareaRef} answering={answering} className="px-4 text-base leading-normal"
+        enterKeyHint="next" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240} disabled={locked} /> :
       <SkillMenuTextarea id="chat-message-input" ref={textareaRef} draft={draft} picker={picker} className="px-4 text-base leading-normal"
         aria-label={t('agentPrompt')} aria-description={paused || limited ? placeholder : undefined} placeholder={placeholder} disabled={locked}
-        enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240} />
-      <InputGroupAddon align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
+        enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240} />}
+      {/* A pill's round end sits in the frame's, as far in as from its bottom; a circle keeps its place. */}
+      <InputGroupAddon align="inline-end" ref={observeNotch('right')} className={cn('absolute bottom-1 gap-1 p-0', answering ? 'right-2.5' : 'right-3')}>
         {contextIndicator}
-        {canStopTurn ? <PromptInputSubmit className="size-10" type="button" status="streaming" disabled={stoppingTurn}
+        {answering ? <QuestionActions answering={answering} /> : canStopTurn ? <PromptInputSubmit className="size-10" type="button" status="streaming" disabled={stoppingTurn}
           aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
           <AgentDraftSubmit draft={draft} disabled={locked || loading} />}
       </InputGroupAddon>
@@ -265,9 +282,19 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
     return { ...message, renderKey, carriedText, content: message.content ? `${carriedText}\n\n${message.content}` : carriedText };
   }), [chat.messages, messageTree]);
   const refuseChatApproval = useCallback(() => setChatApprovalRefused(pausedTurn ?? null), [pausedTurn]);
-  const interruptCard = pausedTurn && entry && <AgentInterruptCard key={pausedTurn} chatId={entry.id} turnId={pausedTurn} agentId={agent.id} kbId={kbId}
-    interrupts={interrupts} steps={pausedAnswer?.trajectory} chatDisabled={chatApprovalRefused === pausedTurn} onChatDisabled={refuseChatApproval}
-    selectQuestion={selectResumed} />;
+  const pause = usePauseDecisions({ chatId: entry?.id, turnId: pausedTurn, agentId: agent.id, kbId, interrupts,
+    steps: pausedAnswer?.trajectory, onChatDisabled: refuseChatApproval, selectQuestion: selectResumed });
+  const interruptCard = pausedTurn && entry && <AgentInterruptCard key={pausedTurn} pause={pause} steps={pausedAnswer?.trajectory}
+    chatDisabled={chatApprovalRefused === pausedTurn} />;
+  // The agent's questions are asked in the composer's drawer, one pause request after the other (t3code: pendingUserInputs[0]).
+  const asking = interrupts?.find(item => item.reason === 'user_question' && !pause.decisions[item.id]);
+  const questions = useMemo(() => parseQuestionForm(asking?.metadata?.requestedSchema), [asking]);
+  const { decisions, decide, busy: deciding } = pause;
+  const question: OpenQuestion | undefined = asking && {
+    id: asking.id, questions, busy: deciding,
+    onAnswer: content => decide({ ...decisions, [asking.id]: { reply: { action: 'accept', content } } }),
+    onSkip: () => decide({ ...decisions, [asking.id]: { reply: { action: 'decline' } } }),
+  };
   const pendingStep: PendingStep | null = pausedAnswer && interruptCard && interrupts !== null
     ? { card: interruptCard, toolCallIds: new Set(interrupts?.flatMap(item => item.toolCallId ? [item.toolCallId] : [])) } : null;
   // A decided pause works on until its resumed turn takes over: never settled in between.
@@ -325,7 +352,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
           {kb && kbRequiresJoin(kb) ? <TopicNotJoinedNotice agent={agent.name} onJoin={() => onJoinTopic(kb.id)} />
             : kbChatReadOnly(kb ?? null) ? <TopicWithdrawnNotice agent={agent.name} />
             : <TopicReleasedNotice kb={entry?.kbId ? kb : undefined} messages={chat.messages} />}
-          <AgentComposer agentId={agent.id} chat={chat} paused={paused} limited={limited} contextIndicator={contextIndicator}
+          <AgentComposer agentId={agent.id} chat={chat} paused={paused} limited={limited} contextIndicator={contextIndicator} question={question}
             menuItems={entry?.kbId ? undefined : <PromptInputActionMenuItem role="menuitemcheckbox" aria-checked={!!kb} selected={!!kb}
               disabled={chat.loading || paused}
               // After the menu's own close: Radix hands focus back to the trigger first, then the dialog takes it.
