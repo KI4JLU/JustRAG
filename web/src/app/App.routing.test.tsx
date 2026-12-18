@@ -823,7 +823,7 @@ describe('App routing — chats', () => {
     window.history.replaceState(null, '', chatUrl(C7));
     render(<App />);
     await answer(C7);
-    const title = await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' });
+    const title = await screen.findByText(row.title, { selector: '[data-testid="history-item-title"] > span' });
     const item = title.closest('li')!;
     await userEvent.click(within(item).getByRole('button', { name: `${translations.chatActions.de} ${row.title}` }));
     await userEvent.click(await screen.findByRole('menuitem', { name: translations.markChatUnread.de }));
@@ -833,7 +833,7 @@ describe('App routing — chats', () => {
     await userEvent.click(screen.getByRole('button', { name: translations.myTopics.de }));
     await heading('myTopics');
     expect(acks()).toHaveLength(0);
-    await userEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+    await userEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"] > span' }));
     await answer(C7);
     await waitFor(() => expect(acks()).toHaveLength(1));
     expect(acks()[0][1]?.body).toBe('{"revision":0,"manual_unread_revision":1}');
@@ -1046,7 +1046,7 @@ describe('App routing — chats', () => {
     // The same DOM node: nothing above it remounted, so nothing replays its entrance.
     expect(question.isConnected).toBe(true);
     expect(question).toHaveTextContent('Wie lange dauert es?');
-    expect(history.getByText('Wie lange dauert es?')).toHaveAttribute('aria-current', 'true');
+    expect(history.getByText('Wie lange dauert es?').closest('[data-testid="history-item-title"]')).toHaveAttribute('aria-current', 'true');
     expect(history.getAllByTestId('history-item-title')).toHaveLength(60);
     expect(history.getByText('Existing chat 59')).toBeInTheDocument();
     expect(mockedGet.mock.calls.filter(([url]) => url.endsWith('/api/chats'))).toHaveLength(3);
