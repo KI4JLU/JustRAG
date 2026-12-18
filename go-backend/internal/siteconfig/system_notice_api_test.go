@@ -80,6 +80,47 @@ func TestSystemNoticeAPI_SwitchOnAndOff(t *testing.T) {
 	}
 }
 
+func TestSystemNoticeAPI_LegacyPatchPreservesEnglish(t *testing.T) {
+	store := &memStore{values: map[string]*string{}}
+	rec, _ := noticeAPI(t, store, http.MethodPut, `{"titleEn":"Maintenance","textEn":"Unavailable"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save translation: %d %s", rec.Code, rec.Body.String())
+	}
+	rec, state := noticeAPI(t, store, http.MethodPut, `{"enabled":true,"title":"Wartung","text":"Nicht erreichbar"}`)
+	if rec.Code != http.StatusOK || state.TitleEn != "Maintenance" || state.TextEn != "Unavailable" || state.Text != "Nicht erreichbar" {
+		t.Fatalf("legacy update: %d %+v", rec.Code, state)
+	}
+	_, got := noticeAPI(t, store, http.MethodGet, "")
+	if got != state {
+		t.Fatalf("GET %+v differs from PUT answer %+v", got, state)
+	}
+	rec, state = noticeAPI(t, store, http.MethodPut, `{"textEn":""}`)
+	if rec.Code != http.StatusOK || state.TextEn != "" || state.Text != "Nicht erreichbar" {
+		t.Fatalf("clear translation: %d %+v", rec.Code, state)
+	}
+}
+
+func TestSystemNoticeAPI_PersistsBlankCopyAsEmpty(t *testing.T) {
+	store := &memStore{values: map[string]*string{}}
+	body, err := json.Marshal(map[string]string{
+		"title": strings.Repeat(" ", 81), "titleEn": strings.Repeat(" ", 81),
+		"text": strings.Repeat(" ", 1001), "textEn": strings.Repeat(" ", 1001),
+		"linkLabel": strings.Repeat(" ", 81),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := noticeAPI(t, store, http.MethodPut, string(body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, key := range []string{"system_notice_title", "system_notice_title_en", "system_notice_text", "system_notice_text_en", "system_notice_link_label"} {
+		if value := store.values[key]; value == nil || *value != "" {
+			t.Errorf("%s was not persisted as an empty string", key)
+		}
+	}
+}
+
 func TestSystemNoticeAPI_Refusals(t *testing.T) {
 	cases := []struct{ name, body string }{
 		{"empty body", `{}`},
@@ -215,8 +256,8 @@ func TestNoticeSavedHook(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	h.UpdateSystemNotice(rec, httptest.NewRequest(http.MethodPut, "/api/admin/system-notice",
-		strings.NewReader(`{"configs":{"system_notice_text":"Neu"}}`)))
-	if rec.Code != http.StatusOK || len(seen) != 2 || seen[1].Text != "Neu" {
+		strings.NewReader(`{"configs":{"system_notice_text_en":"On Monday","system_notice_title_en":"Maintenance"}}`)))
+	if rec.Code != http.StatusOK || len(seen) != 2 || seen[1].TextEn != "On Monday" || seen[1].TitleEn != "Maintenance" || seen[1].Text != "Wartung am Montag" {
 		t.Fatalf("admin save: code %d, seen %+v", rec.Code, seen)
 	}
 
