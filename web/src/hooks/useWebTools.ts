@@ -212,15 +212,18 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   }, [t, toast]);
 
   // A website fetched again is a new file: an open preview of `shownId`
-  // shows its text from then on. One that cannot be read leaves the old text.
-  const refreshWebsitePreview = useCallback(async (shownId: string, file: FileEntry) => {
+  // shows its text from then on. One that cannot be read leaves the old text
+  // and resolves to false.
+  const refreshWebsitePreview = useCallback(async (shownId: string, file: FileEntry): Promise<boolean> => {
     try {
       const res = await axios.get(`${API_BASE_URL}/api/files/${file.id}/preview`, { responseType: 'text' });
       setPreviewPage(prev => (prev?.websiteId && prev.fileId === shownId
         ? { ...prev, title: file.name, content: res.data, fileId: file.id, origin: file.origin }
         : prev));
+      return true;
     } catch (err: unknown) {
       console.error('Failed to refresh the website preview:', err);
+      return false;
     }
   }, []);
 

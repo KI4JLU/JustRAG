@@ -11,6 +11,10 @@ const MediaPreviewModal = lazy(() => import('../preview/MediaPreviewModal').then
 const TablePreviewDialog = lazy(() => import('../tablePreview/TablePreviewDialog').then(module => ({ default: module.TablePreviewDialog })));
 const WebResultsEditor = lazy(() => import('../sources/WebResultsEditor').then(module => ({ default: module.WebResultsEditor })));
 
+/** A website's new copy that cannot be read is asked for again, for a minute. */
+const COPY_RETRY_MS = 5000;
+const COPY_RETRIES = 12;
+
 export function TopicModals() {
   const { currentKb } = useKbCore();
   const { fileMgmt, webTools, webSources, syncingWebSourceIds, syncWebSourceNow } = useKbData();
@@ -33,7 +37,15 @@ export function TopicModals() {
   const newCopy = showPreviewModal && shownId && websitePage && websitePage.id !== shownId ? websitePage : undefined;
   const newCopyId = newCopy?.id;
   useEffect(() => {
-    if (newCopy && shownId) void refreshWebsitePreview(shownId, newCopy);
+    if (!newCopy || !shownId) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const read = async (retries: number) => {
+      const shown = await refreshWebsitePreview(shownId, newCopy);
+      if (!shown && !stopped && retries > 0) timer = setTimeout(() => void read(retries - 1), COPY_RETRY_MS);
+    };
+    void read(COPY_RETRIES);
+    return () => { stopped = true; clearTimeout(timer); };
     // The list is polled: only another copy is read, not the same one in a new list.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newCopyId, shownId, refreshWebsitePreview]);

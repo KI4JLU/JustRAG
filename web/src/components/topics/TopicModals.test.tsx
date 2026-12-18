@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TopicModals } from './TopicModals';
 
@@ -23,7 +23,7 @@ let files: { id: string; webSourceId?: string; createdAt?: string }[] = [];
 let webSources: { id: string; status: string; lastSyncedAt: string; pageCount: number }[] = [];
 let syncingWebSourceIds = new Set<string>();
 let previewPage: { fileId: string; title: string; content: string; websiteId?: string } | null = null;
-const refreshWebsitePreview = vi.fn();
+const refreshWebsitePreview = vi.fn(async () => true);
 const syncWebSourceNow = vi.fn();
 let pdfPreview: { fileId: string; fileName: string; page: number; downloadPath?: string } | null = null;
 
@@ -125,5 +125,34 @@ describe('TopicModals — a website preview follows its source', () => {
         files = [{ ...fresh }];
         rerender(<TopicModals />);
         expect(refreshWebsitePreview.mock.calls).toEqual([['p1', expect.objectContaining({ id: 'p2' })]]);
+    });
+
+    it('reads the new copy again when it could not be read, until the preview closes', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+            files = [{ ...page, id: 'p2' }];
+            refreshWebsitePreview.mockResolvedValueOnce(false);
+            const { rerender } = render(<TopicModals />);
+            await shown();
+            expect(refreshWebsitePreview).toHaveBeenCalledTimes(1);
+            await tick(5100);
+            expect(refreshWebsitePreview).toHaveBeenCalledTimes(2);
+            // Read now: not asked for again.
+            await tick(20_000);
+            expect(refreshWebsitePreview).toHaveBeenCalledTimes(2);
+
+            files = [{ ...page, id: 'p3' }];
+            refreshWebsitePreview.mockResolvedValueOnce(false);
+            rerender(<TopicModals />);
+            await tick(100);
+            expect(refreshWebsitePreview).toHaveBeenCalledTimes(3);
+            previewPage = null;
+            rerender(<TopicModals />);
+            await tick(20_000);
+            expect(refreshWebsitePreview).toHaveBeenCalledTimes(3);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
