@@ -70,3 +70,8 @@ func StubPageForTest(status int, served, text string) (restore func()) {
 	}
 	return func() { validateURL, fetchPage = oldV, oldP }
 }
+
+// FetchSyncPageForTest is the web source sync's page fetch.
+func FetchSyncPageForTest(ctx context.Context, addr string) (*WebPage, error) {
+	return fetchSyncPage(ctx, nil, addr)
+}

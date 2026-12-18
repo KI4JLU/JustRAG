@@ -89,3 +89,27 @@ func TestFetchURL_RefusedAddressTellsNothingInternal(t *testing.T) {
 		})
 	}
 }
+
+// Oracle: a sync must not replace a stored page with what adding the address
+// would refuse, such as a PDF whose bytes read as text.
+func TestFetchSyncPage_RefusesWhatIsNoPage(t *testing.T) {
+	cases := []struct {
+		name, served, text string
+		status             int
+		ok                 bool
+	}{
+		{"page", "text/html", "Hello", 200, true},
+		{"pdf", "application/pdf", "%PDF garbage", 200, false},
+		{"not found", "text/html", "Not found", 404, false},
+		{"page stored as html", "text/html", "", 200, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer files.StubPageForTest(tc.status, tc.served, tc.text)()
+			page, err := files.FetchSyncPageForTest(t.Context(), "https://example.com/page")
+			if (err == nil) != tc.ok || (page != nil) != tc.ok {
+				t.Errorf("page = %v, err = %v, want ok = %v", page, err, tc.ok)
+			}
+		})
+	}
+}
