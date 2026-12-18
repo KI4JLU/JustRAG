@@ -2,7 +2,8 @@ import { ArrowUp, Check, ClipboardList, Gauge, Home, SquareMenu } from 'lucide-r
 import { AgentChatDetails } from './AgentChatDetails';
 import { ChromeSheet } from '../shell/ChromeSheet';
 import { approvalKey } from '../../chatTurns/agent';
-import { ComposerTextarea } from './ComposerDraftControls';
+import { AgentSkillMenu, SkillMenuTextarea } from './AgentSkillMenu';
+import { useSkillPicker } from '../../hooks/useSkillPicker';
 import { AgentComposerForm } from './AgentComposerForm';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
@@ -92,17 +93,20 @@ function AgentDraftSubmit({ draft, disabled }: { draft: ComposerDraft; disabled:
   </PromptInputSubmit>;
 }
 
-function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: { chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
+function AgentComposer({ agentId, chat, paused, limited, contextIndicator, menuItems }: { agentId: string; chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
   const { t } = useTheme();
   const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
   const locked = paused || !!limited || chatLoadFailed;
   // At its step limit the chat stays readable and the composer stays in place, switched off.
   const placeholder = t(limited ? 'agentChatPaused' : paused ? WORK_STATE_KEY.waiting : 'agentPrompt');
   const { notch, observeNotch } = useComposerNotch();
+  const picker = useSkillPicker(agentId, draft, locked, textareaRef);
   // Laid out like the topic chat's composer: controls in the bottom corners, the text between them.
   return (
-    <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')} menuItems={menuItems}>
-      <ComposerTextarea id="chat-message-input" ref={textareaRef} draft={draft} className="px-4 text-base leading-normal"
+    <AgentSkillMenu picker={picker}>
+    <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')} leading={picker.chipNode} onMenuCloseAutoFocus={picker.onMenuCloseAutoFocus}
+      menuItems={<>{picker.menuItem}{menuItems}</>}>
+      <SkillMenuTextarea id="chat-message-input" ref={textareaRef} draft={draft} picker={picker} className="px-4 text-base leading-normal"
         aria-label={t('agentPrompt')} aria-description={paused || limited ? placeholder : undefined} placeholder={placeholder} disabled={locked}
         enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240} />
       <InputGroupAddon align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
@@ -112,6 +116,7 @@ function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: {
           <AgentDraftSubmit draft={draft} disabled={locked || loading} />}
       </InputGroupAddon>
     </AgentComposerForm>
+    </AgentSkillMenu>
   );
 }
 
@@ -320,7 +325,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
           {kb && kbRequiresJoin(kb) ? <TopicNotJoinedNotice agent={agent.name} onJoin={() => onJoinTopic(kb.id)} />
             : kbChatReadOnly(kb ?? null) ? <TopicWithdrawnNotice agent={agent.name} />
             : <TopicReleasedNotice kb={entry?.kbId ? kb : undefined} messages={chat.messages} />}
-          <AgentComposer chat={chat} paused={paused} limited={limited} contextIndicator={contextIndicator}
+          <AgentComposer agentId={agent.id} chat={chat} paused={paused} limited={limited} contextIndicator={contextIndicator}
             menuItems={entry?.kbId ? undefined : <PromptInputActionMenuItem role="menuitemcheckbox" aria-checked={!!kb} selected={!!kb}
               disabled={chat.loading || paused}
               // After the menu's own close: Radix hands focus back to the trigger first, then the dialog takes it.
