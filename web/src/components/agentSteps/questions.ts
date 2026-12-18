@@ -1,4 +1,4 @@
-import type { SurfaceAction } from '../../chatTurns/agent';
+import { trimText } from '../agentQuestion/questionForm';
 import type { Step, StepStatus } from './buildSteps';
 
 /** The tool the agent asks the user with (Claude's AskUserQuestion). */
@@ -7,9 +7,6 @@ export const ASK_TOOL = 'AskUserQuestion';
 // The server's bounds (agentchat_question.go).
 const MAX_QUESTIONS = 4;
 const MAX_QUESTION_RUNES = 500;
-
-/** Trimmed as Go's strings.TrimSpace does (Unicode White_Space). */
-const trimText = (text: string) => text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
 
 /** The question texts of a call's arguments, as the stored step has them (questionTexts on the server). */
 export function parseQuestionTexts(raw: string): string[] | undefined {
@@ -23,17 +20,6 @@ export function parseQuestionTexts(raw: string): string[] | undefined {
         return text ? [Array.from(text).slice(0, MAX_QUESTION_RUNES).join('')] : [];
     });
     return texts.length ? texts : undefined;
-}
-
-/**
- * The answers an answered card sends, by question, as the server will store
- * them (checkAnswers in agentchat_question.go); undefined when it was skipped.
- */
-export function sentAnswers(questions: string[], { action }: SurfaceAction): Record<string, string> | undefined {
-    if (action.name !== 'answer') return undefined;
-    const list = Array.isArray(action.context.answers) ? action.context.answers as { selected?: string[]; other?: string }[] : [];
-    return Object.fromEntries(questions.map((question, i) =>
-        [question, [...(list[i]?.selected ?? []), trimText(list[i]?.other ?? '')].filter(Boolean).join(', ')]));
 }
 
 /** The answers in a call's result, undefined when the user skipped. */
@@ -51,7 +37,7 @@ export function parseAnswers(content: unknown): Record<string, string> | undefin
 
 /**
  * A question's row for its status: the answers in the line, each with its
- * question in the detail. While it waits the request card shows the questions;
+ * question in the detail. While it waits the composer's drawer shows the questions;
  * one nobody answered (read-only, expired) lists them.
  */
 export function askRow(t: (key: string) => string, step: Step, status: StepStatus): Partial<Step> {

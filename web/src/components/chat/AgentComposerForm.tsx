@@ -15,6 +15,8 @@ import { ChatAttachmentUploadError, toMessageAttachments, uploadChatAttachment, 
 interface Props {
   chat: ReturnType<typeof useChat>;
   locked: boolean;
+  /** The + menu and dropping files only (an open question keeps the text field). */
+  attachLocked?: boolean;
   /** Measures the + group for the textarea's notch (useComposerNotch). */
   actionsRef: (el: HTMLDivElement | null) => void | (() => void);
   /** Further entries of the + menu, below „attach files" (the topic). */
@@ -23,6 +25,8 @@ interface Props {
   leading?: ReactNode;
   /** Where the focus goes when the + menu closes (default: back to its button). */
   onMenuCloseAutoFocus?: (event: Event) => void;
+  /** While the agent's question is open the submit answers it (the drawer's next or send) instead of sending a message. */
+  onAnswer?: () => void;
   children: ReactNode;
 }
 
@@ -64,7 +68,7 @@ function AttachButton({ locked, attachmentsRef, confirm, menuItems, onMenuCloseA
   </PromptInputActionMenu>;
 }
 
-export function AgentComposerForm({ chat, locked, actionsRef, menuItems, leading, onMenuCloseAutoFocus, children }: Props) {
+export function AgentComposerForm({ chat, locked, attachLocked = locked, actionsRef, menuItems, leading, onMenuCloseAutoFocus, onAnswer, children }: Props) {
   const { t, language } = useTheme();
   const { user } = useAuth();
   const notice = useUploadStorageNotice(user.id, 'agent');
@@ -76,11 +80,20 @@ export function AgentComposerForm({ chat, locked, actionsRef, menuItems, leading
   const sending = useRef(false);
   const [uploading, setUploading] = useState<ReadonlySet<string>>();
   return <PromptInput multiple dropLabel={t('agentAttachFiles')} aria-disabled={locked}
-    onDropCapture={e => { if (locked) { e.preventDefault(); e.stopPropagation(); } }}
-    onSubmitCapture={e => submitted.current.set(e.nativeEvent, {
+    onDropCapture={e => { if (attachLocked) { e.preventDefault(); e.stopPropagation(); } }}
+    onSubmitCapture={e => {
+      // An answer never goes through PromptInput: it would wait for the draft's files and then clear them.
+      if (onAnswer) {
+        e.preventDefault();
+        e.stopPropagation();
+        onAnswer();
+        return;
+      }
+      submitted.current.set(e.nativeEvent, {
       // The draft, not the field: the field leaves out a chosen skill's `/<command> `.
       revision: draft.getRevision(), ids: currentFiles.current?.files.map(file => file.id) ?? [], text: draft.get(),
-    })}
+      });
+    }}
     onSubmit={async (message, event) => {
       const submission = submitted.current.get(event.nativeEvent);
       if (locked || chat.loading || sending.current || !currentFiles.current || !submission || !submission.text.trim()
@@ -122,7 +135,7 @@ export function AgentComposerForm({ chat, locked, actionsRef, menuItems, leading
     }}>
     <AttachmentRow leading={leading} uploading={uploading} />
     <InputGroupAddon align="inline-start" ref={actionsRef} className="absolute bottom-1 left-3 p-0">
-      <AttachButton locked={locked} attachmentsRef={currentFiles} confirm={notice.confirm} menuItems={menuItems} onMenuCloseAutoFocus={onMenuCloseAutoFocus} />
+      <AttachButton locked={attachLocked} attachmentsRef={currentFiles} confirm={notice.confirm} menuItems={menuItems} onMenuCloseAutoFocus={onMenuCloseAutoFocus} />
     </InputGroupAddon>
     {children}
   </PromptInput>;
