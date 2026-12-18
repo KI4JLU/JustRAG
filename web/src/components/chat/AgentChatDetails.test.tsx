@@ -1,56 +1,94 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { KnowledgeBase, Message } from '../../types';
+import type { KnowledgeBase, Message, MessageAttachment, TrajectoryEvent } from '../../types';
+import { FilePanelContext } from '../../contexts/FilePanelContext';
 import { AgentChatDetails } from './AgentChatDetails';
-import { chatCapabilities } from './chatCapabilities';
+import { chatSkills, chatSubagents } from './chatCapabilities';
 
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (key: string) => key, language: 'de' }) }));
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ error: vi.fn() }) }));
 
 const hash = '0123456789abcdef0123';
-const messages = [
-  { role: 'user', content: 'Frage', createdAt: '2026-12-02T04:20:00Z' },
-  { role: 'ai', content: 'Antwort', createdAt: '2026-12-02T04:21:00Z' },
-] as unknown as Message[];
-const toolUse = [{ name: 'kb_search', count: 2 }, { name: 'code_exec', count: 1 }, { name: `delegate_fristen_${hash}`, count: 1 }, { name: `mcp_wiki_${hash}`, count: 1 }];
+const call = (id: string, reason: string, query?: string): TrajectoryEvent => ({ stage: 'decision', decision: 'agent_tool_call', reason, tool_call_id: id, query } as TrajectoryEvent);
+const result = (id: string, failed = false): TrajectoryEvent => ({ stage: 'decision', decision: failed ? 'agent_tool_call_failed' : 'agent_tool_call_result', tool_call_id: id } as TrajectoryEvent);
+const answer = (trajectory: TrajectoryEvent[], attachments?: MessageAttachment[]) => ({ role: 'ai', content: 'Antwort', trajectory, attachments }) as unknown as Message;
+const question = { role: 'user', content: 'Frage' } as unknown as Message;
+const ask = (content: string) => ({ role: 'user', content }) as unknown as Message;
+const skill = (name: string): TrajectoryEvent => ({ stage: 'agent_skill_load', query: name } as TrajectoryEvent);
+const file = (name: string, mime = 'text/markdown') => ({ userFileId: `id-${name}`, name, mime, size: 10 }) as unknown as MessageAttachment;
 
-describe('chatCapabilities', () => {
-  it('splits the tool responses into tools and subagents by name', () => {
-    expect(chatCapabilities(toolUse)).toEqual({
-      tools: [{ name: 'kb_search', count: 2 }, { name: 'code_exec', count: 1 }, { name: 'wiki', count: 1 }],
-      subagents: [{ name: 'fristen', count: 1, running: false }],
-    });
+describe('chatSkills', () => {
+  it('lists the loaded skills once per answer, in the order first loaded; a command alone loads none', () => {
+    expect(chatSkills([
+      ask('/writing-skills was macht der Skill?'), answer([skill('writing-skills'), skill('pdf'), skill('pdf')]),
+      ask('/nonexistent erkläre das'), answer([]),
+      question, answer([skill('pdf')]),
+    ])).toEqual([{ name: 'writing-skills', count: 1 }, { name: 'pdf', count: 2 }]);
+  });
+});
+
+describe('chatSubagents', () => {
+  const messages = [
+    question,
+    answer([call('a', 'Agent', 'Security architecture'), call('b', `delegate_fristen_${hash}`), result('a'), result('b', true), call('c', 'Agent')]),
+    question,
+    // A subagent's own step carries its call as parent: it is no run of its own.
+    answer([call('d', 'Agent', 'Privacy provider'), { ...call('x', 'Agent', 'nested'), parent_call_id: 'd' }]),
+  ];
+
+  it('lists one run per call with its outcome, by description or plugin name', () => {
+    expect(chatSubagents(messages, 'settled')).toEqual([
+      { id: 'a', tool: 'Agent', name: 'Security architecture', state: 'done' },
+      { id: 'b', tool: `delegate_fristen_${hash}`, name: 'fristen', state: 'failed' },
+      { id: 'c', tool: 'Agent', name: '', state: 'stopped' },
+      { id: 'd', tool: 'Agent', name: 'Privacy provider', state: 'stopped' },
+    ]);
   });
 
-  it('marks the subagent of the answer being written as running', () => {
-    expect(chatCapabilities(toolUse, { kind: 'subagent', name: 'plan' }).subagents[1]).toEqual({ name: 'plan', count: 0, running: true });
-    expect(chatCapabilities(toolUse, { kind: 'subagent', name: 'fristen' }).subagents).toEqual([{ name: 'fristen', count: 1, running: true }]);
+  it('marks an open call of the answer being written as running or waiting, older ones as stopped', () => {
+    expect(chatSubagents(messages, 'answering').map(run => run.state)).toEqual(['done', 'failed', 'stopped', 'running']);
+    expect(chatSubagents(messages, 'waiting').at(-1)?.state).toBe('waiting');
+    // A newer question after it: that answer is over, whatever the turn does.
+    expect(chatSubagents([...messages, question], 'answering').at(-1)?.state).toBe('stopped');
   });
 });
 
 describe('AgentChatDetails', () => {
   const row = (title: string) => screen.getByText(title).closest('li')!;
 
-  it('shows an unstarted chat without resources, subagents or tools', () => {
-    render(<AgentChatDetails agentName="Atlas Agent" status="idle" messages={[]} />);
-    expect(within(row('detailsAgent')).getByText('Atlas Agent')).toBeInTheDocument();
-    expect(within(row('detailsMessages')).getByText('0')).toBeInTheDocument();
-    expect(within(row('detailsStarted')).getByText('–')).toBeInTheDocument();
-    expect(screen.getByText('detailsStatusIdle')).toBeInTheDocument();
-    expect(screen.getByText('detailsNoResources')).toBeInTheDocument();
-    expect(screen.queryByText('detailsSubagents')).toBeNull();
-    expect(screen.queryByText('detailsTools')).toBeNull();
+  it('shows the four sections empty with a count of 0, resources first', () => {
+    render(<AgentChatDetails status="idle" messages={[]} />);
+    expect(screen.queryByText('detailsStatus')).toBeNull();
+    expect(screen.getByText('detailsResources')).toBeInTheDocument();
+    // An empty section is its heading with a count of 0, no empty text.
+    expect(screen.getAllByText('0')).toHaveLength(4);
+    expect(document.querySelector('[data-slot="sidebar-section-empty"]')).toBeNull();
+    const order = ['detailsResources', 'detailsResults', 'detailsSubagents', 'detailsSkills'].map(label => screen.getByText(label));
+    for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('lists the bound topic, the subagents and the tools with their counts', () => {
+  it('lists the generated files, the subagents with their state, the topic and the skills', () => {
     const kb = { id: 'kb', name: 'Prüfungsordnungen', visibility: 'private', memberCount: 4, fileCount: 12, myRole: 'view' } as unknown as KnowledgeBase;
-    render(<AgentChatDetails agentName="Atlas Agent" status="answering" messages={messages} startedAt="2026-12-02T04:20:00Z" kb={kb} toolUse={toolUse} />);
-    expect(screen.getByText('workStateWorking')).toBeInTheDocument();
+    const messages = [ask('/writing-skills los'), answer([skill('writing-skills'), call('a', 'Agent', 'Security architecture'), result('a'), call('b', 'Agent', 'Plan')], [file('Handoff.md')])];
+    render(<AgentChatDetails status="answering" messages={messages} kb={kb} />);
+    expect(row('Handoff.md').querySelector('svg.lucide-file-type')).not.toBeNull();
+    expect(within(row('Security architecture')).getByRole('img', { name: 'detailsSubagentDone' })).toBeInTheDocument();
+    expect(within(row('Plan')).getByText('detailsSubagentRunning')).toHaveClass('sr-only');
     expect(screen.getByText('Prüfungsordnungen')).toBeInTheDocument();
     expect(within(row('detailsScope')).getByText('detailsScopeShared')).toBeInTheDocument();
-    expect(within(row('detailsDocuments')).getByText('12')).toBeInTheDocument();
     expect(within(row('detailsAccess')).getByText('detailsAccessRead')).toBeInTheDocument();
-    expect(screen.getByText('fristen')).toBeInTheDocument();
-    expect(within(row('verbKbSearch')).getByText('×2')).toBeInTheDocument();
-    expect(within(row('wiki')).getByText('×1')).toBeInTheDocument();
+    expect(row('writing-skills')).toBeInTheDocument();
+  });
+
+  it('opens a result beside the chat and makes room', () => {
+    const open = vi.fn();
+    const opened = vi.fn();
+    const report = file('Bericht.md');
+    render(<FilePanelContext.Provider value={{ openFile: null, open }}>
+      <AgentChatDetails status="ready" messages={[answer([], [report])]} onFileOpened={opened} />
+    </FilePanelContext.Provider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Bericht.md' }));
+    expect(open).toHaveBeenCalledWith(report);
+    expect(opened).toHaveBeenCalled();
   });
 });

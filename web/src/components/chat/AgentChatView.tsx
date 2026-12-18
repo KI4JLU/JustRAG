@@ -398,7 +398,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
           )}
       </ChatStage>
       <ChromeSheet wide label={t('detailsTitle')} title={t('detailsTitle')} openLabel={t('detailsOpen')} closeLabel={t('detailsClose')} icon={detailsIcon}>
-        {() => <AgentChatDetails agentName={agent.name} messages={chat.messages} startedAt={entry?.createdAt} kb={kb} toolUse={context.snapshot?.toolUse}
+        {({ close }) => <AgentChatDetails messages={chat.messages} kb={kb} onFileOpened={close}
           status={!entry && !chat.messages.length ? 'idle' : limited ? 'limit' : readOnly ? 'readOnly' : paused ? 'waiting' :
             chat.loading || marker?.turn?.status === 'running' ? 'answering' : 'ready'} />}
       </ChromeSheet>
