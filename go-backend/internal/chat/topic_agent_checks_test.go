@@ -210,7 +210,7 @@ func TestAmountFromEarlierSourceNotFlagged(t *testing.T) {
 		{"in an earlier source", earlierTurn("Siehe Bescheid [1].", `[{"index":1,"fileName":"bescheid.pdf","fileId":"f9","content":"Zuschuss: 1.234,50 €"}]`), false},
 		{"only in the earlier answer", earlierTurn("Es waren 1.234,50 €.", `[{"index":1,"fileName":"bescheid.pdf","fileId":"f9","content":"Zuschuss"}]`), true},
 	} {
-		tw, _, _ := questionWiring(t, topicWiringOpts{store: c.store}, agentTextTurn("Der Zuschuss betrug 1.234,50 €."))
+		tw, _, _ := questionWiring(t, topicWiringOpts{store: c.store}, agentTextTurn("Der Zuschuss betrug 1.234,50 € [1]."))
 		out := tw.send(t, sendMessageRequest{Message: simpleQuestion, ParentMessageID: parityParent})
 		if got := strings.Contains(out, numberNoteDE); got != c.want {
 			t.Errorf("%s: flagged = %v, want %v:\n%s", c.name, got, c.want, out)
@@ -250,7 +250,7 @@ func TestNamedAmountsAreEvidence(t *testing.T) {
 		{name: "context line", prefix: "Abschnitt zur Grenze von 1.500 €", answer: named},
 		{name: "nowhere", answer: named, note: "1.500 €"},
 		{name: "earlier answer", store: asked("Was gilt?", "Erlaubt sind 1.500 €."), answer: named, note: "1.500 €"},
-		{name: "wrong sum", question: "Ich habe 100 € und 200 € ausgegeben, wie viel ist das?", answer: "100 € und 200 € sind 350 €.", note: "350 €"},
+		{name: "wrong sum", question: "Ich habe 100 € und 200 € ausgegeben, wie viel ist das?", answer: "100 € und 200 € sind 350 € [1].", note: "350 €"},
 		// A bare number is no amount, as in every source.
 		{name: "year", question: "Was galt 1500?", answer: named, note: "1.500 €"},
 	} {
@@ -561,7 +561,7 @@ func TestQuestionTurnChecksHideSources(t *testing.T) {
 // and for the judges; a number that only its SQL names is not for the former.
 func TestSpreadsheetResultIsEvidence(t *testing.T) {
 	tw, _, _ := questionWiring(t, topicWiringOpts{settings: map[string]*string{factcheckKey: strPtr("true"), "chat_tabular_query_enabled": strPtr("true")}},
-		agentTextTurn("Es sind 41.267,42 €, die Grenze ist 777,77 €."))
+		agentTextTurn("Es sind 41.267,42 €, die Grenze ist 777,77 € [1]."))
 	gen := &fakeGen{steps: []genStep{{prop: sqlProp(`SELECT summe FROM tabular.gebaeude WHERE summe > 777.77 LIMIT 5`)}}}
 	ex := &fakeExec{results: []execStep{{res: &sqlexec.Result{
 		Columns: []string{"summe"}, Rows: []map[string]any{{"summe": 41267.420000000006}}, RowCount: 1}}}}
@@ -598,7 +598,7 @@ func TestSpreadsheetCellTypes(t *testing.T) {
 		{true, "1,00 €", false},
 		{nil, "0,00 €", false},
 	} {
-		tw, _, _ := questionWiring(t, topicWiringOpts{settings: map[string]*string{"chat_tabular_query_enabled": strPtr("true")}}, agentTextTurn("Es sind "+c.amount+"."))
+		tw, _, _ := questionWiring(t, topicWiringOpts{settings: map[string]*string{"chat_tabular_query_enabled": strPtr("true")}}, agentTextTurn("Es sind "+c.amount+" [1]."))
 		gen := &fakeGen{steps: []genStep{{prop: sqlProp(`SELECT a, b FROM tabular.gebaeude LIMIT 5`)}}}
 		ex := &fakeExec{results: []execStep{{res: &sqlexec.Result{
 			Columns: []string{"a", "b"}, Rows: []map[string]any{{"a": c.cell, "b": "x"}}, RowCount: 1}}}}

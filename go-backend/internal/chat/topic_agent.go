@@ -284,6 +284,24 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	respText := false // the current model response wrote anything
 	respReal := false // the current model response wrote more than whitespace
 	separate := false // a blank line is owed before the next text
+	// deferred is a short reply without a citation, held back instead of
+	// shown: it may be a note, not an answer (see below).
+	deferred := ""
+	retryWrote := false // the final retry wrote text
+	// A model may answer, call a tool to check, and then write the same answer
+	// again. shown is what the current response showed; lastShown is the text
+	// the last response that showed any wrote. The next response is held while
+	// it repeats lastShown (echo); only what follows the repeat is shown. One
+	// that departs from it is held until it is topicAgentPreambleLimit runes
+	// long: if its start does not resemble lastShown (similarStart) it streams
+	// from there; else it is held to its end and dropped when it adds nothing
+	// to the shown answer (addsNothing), shown whole otherwise.
+	var guard repeatGuard
+	repeated := false      // the current response repeated the shown text
+	retryRepeated := false // the final retry repeated the shown answer
+	// closeShown ends what the current response showed. Also called for a cut
+	// response, which has no final event.
+	closeShown := func() { guard.next(respReal, repeated, p.Questions) }
 	write := func(text string) {
 		if p.Questions && !respReal {
 			// Nothing shows before the first word of a reply, so one that is
@@ -299,7 +317,9 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		respText = true
 		if strings.TrimSpace(text) != "" {
 			wrote, respReal = true, true
+			retryWrote = retryWrote || retrying
 		}
+		guard.shown.WriteString(text)
 		content(text)
 	}
 	// A question turn holds the start of each response back (see
@@ -307,11 +327,15 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	var held strings.Builder
 	heldRunes := 0
 	released := false // the current response passed the limit and streams
-	endHold := func(keep bool) {
-		text := held.String()
+	// takeHeld empties the hold and returns its text and its length in runes.
+	takeHeld := func() (string, int) {
+		text, n := held.String(), heldRunes
 		held.Reset()
-		n := heldRunes
 		heldRunes, released = 0, false
+		return text, n
+	}
+	endHold := func(keep bool) {
+		text, n := takeHeld()
 		if keep && text != "" {
 			write(text)
 		} else if text != "" {
@@ -319,6 +343,14 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		}
 	}
 	emit := func(text string) {
+		if guard.on {
+			out, pass, rep := guard.feed(text)
+			repeated = repeated || rep
+			if !pass {
+				return
+			}
+			text = out
+		}
 		// The final retry writes at once: its calls are ignored, so its text
 		// is the answer.
 		if !p.Questions || released || retrying {
@@ -339,6 +371,22 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			write(text)
 		}
 	}
+	// settleEcho decides on what a response held as a possible repeat, at its
+	// end or when it was cut in a tool call: a repeat, or a rewrite that adds
+	// nothing, shows nothing new; anything else is shown.
+	settleEcho := func() {
+		got, outcome := guard.settle()
+		switch outcome {
+		case echoRewrite:
+			logctx.From(ctx).Info("chat.topic_agent.rewrite_dropped", "chat_id", p.ChatID, "kb_id", p.KbID,
+				"runes", utf8.RuneCountInString(got))
+			repeated = true
+		case echoRepeat:
+			repeated = true
+		case echoShow:
+			emit(got)
+		}
+	}
 	show := func(c *genai.Content, partial bool) {
 		text := answerText(c)
 		if partial {
@@ -353,20 +401,34 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if !streamed && text != "" {
 			emit(text)
 		}
+		if guard.on {
+			settleEcho()
+		}
+		called := hasFunctionCall(c)
 		if p.Questions && !retrying {
 			// Held text that a call follows is a preamble: dropped, it counts
 			// as never written.
-			endHold(!hasFunctionCall(c))
+			// After a repeat, its citations were in the repeated part.
+			if t := held.String(); !called && !repeated && strings.TrimSpace(t) != "" && len(ExtractCitationSpans(t)) == 0 &&
+				(len(p.FirstSources) > 0 || len(run.result().Sources) > 0) {
+				// A last reply that cites nothing although the turn has
+				// sources may be a note ("I have to check first"). It is
+				// not shown yet; the plain retry gets the first word.
+				deferred, _ = takeHeld()
+			} else {
+				endHold(!called)
+			}
 		}
 		// Text written next to tool calls (a preamble) is set off from the
 		// next response's text by a blank line, emitted only before more
 		// text, so never at the start or the end of the answer.
-		called := hasFunctionCall(c)
 		if respText && called {
 			separate = true
 		}
-		answered = respReal && (retrying || !called)
-		streamed, respText, respReal = false, false, false
+		answered = (respReal || repeated) && (retrying || !called)
+		retryRepeated = retryRepeated || (retrying && repeated)
+		closeShown()
+		streamed, respText, respReal, repeated = false, false, false, false
 	}
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
@@ -384,7 +446,12 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	// a preamble before a call that never came whole, or the start of a reply
 	// cut in its answer. The latter is asked again like a cut in a call, as no
 	// half answer is on the screen. A reply cut after it streamed fails.
-	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && held.Len() > 0
+	if p.Questions && repeated && !respReal && !guard.on && held.Len() == 0 && errors.Is(runErr, adkbridge.ErrAnswerCut) {
+		// The response repeated the whole shown answer and was cut after
+		// it, before anything new: the shown answer is the turn's answer.
+		answered, runErr = true, nil
+	}
+	heldCut := errors.Is(runErr, adkbridge.ErrAnswerCut) && (held.Len() > 0 || guard.held())
 	endHold(runErr == nil)
 	// Only on a question turn. A reply cut in its answer once that was shown is
 	// not asked for again: a second answer would follow half of the first.
@@ -392,13 +459,17 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if cut {
 		// The cut reply had no final response to close what it wrote.
 		separate = separate || respReal
-		answered, streamed, respText, respReal = false, false, false, false
+		closeShown()
+		answered, streamed, respText, respReal, repeated = false, false, false, false, false
 	}
 	// The run ended without an answer (an empty last response, one that still
 	// called a tool past the budget, or one that was cut): ask once more,
 	// without tools. The model is called directly, so this can neither run a
-	// tool nor loop.
-	if !answered && (runErr == nil || cut || errors.Is(runErr, errTopicAgentStepLimit)) {
+	// tool nor loop. A held uncited reply is asked again only while the turn is
+	// alive and the run went well.
+	retried := false
+	if !answered && (runErr == nil || cut || errors.Is(runErr, errTopicAgentStepLimit)) &&
+		(deferred == "" || (ctx.Err() == nil && runErr == nil)) {
 		req := run.finalRetry(ctx)
 		if req != nil && p.Questions {
 			req = run.plainRetry(ctx, p, instruction, genConfig)
@@ -406,7 +477,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if req != nil {
 			logctx.From(ctx).Warn("chat.topic_agent.no_answer_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
 				"steps", run.result().Steps, "step_limit", errors.Is(runErr, errTopicAgentStepLimit), "cut", cut, "preamble", wrote)
-			retrying = true
+			retrying, retried = true, true
 			var retryErr error
 			for resp, err := range m.GenerateContent(runCtx, req, true) {
 				if err != nil {
@@ -419,13 +490,45 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 			}
 			if errors.Is(retryErr, adkbridge.ErrStreamCut) && !errors.Is(retryErr, adkbridge.ErrAnswerCut) {
 				// Without text it counts as empty. With text it was cut in a
-				// tool call, which does not count here.
-				answered, retryErr = respReal, nil
+				// tool call, which does not count here. What it held as a
+				// possible repeat is decided as at the end of a response.
+				if guard.on {
+					settleEcho()
+				}
+				answered, retryErr = respReal || repeated, nil
+				retryRepeated = retryRepeated || repeated
+			} else if repeated && !respReal && !guard.on && errors.Is(retryErr, adkbridge.ErrAnswerCut) {
+				// Cut after it repeated the whole shown answer.
+				answered, retryErr = true, nil
+				retryRepeated = true
 			}
 			if retryErr != nil || answered {
 				runErr = retryErr
 			}
 		}
+	}
+	if deferred != "" {
+		// The retry's answer replaces the held reply. Without one (no text, or
+		// a failure before any text was shown) the held reply is the answer,
+		// as it would have been without the retry, also when the turn's time
+		// ran out meanwhile. A cancelled turn shows nothing more.
+		outcome := "failed"
+		switch {
+		case (retryWrote || retryRepeated) && answered:
+			outcome = "answered"
+		case !retryWrote && !errors.Is(ctx.Err(), context.Canceled):
+			outcome = "kept"
+			write(deferred)
+			answered = true
+			if retried {
+				runErr = nil
+			}
+		}
+		if runErr != nil {
+			outcome = "failed" // the turn ends with an error all the same
+		}
+		logctx.From(ctx).Info("chat.topic_agent.uncited_reply_retry", "chat_id", p.ChatID, "kb_id", p.KbID,
+			"runes", utf8.RuneCountInString(deferred), "outcome", outcome)
 	}
 	res = run.result()
 	if runErr == nil && !answered {
@@ -1060,4 +1163,178 @@ func capTopicAgentOutput(s string) string {
 		return s
 	}
 	return truncatePreview(s, topicAgentOutputCap-len("…"))
+}
+
+// repeatGuard holds back a question turn's response that may repeat or
+// rewrite the text the last response showed (see runTopicAgent).
+type repeatGuard struct {
+	last  string          // what the last response that showed text showed
+	shown strings.Builder // what the current response showed
+	buf   strings.Builder // what it holds as a possible repeat
+	on    bool            // the current response is checked
+	whole bool            // it departed from last
+	keep  bool            // its start resembles last: held to its end
+}
+
+// feed takes text of the current response. It returns the text to pass on
+// (pass false: held) and whether the response repeated all of last.
+func (g *repeatGuard) feed(text string) (out string, pass, repeated bool) {
+	g.buf.WriteString(text)
+	got := strings.TrimLeftFunc(g.buf.String(), unicode.IsSpace)
+	if !g.whole && strings.HasPrefix(g.last, got) {
+		return "", false, false // still the repeat
+	}
+	if rest, ok := strings.CutPrefix(got, g.last); ok && !g.whole {
+		g.on = false
+		g.buf.Reset()
+		return rest, rest != "", true
+	}
+	g.whole = true
+	if g.keep || utf8.RuneCountInString(got) <= topicAgentPreambleLimit {
+		return "", false, false
+	}
+	if g.keep = similarStart(got, g.last); g.keep {
+		return "", false, false // a likely rewrite: held to its end
+	}
+	// Another text: it streams from here on.
+	g.on, g.whole = false, false
+	g.buf.Reset()
+	return got, true, false
+}
+
+type echoOutcome int
+
+const (
+	echoNothing echoOutcome = iota // nothing was held
+	echoRepeat                     // the response ended inside the repeat
+	echoRewrite                    // it rewrote last and adds nothing
+	echoShow                       // it is new: show it
+)
+
+// settle decides on what the response held, at its end or when it was cut in
+// a tool call.
+func (g *repeatGuard) settle() (string, echoOutcome) {
+	got := strings.TrimSpace(g.buf.String())
+	whole := g.whole
+	g.on, g.whole, g.keep = false, false, false
+	g.buf.Reset()
+	switch {
+	case got == "":
+		return "", echoNothing
+	case !whole:
+		return got, echoRepeat
+	case addsNothing(got, g.last):
+		return got, echoRewrite
+	}
+	return got, echoShow
+}
+
+// held reports text held as a possible repeat.
+func (g *repeatGuard) held() bool { return strings.TrimSpace(g.buf.String()) != "" }
+
+// next ends the current response: what it showed becomes last (after last
+// when it repeated it), and the next response of a question turn is checked.
+func (g *repeatGuard) next(showedText, repeated, questions bool) {
+	if t := strings.TrimSpace(g.shown.String()); showedText && t != "" {
+		if repeated {
+			t = g.last + "\n\n" + t
+		}
+		g.last = t
+	}
+	g.shown.Reset()
+	g.buf.Reset()
+	g.whole, g.keep = false, false
+	g.on = questions && g.last != ""
+}
+
+// textWords splits a text into case-folded words of letters and digits.
+func textWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
+// similarStartShare is the share of words the start of a response must have
+// in common with as long a start of the shown answer to be held as a likely
+// rewrite. Measured on real turns: rewrites start with 0.7–1.0, other texts
+// mostly below 0.6.
+const similarStartShare = 0.6
+
+// similarStart reports whether got starts like shown: the Dice coefficient of
+// the word counts of got and of the start of shown with as many runes.
+func similarStart(got, shown string) bool {
+	if r := []rune(shown); len(r) > utf8.RuneCountInString(got) {
+		shown = string(r[:utf8.RuneCountInString(got)])
+	}
+	count := func(ws []string) map[string]int {
+		m := map[string]int{}
+		for _, w := range ws {
+			m[w]++
+		}
+		return m
+	}
+	a, b := count(textWords(got)), count(textWords(shown))
+	total, common := 0, 0
+	for w, n := range a {
+		total += n
+		common += min(n, b[w])
+	}
+	for _, n := range b {
+		total += n
+	}
+	return total > 0 && float64(2*common) >= similarStartShare*float64(total)
+}
+
+// addsNewShare is the share of new words up to which a rewrite adds nothing.
+// Measured on real turns: rewrites of a shown answer have 0–0.14.
+const addsNewShare = 0.15
+
+// addsNothingMaxNewRunes is the longest new word a rewrite may bring and still
+// add nothing: short words such as „im", „zu", „am". A longer one
+// („unzulässig", „Dekanat") may carry a correction, so the rewrite is shown.
+// On real turns this still dropped 13 of 17 rewrites of a shown answer.
+const addsNothingMaxNewRunes = 3
+
+// negations turn a statement around; a rewrite that puts one next to another
+// word than the shown text did may correct it.
+var negations = map[string]bool{
+	"nicht": true, "kein": true, "keine": true, "keinen": true, "keinem": true, "keiner": true, "keines": true,
+	"nie": true, "niemals": true, "nein": true, "ohne": true,
+	"not": true, "no": true, "never": true, "none": true, "without": true,
+}
+
+// addsNothing reports whether got adds nothing to shown: it has no word with a
+// digit (a figure, a date, a citation) and no word longer than
+// addsNothingMaxNewRunes that shown lacks, no negation next to another word
+// than in shown, and at most addsNewShare of its words are not in shown. A
+// rewrite that corrects or adds a figure or a content word, or negates a
+// statement, is therefore shown. One that only swaps words shown already has
+// (before / after) is not told apart.
+func addsNothing(got, shown string) bool {
+	known := map[string]bool{}
+	shownWords := textWords(shown)
+	pairs := map[[2]string]bool{}
+	for i, w := range shownWords {
+		known[w] = true
+		if i > 0 {
+			pairs[[2]string{shownWords[i-1], w}] = true
+		}
+	}
+	words := textWords(got)
+	for i := 1; i < len(words); i++ {
+		if pair := [2]string{words[i-1], words[i]}; !pairs[pair] && (negations[pair[0]] || negations[pair[1]]) {
+			return false
+		}
+	}
+	novel := 0
+	for _, w := range words {
+		if known[w] {
+			continue
+		}
+		if strings.ContainsFunc(w, unicode.IsDigit) || utf8.RuneCountInString(w) > addsNothingMaxNewRunes {
+			return false
+		}
+		novel++
+	}
+	return len(words) > 0 && float64(novel) <= addsNewShare*float64(len(words))
 }

@@ -1,10 +1,10 @@
 package eval
 
 import (
-	"errors"
+	"io"
 	"os"
 	"path/filepath"
-	"syscall"
+	"strings"
 	"testing"
 )
 
@@ -77,29 +77,45 @@ func TestWritePrivateFileRefusesWhatIsNoRegularFile(t *testing.T) {
 	}
 }
 
-// A directory that takes no temp file (read-only, or a file bind-mounted
-// into it) still gets the report: the existing file is rewritten in place.
+// Somebody who has the old, readable file open must not see the new report.
+func TestWritePrivateFileIsNotSeenThroughAnOpenFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "out.json")
+	if err := os.WriteFile(p, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := WritePrivateFile(p, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(r); string(b) != "old" {
+		t.Errorf("the open file shows %q", b)
+	}
+}
+
+// A directory that takes no temp file is refused, at the start of a run
+// already, and the old report stays.
 func TestWritePrivateFileInReadOnlyDir(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
 	}
 	dir := t.TempDir()
 	p := filepath.Join(dir, "out.json")
-	if err := os.WriteFile(p, []byte("a longer old content"), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(dir, 0o700) //nolint:errcheck
-	if err := WritePrivateFile(p, []byte("new")); err != nil {
-		t.Fatal(err)
+	if CheckWritable(p) == nil || WritePrivateFile(p, []byte("new")) == nil {
+		t.Error("a read-only directory was accepted")
 	}
-	if b, _ := os.ReadFile(p); string(b) != "new" {
+	if b, _ := os.ReadFile(p); string(b) != "old" {
 		t.Errorf("content = %q", b)
-	}
-	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
-		t.Errorf("mode = %v", fi.Mode().Perm())
 	}
 }
 
@@ -126,18 +142,20 @@ func TestCheckWritable(t *testing.T) {
 	}
 }
 
-// Only a directory that allows no temp file or rename leads to a rewrite in
-// place, which truncates the old report; a full disk must not.
-func TestOnlyAMissingTempFileRewritesInPlace(t *testing.T) {
-	for err, want := range map[error]bool{
-		syscall.EACCES: true, syscall.EPERM: true, syscall.EROFS: true, syscall.EBUSY: true,
-		syscall.ENOSPC: false, syscall.EDQUOT: false, syscall.EIO: false,
-	} {
-		if got := errors.Is(noTemp(&os.PathError{Op: "rename", Err: err}), errNoTemp); got != want {
-			t.Errorf("%v: in place = %v, want %v", err, got, want)
-		}
+// A file mounted on its own (docker -v file:file) cannot be replaced by a
+// rename: the check refuses it before a long run.
+func TestCheckWritableRefusesAMountPoint(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "report.json")
+	if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if noTemp(nil) != nil {
-		t.Error("no error became one")
+	if isMountPoint(p) {
+		t.Fatal("a plain file counts as a mount point")
+	}
+	orig := mountPoint
+	t.Cleanup(func() { mountPoint = orig })
+	mountPoint = func(string) bool { return true }
+	if err := CheckWritable(p); err == nil || !strings.Contains(err.Error(), "mount point") {
+		t.Errorf("CheckWritable = %v", err)
 	}
 }

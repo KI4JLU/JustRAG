@@ -416,7 +416,8 @@ func (h *Handler) runPostResponseTasks(
 					userMessage, aiResponse, contextText, kbID, lang,
 					ChatSelfRAGModel(ctx, h.siteConfigReader))
 				if srerr != nil {
-					logctx.From(ctx).Warn("self_rag failed; proceeding without verdict", "error", srerr)
+					class, status := ai.FailureClass(srerr)
+					logctx.From(ctx).Warn("self_rag failed; proceeding without verdict", "failure", class, "upstream_status", status)
 					return
 				}
 				verRes.factualityClaims = res.FlaggedClaims
@@ -430,7 +431,8 @@ func (h *Handler) runPostResponseTasks(
 				userMessage, aiResponse, contextText, kbID, lang,
 				ChatFactualityVerifierModel(ctx, h.siteConfigReader))
 			if verr != nil {
-				logctx.From(ctx).Warn("factuality verifier failed; proceeding without verdict", "error", verr)
+				class, status := ai.FailureClass(verr)
+				logctx.From(ctx).Warn("factuality verifier failed; proceeding without verdict", "failure", class, "upstream_status", status)
 				return
 			}
 			verRes.factualityClaims = claims

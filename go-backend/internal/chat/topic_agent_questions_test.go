@@ -327,7 +327,7 @@ func TestTopicAgentFirstSearchLine(t *testing.T) {
 		}
 	}
 	for _, p := range []topicAgentParams{{Questions: true, FirstQuery: " \n\x00"}, {Questions: true}, {FirstQuery: "Wie hoch?"}} {
-		if got := topicAgentInstruction(p); strings.Contains(got, "already ran: ") {
+		if got := topicAgentInstruction(p); strings.Contains(got, "The search that already ran") {
 			t.Errorf("%+v: a line without a search to name:\n%s", p, got)
 		}
 	}
@@ -709,7 +709,7 @@ func TestTopicAgentQuestionsKeepsFileSelection(t *testing.T) {
 				})})
 			tw, fc, search := questionWiring(t, topicWiringOpts{files: files, chunks: chunks, reg: reg},
 				topicToolTurn("call-1", "kb_search", `{"query":"q","file_ids":["f2"]}`),
-				topicToolTurn("call-2", "kb_search", `{"query":"q"}`), agentTextTurn("Ok."))
+				topicToolTurn("call-2", "kb_search", `{"query":"q"}`), agentTextTurn("Ok [1]."))
 			tw.send(t, sendMessageRequest{Message: simpleQuestion, SelectedFileIDs: c.selected})
 
 			if !slices.Equal(search.files[0], c.selected) {
