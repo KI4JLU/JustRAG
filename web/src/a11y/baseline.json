@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "known": [
+    "aria-prohibited-attr @ page:/c/$chatId [dark]",
+    "aria-prohibited-attr @ page:/c/$chatId [light]",
+    "aria-prohibited-attr @ page:/kb/$kbId [dark]",
+    "aria-prohibited-attr @ page:/kb/$kbId [light]",
+    "button-name @ page:/kb/$kbId/admin [dark]",
+    "button-name @ page:/kb/$kbId/admin [light]",
+    "color-contrast @ page:/ [light]",
+    "color-contrast @ page:/c/$chatId [light]",
+    "color-contrast @ page:/discover [light]",
+    "color-contrast @ page:/files [light]",
+    "color-contrast @ page:/kb/$kbId [light]",
+    "color-contrast @ page:/kb/$kbId/admin [dark]",
+    "color-contrast @ page:/notifications [light]",
+    "color-contrast @ page:/shared [light]",
+    "label @ page:/kb/$kbId/admin [dark]",
+    "label @ page:/kb/$kbId/admin [light]",
+    "label-content-name-mismatch @ page:/c/$chatId [dark]",
+    "label-content-name-mismatch @ page:/c/$chatId [light]",
+    "label-content-name-mismatch @ page:/kb/$kbId [dark]",
+    "label-content-name-mismatch @ page:/kb/$kbId [light]"
+  ]
+}

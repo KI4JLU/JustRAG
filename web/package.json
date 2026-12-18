@@ -14,6 +14,8 @@
     "test:watch": "vitest --project=unit",
     "test:stories": "vitest run --project=storybook",
     "test:stories:dark-a11y": "vitest run --project=storybook-dark-a11y",
+    "test:a11y": "vitest run --project=a11y",
+    "a11y:baseline": "A11Y_BASELINE=prune vitest run --project=a11y",
     "test:all": "vitest run",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build"
@@ -52,6 +54,7 @@
     "unified": "^11.0.5"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "10.0.1",
     "@storybook/addon-a11y": "^10.6.4",
     "@storybook/addon-docs": "^10.6.4",
