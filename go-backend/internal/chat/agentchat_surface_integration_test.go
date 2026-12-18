@@ -272,11 +272,17 @@ func TestIndependentAgentOfflineTopic(t *testing.T) {
 	var mu sync.Mutex
 	var prompts []string // the answer model's system prompt, one per call
 	var found string     // what its last tool call returned
+	var sent string      // everything its last request carried
 	var search func()    // runs before the model calls kb_search; nil = it answers
 	provider := &asyncAgentProvider{stream: func(_ context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		prompts = append(prompts, req.Messages[0].Content)
+		var all strings.Builder
+		for _, m := range req.Messages {
+			all.WriteString(m.Content + "\n")
+		}
+		sent = all.String()
 		out := make(chan ai.StreamChunk, 1)
 		if last := req.Messages[len(req.Messages)-1]; last.Role == "tool" {
 			found = last.Content
@@ -298,6 +304,9 @@ func TestIndependentAgentOfflineTopic(t *testing.T) {
 	}
 	f := newAsyncAgentFixture(t, provider, func(d *AgentChatDeps) {
 		d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
+		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+			return &ai.CompletionResult{Content: `{"summary":"Summary."}`}, nil
+		}
 	})
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -337,7 +346,7 @@ func TestIndependentAgentOfflineTopic(t *testing.T) {
 	require.Equal(t, http.StatusCreated, resp.StatusCode, wire)
 	resp, wire = surfaceRequest(t, f.server, "/api/chats/"+id+"/context/compact", reader, map[string]any{})
 	require.NotContains(t, wire, kbaccess.NotPublishedReadOnlyCode)
-	require.NotEqual(t, http.StatusForbidden, resp.StatusCode, wire)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
 
 	// Withdrawn while the agent works: its next search says so, the turn goes on.
 	exec("UPDATE knowledge_bases SET is_published=true WHERE id=$1", f.kbID)
@@ -349,8 +358,12 @@ func TestIndependentAgentOfflineTopic(t *testing.T) {
 	require.Contains(t, wire, "An answer.")
 	mu.Lock()
 	require.Contains(t, found, agentTopicWithdrawnText)
+	// What the floor found before goes too: the prompt and the request.
+	require.NotContains(t, sent, agentChunk[0].Content)
 	search = nil
 	mu.Unlock()
+	require.Contains(t, lastPrompt(), topicWithdrawnInstruction)
+	require.False(t, strings.HasPrefix(lastPrompt(), "SYSTEM"), "the floor retrieval's prompt")
 
 	// A system admin, then an explicit member: both use it while it is offline.
 	exec("UPDATE users SET role='admin' WHERE id=$1", reader)

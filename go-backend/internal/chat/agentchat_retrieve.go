@@ -9,6 +9,10 @@ import (
 	"strings"
 	"sync"
 
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/genai"
+
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/vector"
@@ -44,11 +48,18 @@ type AgentRetriever struct {
 	// prepare is PrepareChatContext; a seam for tests.
 	prepare func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
 
+	// refused gives the turn's instruction once a search finds the topic
+	// unavailable (NewAgentFlow sets it); nil keeps the prompt.
+	refused func(error) string
+
 	mu       sync.Mutex
 	sources  []ChatSource // numbered across the whole turn
 	prompt   string       // SystemPrompt of the FIRST (floor) retrieval
 	capFloor bool
 	called   bool
+	// dropped: the topic cannot be searched now, and what its searches found
+	// is no evidence any more (dropTopicEvidence).
+	dropped bool
 }
 
 // Dispatch implements adkbridge.DispatchFunc for kb_search. Sources of a
@@ -59,6 +70,12 @@ type AgentRetriever struct {
 func (r *AgentRetriever) Dispatch(ctx context.Context, kbID, name string, args json.RawMessage) (mcp.ToolResult, error) {
 	res, err := r.search(ctx, kbID, name, args)
 	if topicUnavailable(err) {
+		// What earlier searches of the turn found goes too: the floor's
+		// context, the numbered sources and their tool results
+		// (redactDroppedResults).
+		if r.refused != nil {
+			r.dropTopicEvidence(r.refused(err))
+		}
 		text, _ := topicRefusal(err)
 		return mcp.ToolResult{Text: text}, nil
 	}
@@ -212,12 +229,61 @@ func (r *AgentRetriever) answerWith(prompt string) {
 func (r *AgentRetriever) dropTopicEvidence(instruction string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.called, r.prompt = true, instruction
+	r.called, r.prompt, r.dropped = true, instruction, true
 	for i, s := range r.sources {
 		if s.FileID != "" {
 			r.sources[i] = ChatSource{Index: s.Index, FileName: s.FileName}
 		}
 	}
+}
+
+// redactDroppedResults is a BeforeModelCallback: once the topic's evidence is
+// dropped, every kb_search result the request carries — of this turn, of a
+// paused answer and of earlier turns — reaches the model as a note that it was
+// removed.
+// Call ids stay, so each call keeps its answer.
+func (r *AgentRetriever) redactDroppedResults(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+	if r == nil || req == nil {
+		return nil, nil
+	}
+	r.mu.Lock()
+	dropped := r.dropped
+	r.mu.Unlock()
+	if !dropped {
+		return nil, nil
+	}
+	for i, c := range req.Contents {
+		if c == nil || !slices.ContainsFunc(c.Parts, isKBSearchResponse) {
+			continue
+		}
+		parts := make([]*genai.Part, len(c.Parts))
+		for j, p := range c.Parts {
+			parts[j] = p
+			if isKBSearchResponse(p) {
+				fr := *p.FunctionResponse
+				fr.Response = map[string]any{"result": agentTopicDroppedText}
+				parts[j] = &genai.Part{FunctionResponse: &fr}
+			}
+		}
+		cc := *c
+		cc.Parts = parts
+		req.Contents[i] = &cc
+	}
+	return nil, nil
+}
+
+// isKBSearchResponse: p is a kb_search result that can hold topic content. A
+// refusal or an empty search holds none and stays as it was.
+func isKBSearchResponse(p *genai.Part) bool {
+	if p == nil || p.FunctionResponse == nil || p.FunctionResponse.Name != "kb_search" {
+		return false
+	}
+	text, _ := p.FunctionResponse.Response["result"].(string)
+	switch text {
+	case agentTopicWithdrawnText, agentTopicNotJoinedText, agentNoEvidenceText, agentTopicDroppedText:
+		return false
+	}
+	return true
 }
 
 // filesGone corrects a prompt of answerWith for files that cannot be opened now.
