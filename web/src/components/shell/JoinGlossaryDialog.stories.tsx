@@ -30,7 +30,7 @@ export const Invitation: Story = {
   play: async ({ args }) => {
     const dialog = await screen.findByRole('dialog', { name: 'Hochschulbegriffe' });
     await expect(dialog).toHaveTextContent('Fachwörter aus Studium und Lehre');
-    await expect(dialog).toHaveTextContent('Du trittst als Bearbeiter bei');
+    await expect(dialog).toHaveTextContent('Du trittst mit der Rolle „Bearbeiten“ bei');
     await userEvent.click(screen.getByRole('button', { name: 'Ablehnen' }));
     await expect(args.onClose).toHaveBeenCalled();
     await expect(args.onAccept).not.toHaveBeenCalled();

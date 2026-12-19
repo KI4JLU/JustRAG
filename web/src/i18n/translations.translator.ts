@@ -272,8 +272,8 @@ export const translatorTranslations = {
     glossaryRemoveShare: { de: 'Aus Glossar entfernen', en: 'Remove from glossary' },
     glossaryRemoveMemberMessage: { de: '„{username}" verliert den Zugriff auf dieses Glossar.', en: '"{username}" loses access to this glossary.' },
     glossaryMakeOwnerMessage: {
-        de: '„{username}" wird neuer Besitzer dieses Glossars, du wirst dabei zum Admin.',
-        en: '"{username}" becomes the owner of this glossary, and you become an admin.',
+        de: 'Danach besitzt „{username}“ das Glossar. Du behältst die Rolle „Verwalten“, kannst das Glossar aber nicht mehr löschen oder seinen Besitz übertragen.',
+        en: 'Afterwards “{username}” owns the glossary. You keep the “Manage” role but can no longer delete the glossary or transfer its ownership.',
     },
 
     // Glossary invite link (components/shell/JoinGlossaryDialog.tsx)
@@ -282,7 +282,7 @@ export const translatorTranslations = {
     joinGlossaryUnavailable: { de: 'Die Übersetzung ist für dich nicht verfügbar, deshalb kannst du dem Glossar nicht beitreten.', en: 'Translation is not available to you, so you cannot join the glossary.' },
     joinGlossaryJoined: { de: 'Du bist jetzt Mitglied von „{name}"', en: 'You joined "{name}"' },
     joinGlossaryIntro: { de: 'Du wurdest zu einem Glossar der Übersetzung eingeladen.', en: 'You were invited to a translation glossary.' },
-    joinGlossaryAccessTitle: { de: 'Du trittst als {role} bei', en: 'You join as {role}' },
+    joinGlossaryAccessTitle: { de: 'Du trittst mit der Rolle „{role}“ bei', en: 'You join with the “{role}” role' },
     joinGlossaryAccessViewer: {
         de: 'Du liest die Begriffe und kannst das Glossar in Übersetzungen verwenden.',
         en: 'You read the terms and can use the glossary in translations.',
@@ -295,7 +295,7 @@ export const translatorTranslations = {
         de: 'Du bearbeitest das Glossar, bestimmst seine Sichtbarkeit und verwaltest die Mitglieder und Einladungslinks.',
         en: 'You edit the glossary, set its visibility and manage its members and invite links.',
     },
-    joinGlossaryMemberTitle: { de: 'Du bist schon {role}', en: 'You already are {role}' },
+    joinGlossaryMemberTitle: { de: 'Du hast schon die Rolle „{role}“', en: 'You already have the “{role}” role' },
     joinGlossaryMemberText: {
         de: 'Der Link ändert nichts an deinem Zugriff. Du findest das Glossar in der Übersetzung.',
         en: 'The link changes nothing about your access. You find the glossary in the translation.',
@@ -372,8 +372,7 @@ export const translatorTranslations = {
         en: 'See, add and remove members, change roles; pending invites and invite links.',
     },
     arGlossaryRightDeleteHint: { de: 'Das Glossar mit allen Mitgliedern entfernen.', en: 'Remove the glossary with all its members.' },
-    arGlossaryRightTransferHint: { de: 'Das Glossar an ein Mitglied übergeben. Wer es bisher besaß, wird Admin.', en: 'Hand the glossary to a member; the former owner becomes an admin.' },
+    arGlossaryRightTransferHint: { de: 'Den Besitz des Glossars an ein Mitglied übertragen. Wer es bisher besaß, erhält die Rolle „Verwalten“.', en: 'Transfer the glossary’s ownership to a member; the previous owner gets the “Manage” role.' },
     arGlossaryGroupContent: { de: 'Inhalt', en: 'Content' },
     arGlossaryGroupSharing: { de: 'Freigabe', en: 'Sharing' },
-    arGlossaryGroupGlossary: { de: 'Glossar', en: 'Glossary' },
 };

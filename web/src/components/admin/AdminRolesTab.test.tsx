@@ -73,19 +73,19 @@ describe('AdminRolesTab', () => {
         render(<AdminRolesTab users={USERS} />);
         const table = screen.getByRole('table', { name: 'arGlossaryRolesTitle' });
         const headers = within(table).getAllByRole('columnheader');
-        // [Recht, owner, admin, editor, viewer]
-        expect(headers.slice(1).map(h => h.getAttribute('aria-label'))).toEqual(['kbRoleOwner', 'kbRoleAdmin', 'kbRoleEdit', 'kbRoleView']);
-        // 8 rights + 3 group headings; a CSV import is no right of a glossary that exists.
-        expect(within(table).getAllByRole('rowheader')).toHaveLength(11);
+        // [Recht, admin, editor, viewer]: the owner shows as „Verwalten" and is no column.
+        expect(headers.slice(1).map(h => h.getAttribute('aria-label'))).toEqual(['kbRoleAdmin', 'kbRoleEdit', 'kbRoleView']);
+        // 6 rights + 2 group headings; the owner-only rights and a CSV import are no rows.
+        expect(within(table).getAllByRole('rowheader')).toHaveLength(8);
         expect(within(table).queryByRole('rowheader', { name: 'arGlossaryRightImport' })).toBeNull();
+        expect(within(table).queryByRole('rowheader', { name: 'arGlossaryRightDelete' })).toBeNull();
 
         const row = (right: string) => within(table).getByRole('rowheader', { name: right }).closest('tr') as HTMLElement;
         const marks = (right: string) => within(row(right)).getAllByRole('img').map(m => m.getAttribute('aria-label') ?? '');
-        // Columns: owner, admin, editor, viewer. A viewer reads; only the owner deletes.
-        expect(marks('arGlossaryRightRead').map(l => l.includes('rrGranted'))).toEqual([true, true, true, true]);
-        expect(marks('arGlossaryRightEditEntries').map(l => l.includes('rrGranted'))).toEqual([true, true, true, false]);
-        expect(marks('arGlossaryRightMembers').map(l => l.includes('rrGranted'))).toEqual([true, true, false, false]);
-        expect(marks('arGlossaryRightDelete').map(l => l.includes('rrGranted'))).toEqual([true, false, false, false]);
+        // Columns: admin, editor, viewer. A viewer reads.
+        expect(marks('arGlossaryRightRead').map(l => l.includes('rrGranted'))).toEqual([true, true, true]);
+        expect(marks('arGlossaryRightEditEntries').map(l => l.includes('rrGranted'))).toEqual([true, true, false]);
+        expect(marks('arGlossaryRightMembers').map(l => l.includes('rrGranted'))).toEqual([true, false, false]);
     });
 
     it('has the extension right for all four system roles, in a group of its own', () => {

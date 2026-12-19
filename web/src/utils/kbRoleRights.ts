@@ -36,14 +36,19 @@ export const RIGHT_LABEL_KEY: Record<KbRight, string> = {
     previewSources: 'rrRightPreviewSources', downloadSources: 'rrRightDownloadSources', editSources: 'rrRightEditSources', seeCitations: 'rrRightSeeCitations',
 };
 
-/** Columns left to right: strongest role first. */
-export const KB_ROLE_COLUMNS: readonly KbRole[] = ['owner', 'admin', 'edit', 'view'];
+/**
+ * Columns left to right: strongest role first. The owner is no column: the UI
+ * shows it as „Verwalten" (crown icon instead of the shield), and the matrix
+ * holds no owner-only right.
+ */
+export type KbMatrixRole = Exclude<KbRole, 'owner'>;
+export const KB_ROLE_COLUMNS: readonly KbMatrixRole[] = ['admin', 'edit', 'view'];
 
 /** Roles whose rights are all fixed (shown muted, and not in the narrow layout). */
-export const KB_ALWAYS_ALL_ROLES: readonly KbRole[] = ['owner', 'admin'];
+export const KB_ALWAYS_ALL_ROLES: readonly KbMatrixRole[] = ['admin'];
 
 /** Roles a KB admin configures here (the narrow layout's role switcher). */
-export const KB_CONFIGURABLE_ROLES: readonly KbRole[] = ['edit', 'view'];
+export const KB_CONFIGURABLE_ROLES: readonly KbMatrixRole[] = ['edit', 'view'];
 
 /**
  * A cell is fixed by the ladder, bound to one of the KB's flags, or not
@@ -67,8 +72,8 @@ const flag = (f: KbSourceFlag): KbRightCell => ({ kind: 'flag', flag: f });
 /*
  * The table. Owner and KB admin always have every capability (API.md "Source
  * permissions": always granted, whatever the flags say); the owner can hand out
- * every assignable role, an admin every role below admin (kbaccess.Assignable —
- * the owner moves only through the transfer endpoint). Inviting is admin-only
+ * every assignable role, and so can an admin (kbaccess.Assignable: view, edit,
+ * admin — the owner moves only through the transfer endpoint). Inviting is admin-only
  * until the invite-rights card lands (then a select: Nein / als Leser / bis
  * Bearbeiter); editors and viewers show today's "Nein".
  *
@@ -86,7 +91,7 @@ const MATRIX: Record<KbRole, Record<KbRight, KbRightCell>> = {
         seeSources: yes(), addSources: yes(), previewSources: yes(), downloadSources: yes(), editSources: yes(), seeCitations: yes(),
     },
     admin: {
-        invite: yes('rrScopeUpToAdmin'),
+        invite: yes('rrScopeAllRoles'),
         seeSources: yes(), addSources: yes(), previewSources: yes(), downloadSources: yes(), editSources: yes(), seeCitations: yes(),
     },
     edit: {
@@ -140,8 +145,8 @@ export const FLAG_IMPLIED_BY: Partial<Record<KbSourceFlag, KbSourceFlag>> = {
  * the preview hands the file to the browser, so it is no protection for
  * confidential material.
  */
-export function previewOnlyRoles(flags: KbSourceFlags): KbRole[] {
-    const out: KbRole[] = [];
+export function previewOnlyRoles(flags: KbSourceFlags): KbMatrixRole[] {
+    const out: KbMatrixRole[] = [];
     if (flags.editorSeeSources && flags.editorPreviewSources && !flags.editorDownloadSources) out.push('edit');
     if (flags.viewerSeeSources && flags.viewerPreviewSources && !flags.viewerDownloadSources) out.push('view');
     return out;

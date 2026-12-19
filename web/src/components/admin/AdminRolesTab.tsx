@@ -18,7 +18,7 @@ import {
 } from '../../utils/glossaryRoleRights';
 import {
     cellRequires, KB_ALWAYS_ALL_ROLES, KB_RIGHT_GROUPS, KB_ROLE_COLUMNS, kbRightCell, SOURCE_FLAG_DEFAULTS,
-    type KbRight,
+    type KbMatrixRole, type KbRight,
 } from '../../utils/kbRoleRights';
 
 type T = (key: string) => string;
@@ -70,10 +70,7 @@ const KB_RIGHT_HINT_KEY: Record<KbRight, string> = {
 };
 const KB_GROUP_LABEL_KEY = { topic: 'rrGroupTopic', sidebar: 'rrGroupSidebar', answers: 'rrGroupAnswers' } as const;
 const LAST_KB_RIGHT = KB_RIGHT_GROUPS[KB_RIGHT_GROUPS.length - 1].rights.at(-1);
-const isKbAlwaysAll = (role: KbRole) => KB_ALWAYS_ALL_ROLES.includes(role);
-/** Owner + admin read as ONE muted band, as in the topic's own Berechtigungen tab. */
-const kbMutedJoin = (role: KbRole): 'start' | 'end' | undefined =>
-    role === 'owner' ? 'start' : role === 'admin' ? 'end' : undefined;
+const isKbAlwaysAll = (role: KbMatrixRole) => KB_ALWAYS_ALL_ROLES.includes(role);
 
 const GLOSSARY_ROLE_ICON: Record<GlossaryRole, typeof Eye> = { owner: Crown, admin: Shield, editor: Pencil, viewer: Eye };
 
@@ -232,7 +229,6 @@ function KbRolesTable({ t }: { t: T }) {
                                 wrap="words"
                                 muted={muted}
                                 mutedEdge={muted ? 'top' : undefined}
-                                mutedJoin={kbMutedJoin(role)}
                                 className="h-auto py-2 text-center align-top"
                                 aria-label={label(role)}
                             >
@@ -247,7 +243,7 @@ function KbRolesTable({ t }: { t: T }) {
                     <TableRow>
                         <TableHead section="band" count={g.rights.length}>{t(KB_GROUP_LABEL_KEY[g.id])}</TableHead>
                         {KB_ROLE_COLUMNS.map(role => (
-                            <TableCell key={role} aria-hidden="true" muted={isKbAlwaysAll(role)} mutedJoin={kbMutedJoin(role)} />
+                            <TableCell key={role} aria-hidden="true" muted={isKbAlwaysAll(role)} />
                         ))}
                     </TableRow>
                     {g.rights.map(right => (
@@ -263,7 +259,6 @@ function KbRolesTable({ t }: { t: T }) {
                                         wrap="words"
                                         muted={muted}
                                         mutedEdge={muted && right === LAST_KB_RIGHT ? 'bottom' : undefined}
-                                        mutedJoin={kbMutedJoin(role)}
                                         className="text-center"
                                     >
                                         <KbReferenceCell role={role} right={right} label={`${label(role)}: ${rightLabel(right)}`} t={t} />

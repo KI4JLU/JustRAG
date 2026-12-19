@@ -53,7 +53,7 @@ describe('KbAccessChip for a superadmin', () => {
     expect(getKbPreview()).toEqual({ kbId: 'kb-1', role: 'view', ownRole: null, superadmin: true });
   });
 
-  it('shows an owned topic as Besitzer without a qualifier', () => {
+  it('shows an owned topic with the owner label, without a qualifier', () => {
     render(<KbAccessChip kb={kb({ myRole: 'owner', userId: 'me' })} />);
     const chip = screen.getByRole('button', { name: new RegExp(DE.kbRoleOwner) });
     expect(chip).not.toHaveTextContent(DE.kbAccessQualifierSuperadmin);

@@ -91,9 +91,24 @@ describe('notificationCopy', () => {
     expect(up.title).toBe('M. Becker hat deine Rolle in „HRZ" auf „Verwalten" geändert');
     expect(up.body).toBe(DE.notifKbSharedAdmin);
     expect(up.action?.target).toEqual({ kind: 'open-topic', kbId: 'kb1' });
-    const owner = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'owner' } }), t);
-    expect(owner.title).toBe('Deine Rolle in „X" ist jetzt „Besitzer"');
-    expect(owner.body).toBe(DE.notifKbRoleOwnerBody);
+  });
+
+  it('kb_role_changed to or from owner: a handover, not „Verwalten" again', () => {
+    const to = notificationCopy(n({
+      type: 'kb_role_changed', category: 'shares', kbId: 'kb1', actor: { id: 'u', name: 'M. Becker' },
+      data: { kbTitle: 'X', role: 'owner', previousRole: 'admin' },
+    }), t);
+    expect(to.title).toBe('M. Becker hat dir den Besitz von „X“ übertragen');
+    expect(to.body).toBeUndefined();
+    expect(to.action?.target).toEqual({ kind: 'open-topic', kbId: 'kb1' });
+    const toNoActor = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'owner' } }), t);
+    expect(toNoActor.title).toBe('Du besitzt jetzt „X“');
+    const away = notificationCopy(n({
+      type: 'kb_role_changed', category: 'shares', actor: { id: 'u', name: 'M. Becker' },
+      data: { kbTitle: 'X', role: 'admin', previousRole: 'owner' },
+    }), t);
+    expect(away.title).toBe('M. Becker hat den Besitz von „X“ einer anderen Person übertragen');
+    expect(away.body).toBe(DE.notifKbHandedAwayBody);
   });
 
   it('kb_removed: who removed you, no action (the topic is out of reach)', () => {

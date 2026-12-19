@@ -9,12 +9,12 @@ export const fill = (text: string, values: Record<string, string | number>) =>
     text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
 
 /**
- * A text that names KB roles: {owner} and {admin} become the roles' names
- * from the translations (kbRoleOwner, kbRoleAdmin), so renaming a role
- * renames it here too.
+ * A text that names a KB role: {admin} becomes the role's name from the
+ * translations (kbRoleAdmin), so renaming the role renames it here too. The
+ * owner shows as that role in the UI and has no name of its own.
  */
 export const withRoles = (t: T, key: string, values: Record<string, string | number> = {}) =>
-    fill(t(key), { owner: t('kbRoleOwner'), admin: t('kbRoleAdmin'), ...values });
+    fill(t(key), { admin: t('kbRoleAdmin'), ...values });
 
 /** A date as the session shows it (dd.mm.yyyy / dd/mm/yyyy). */
 export function formatDate(iso: string | undefined, language: string): string {

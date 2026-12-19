@@ -10,8 +10,9 @@ import type { KbSourceFlags } from '../types';
 // back from the module:
 //   - rights are rows in three groups (Thema / Quellen in der Sidebar /
 //     Antworten); "Rechte vergeben" is gone;
-//   - owner and admin always have every right; inviting reaches all roles
-//     (owner) or up to admin (admin); editors and viewers cannot invite yet;
+//   - owner and admin always have every right and invite in every role
+//     (kbaccess.Assignable); editors and viewers cannot invite yet;
+//   - the owner shows as „Verwalten" and is no column (2026-12-19);
 //   - selecting sources is no permission; adding is an editor flag, viewers
 //     can neither add nor edit (not applicable); editing is fixed for editors;
 //   - the pyramid: add, preview, download and edit need "see" of the same
@@ -23,7 +24,7 @@ import type { KbSourceFlags } from '../types';
 // 'na' = not applicable, otherwise the KB flag that decides the cell.
 const SPEC: Record<string, Record<string, string>> = {
     owner: { invite: 'F:rrScopeAllRoles', seeSources: 'F', addSources: 'F', previewSources: 'F', downloadSources: 'F', editSources: 'F', seeCitations: 'F' },
-    admin: { invite: 'F:rrScopeUpToAdmin', seeSources: 'F', addSources: 'F', previewSources: 'F', downloadSources: 'F', editSources: 'F', seeCitations: 'F' },
+    admin: { invite: 'F:rrScopeAllRoles', seeSources: 'F', addSources: 'F', previewSources: 'F', downloadSources: 'F', editSources: 'F', seeCitations: 'F' },
     edit: { invite: '-', seeSources: 'editorSeeSources', addSources: 'editorAddSources', previewSources: 'editorPreviewSources', downloadSources: 'editorDownloadSources', editSources: 'F<editorSeeSources', seeCitations: 'editorSeeCitations' },
     view: { invite: '-', seeSources: 'viewerSeeSources', addSources: 'na', previewSources: 'viewerPreviewSources', downloadSources: 'viewerDownloadSources', editSources: 'na', seeCitations: 'viewerSeeCitations' },
 };
@@ -35,12 +36,12 @@ describe('layout model', () => {
             ['sidebar', ['seeSources', 'addSources', 'previewSources', 'downloadSources', 'editSources']],
             ['answers', ['seeCitations']],
         ]);
-        expect(KB_ROLE_COLUMNS).toEqual(['owner', 'admin', 'edit', 'view']);
+        expect(KB_ROLE_COLUMNS).toEqual(['admin', 'edit', 'view']);
     });
 });
 
 describe('kbRightCell', () => {
-    for (const role of KB_ROLE_COLUMNS) {
+    for (const role of ['owner', ...KB_ROLE_COLUMNS] as const) {
         for (const right of KB_RIGHTS) {
             it(`${role} × ${right} matches the spec`, () => {
                 const want = SPEC[role][right];
