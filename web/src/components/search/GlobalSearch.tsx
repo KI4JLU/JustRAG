@@ -292,6 +292,8 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
           switchingToAsk.current = false;
           switchedBack.current = true;
           setMode('search');
+          // The text may have changed in the composer: the list shows its results, not the old ones.
+          search(query, widenedRef.current ? undefined : scopeKbId);
         }}
         onSend={(prompt) => leaveWith(() => onAskAgent(prompt))}
       />

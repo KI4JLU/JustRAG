@@ -35,7 +35,7 @@ export function useChatViewState(chatId: string | null) {
     if (!chatId) return;
     const controller = new AbortController();
     axios.get<ChatViewState>(url(chatId), { signal: controller.signal })
-      .then(res => setLoaded({ chatId, state: res.data ?? {} }))
+      .then(res => setLoaded({ chatId, state: readViewState(res.data) }))
       .catch(() => { if (!controller.signal.aborted) setLoaded({ chatId, state: {} }); });
     return () => controller.abort();
   }, [chatId]);
@@ -47,4 +47,23 @@ export function useChatViewState(chatId: string | null) {
     })();
   }, [chatId]);
   return { state: loaded?.chatId === chatId ? loaded.state : null, save };
+}
+
+/** A stored view state as the app can use it: a part that is malformed is dropped. */
+export function readViewState(raw: unknown): ChatViewState {
+  const out: ChatViewState = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const { panel, detailsOpen } = raw as Record<string, unknown>;
+  if (typeof detailsOpen === 'boolean') out.detailsOpen = detailsOpen;
+  if (panel && typeof panel === 'object') {
+    const p = panel as Record<string, unknown>;
+    const tabs = Array.isArray(p.tabs) ? p.tabs.filter((tab): tab is string => typeof tab === 'string') : [];
+    out.panel = {
+      open: p.open === true,
+      maximized: p.maximized === true,
+      tabs,
+      active: typeof p.active === 'string' ? p.active : null,
+    };
+  }
+  return out;
 }

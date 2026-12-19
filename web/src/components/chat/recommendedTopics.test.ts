@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import type { KnowledgeBase, Message } from '../../types';
-import { lastAnswerSteps, recommendedTopics } from './recommendedTopics';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { renderHook, waitFor } from '@testing-library/react';
+import axios from 'axios';
+import type { KnowledgeBase, Message, TrajectoryEvent } from '../../types';
+import { lastAnswerSteps, recommendedTopics, useRecommendedTopics } from './recommendedTopics';
 
 const topic = (id: string, joined: boolean) =>
   ({ id, name: id, visibility: 'public', isPublished: true, isGlobal: true, ...(joined && { myRole: 'view' }) }) as KnowledgeBase;
@@ -21,5 +23,24 @@ describe('recommendedTopics', () => {
       { id: '3', role: 'ai', content: '', trajectory: [step(['c'])] },
     ] as Message[];
     expect(recommendedTopics(lastAnswerSteps(messages), topics).map(t => t.id)).toEqual(['c']);
+  });
+});
+
+// Oracle: the topic lists carry only memberships, so a recommended topic the
+// user has not joined is read on its own; one that cannot be read shows nothing.
+describe('useRecommendedTopics', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const step = (ids: string[]) => ({ stage: 'decision', decision: 'agent_tool_call', reason: 'recommend_topic', topics: ids }) as TrajectoryEvent;
+
+  it('reads an unjoined recommended topic that is not in the lists', async () => {
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/kb/pub')) return { data: topic('pub', false) };
+      throw new Error('not found');
+    });
+    const steps = [step(['pub', 'gone'])];
+    const empty = new Map<string, KnowledgeBase>();
+    const { result } = renderHook(() => useRecommendedTopics(steps, empty));
+    await waitFor(() => expect(result.current.map(t => t.id)).toEqual(['pub']));
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });

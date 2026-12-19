@@ -1,3 +1,4 @@
+import type { CitedSource } from '../../utils/sourceDisplay';
 import { useState, useCallback, useEffect, useEffectEvent, useMemo, useRef, type ComponentProps, type ReactNode } from 'react';
 import { AppShellSidePanel, Badge, usePersistedWidth } from '@ki4jlu/design-system';
 import { FileText, Files, Quote } from 'lucide-react';
@@ -64,9 +65,12 @@ interface ChatContentPanelProps {
   filesPanel: ReactNode;
   seeCitations: boolean;
   sourceProps: Pick<ComponentProps<typeof SourcePanel>, 'canPreview' | 'canDownload' | 'onPdfOpen' | 'onPreviewSource' | 'onPreviewUserFile' | 'onAskAbout'>;
+  /** A chat whose sources come from several topics: the rights of the shown
+   *  source's own topic, in place of sourceProps' (an agent chat). */
+  sourceRights?: (source: CitedSource) => { canPreview: boolean; canDownload: boolean };
 }
 
-export function ChatContentPanel({ chatId = null, savedPanel = null, onPanelChange, sending = false, children, messages, transcriptKey, files, filesPanel, seeCitations, sourceProps, extraEntries, answering = false }: ChatContentPanelProps) {
+export function ChatContentPanel({ chatId = null, savedPanel = null, onPanelChange, sending = false, children, messages, transcriptKey, files, filesPanel, seeCitations, sourceProps, sourceRights, extraEntries, answering = false }: ChatContentPanelProps) {
   const { t } = useTheme();
   // „In Quelle öffnen": one cited source beside the answers, closed again
   // whenever another chat's transcript is loaded.
@@ -233,6 +237,7 @@ export function ChatContentPanel({ chatId = null, savedPanel = null, onPanelChan
       onPassage={passage => setSourcePanelTarget(prev => prev && { ...prev, passage })}
       onNavigate={setSourcePanelTarget} fileOrigin={sourcePanelFile?.origin} fileType={sourcePanelFile?.type}
       {...sourceProps}
+      {...sourceRights?.(sourcePanelTarget.source)}
     />
   );
   return (

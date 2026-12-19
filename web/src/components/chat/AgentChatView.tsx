@@ -1,3 +1,4 @@
+import type { CitedSource } from '../../utils/sourceDisplay';
 import { ClipboardList, Gauge, SquareMenu } from 'lucide-react';
 import { AgentChatDetails } from './AgentChatDetails';
 import { ChromeSheet } from '../shell/ChromeSheet';
@@ -9,7 +10,7 @@ import { AgentFileSection } from './AgentFiles';
 import { TopicWithdrawnNotice } from '../topics/TopicWithdrawnNotice';
 import { TopicNotJoinedNotice } from '../topics/TopicNotJoinedNotice';
 import { TopicRecommendationNotice } from '../topics/TopicRecommendationNotice';
-import { lastAnswerSteps, recommendedTopics } from './recommendedTopics';
+import { lastAnswerSteps, useRecommendedTopics } from './recommendedTopics';
 import { AgentTopicChip } from './AgentTopicChip';
 import { useAgentChatTopics } from '../../hooks/useAgentChatTopics';
 import { TopicReleasedNotice } from '../topics/TopicReleasedNotice';
@@ -205,8 +206,10 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
   const answering = chat.loading;
   const readEntry = useEffectEvent(() => {
     const shown = entryRef.current;
+    const current = chatTopics.readStarted();
     if (shown) void fetchChat(shown.id).then(result => {
-      if (mounted.current && result.kind === 'found' && entryRef.current?.id === shown.id) onEntry({ ...entryRef.current, topics: result.entry.topics });
+      // A topic changed meanwhile: the screen is newer than this read.
+      if (mounted.current && result.kind === 'found' && entryRef.current?.id === shown.id && current()) onEntry({ ...entryRef.current, topics: result.entry.topics });
     });
   });
   const wasAnswering = useRef(false);
@@ -216,7 +219,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
   }, [answering]);
   // The last answer's recommended topics the user has not joined yet: a join button each (Atlas#357).
   const lastSteps = lastAnswerSteps(chat.messages);
-  const recommended = useMemo(() => recommendedTopics(lastSteps, topics), [lastSteps, topics]);
+  const recommended = useRecommendedTopics(lastSteps, topics);
   const marker = useChatTurnMarker(chat.activeChatId);
   const paused = !!marker?.turn?.approvalPending;
   const sections = useMessageSections();
@@ -337,11 +340,21 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
   const topicName = useCallback((id: string) => topics.get(id)?.name, [topics]);
   const cited = useMemo(() => [...new Set(sourceTopics.values())].map(topicRights), [sourceTopics, topicRights]);
   const canPreview = cited.some(r => r?.previewSources);
-  const canDownload = cited.some(r => r?.downloadSources);
+  // A shown source's own topic decides what it offers, not any cited topic's rights.
+  const sourceRights = useCallback((source: CitedSource) => {
+    const rights = topicRights(source.fileId ? sourceTopics.get(source.fileId) : undefined);
+    return { canPreview: !!rights?.previewSources, canDownload: !!rights?.downloadSources };
+  }, [sourceTopics, topicRights]);
+  // The open source's topic decides its download, not any cited topic's rights.
+  const [openTopic, setOpenTopic] = useState<string | undefined>();
+  const canDownload = !!topicRights(openTopic)?.downloadSources;
   const { openKbFile, previewHost } = useLibraryPreview({ canDownload });
   const openSource = useCallback((id: string, name: string, page?: number, focus?: PdfFocus) => {
     const topic = sourceTopics.get(id);
-    if (topic && topicRights(topic)?.previewSources) openKbFile({ id, name, mime: '', kbId: topic, page, focus });
+    if (topic && topicRights(topic)?.previewSources) {
+      setOpenTopic(topic);
+      openKbFile({ id, name, mime: '', kbId: topic, page, focus });
+    }
   }, [sourceTopics, topicRights, openKbFile]);
   const preview = canPreview ? openSource : undefined;
   // A code step loads the code it ran when opened (the step list carries none); once per call.
@@ -369,7 +382,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
     <ToolCodeContext.Provider value={loadCode}>
     <StepTopicNamesContext.Provider value={topicName}>
     <ChatContentPanel chatId={chat.activeChatId} savedPanel={viewState.state ? viewState.state.panel ?? false : null} onPanelChange={savePanel} sending={chat.loading} messages={shown} answering={chat.loading} transcriptKey={chat.transcriptKey} seeCitations
-      sourceProps={{ canPreview, canDownload, onPdfOpen: preview, onPreviewSource: preview }}
+      sourceProps={{ canPreview, canDownload: false, onPdfOpen: preview, onPreviewSource: preview }} sourceRights={sourceRights}
       extraEntries={isAdmin && entry ? [{ id: 'agent-protocol', label: t('agentProtocol'), closeLabel: t('agentCloseProtocol'),
         shortcut: 'P', icon: <ClipboardList aria-hidden="true" />, badge: 'Admin',
         content: <AgentProtocolPanel key={marker?.turn?.revision ?? 0} chatId={entry.id} /> }] : undefined}

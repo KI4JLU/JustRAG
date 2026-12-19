@@ -17,6 +17,10 @@ export function useAgentChatTopics(entry: ChatEntry | null, onEntry: (entry: Cha
   const { t } = useTheme();
   const toast = useToast();
   const [pending, setPending] = useState<readonly string[]>([]);
+  // Counts the changes started: a read of the whole list that began before
+  // one is older than what the screen shows.
+  const edits = useRef(0);
+  const inFlight = useRef(0);
   const entryRef = useRef(entry);
   useEffect(() => { entryRef.current = entry; }, [entry]);
   const topics: readonly ChatTopic[] = useMemo(
@@ -31,9 +35,24 @@ export function useAgentChatTopics(entry: ChatEntry | null, onEntry: (entry: Cha
     }
     try {
       const url = `${API_BASE_URL}/api/chats/${encodeURIComponent(shown.id)}/topics/${encodeURIComponent(kbId)}`;
-      const res = method === 'PUT' ? await axios.put<{ topics: ChatTopic[] }>(url) : await axios.delete<{ topics: ChatTopic[] }>(url);
-      // The answer is the chat's list now; the entry on screen may be another chat by then.
-      if (entryRef.current?.id === shown.id) onEntry({ ...entryRef.current, topics: res.data.topics });
+      edits.current++;
+      inFlight.current++;
+      let res;
+      try {
+        res = method === 'PUT' ? await axios.put<{ topics: ChatTopic[] }>(url) : await axios.delete<{ topics: ChatTopic[] }>(url);
+      } finally {
+        inFlight.current--;
+      }
+      // Only this topic's row is taken from the answer: answers to two quick
+      // changes can arrive in either order. The ref is updated at once, so a
+      // second answer before React's render builds on the first. The entry on
+      // screen may be another chat by then.
+      const now = entryRef.current;
+      if (now?.id === shown.id) {
+        const next = { ...now, topics: withTopic(now.topics ?? [], kbId, res.data.topics) };
+        entryRef.current = next;
+        onEntry(next);
+      }
       return true;
     } catch (err: unknown) {
       toast.error(userErrorMessage(err, t, { fallbackKey: 'agentTopicChangeFailed' }));
@@ -44,5 +63,18 @@ export function useAgentChatTopics(entry: ChatEntry | null, onEntry: (entry: Cha
   const attach = useCallback((kbId: string) => change(kbId, 'PUT'), [change]);
   const stop = useCallback((kbId: string) => change(kbId, 'DELETE'), [change]);
   const clearPending = useCallback(() => setPending([]), []);
-  return { topics, pending, attach, stop, clearPending };
+  /** Before a read of the chat's whole list: whether no change ran meanwhile (started before and still open, or since). */
+  const readStarted = useCallback(() => {
+    const at = edits.current;
+    const busy = inFlight.current > 0;
+    return () => !busy && inFlight.current === 0 && edits.current === at;
+  }, []);
+  return { topics, pending, attach, stop, clearPending, readStarted };
+}
+
+/** topics with kbId's row as answer has it (gone when answer lacks it). */
+export function withTopic(topics: readonly ChatTopic[], kbId: string, answer: readonly ChatTopic[]): ChatTopic[] {
+  const row = answer.find(topic => topic.kbId === kbId);
+  if (!row) return topics.filter(topic => topic.kbId !== kbId);
+  return topics.some(topic => topic.kbId === kbId) ? topics.map(topic => (topic.kbId === kbId ? row : topic)) : [...topics, row];
 }
