@@ -1645,6 +1645,10 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("PUT /api/chats/{id}/pin", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.PinChat)))
 	rc.mux.Handle("DELETE /api/chats/{id}/pin", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.UnpinChat)))
 	rc.mux.Handle("POST /api/chats/{id}/branch", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.BranchChat)))
+	// How the owner left the chat on screen (side panel, details card).
+	viewState := chat.NewViewStateHandler(chat.NewViewStateStore(rc.infra.db.Main))
+	rc.mux.Handle("GET /api/chats/{id}/view-state", rc.authMw.Authenticate(http.HandlerFunc(viewState.Get)))
+	rc.mux.Handle("PUT /api/chats/{id}/view-state", rc.authMw.Authenticate(http.HandlerFunc(viewState.Put)))
 
 	// Chat — send message (KB view permission). The rate limiter wraps the
 	// auth chain from the outside so unauthenticated requests don't consume

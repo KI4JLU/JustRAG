@@ -1092,6 +1092,8 @@ router skips such topics, and a pick that fails the rule keeps the turn on
 | POST | `/chats/{id}/context/compact` | Compact an idle owned thread of an available agent (10 requests/minute per authenticated user, category `agent_generate`) |
 | PUT | `/chats/{id}/topics/{kbId}` | Attach a topic to an owned agent chat, or use a stopped one again: `{"topics":[…]}`, the chat's topic set. `404 kb_not_found` / `403 topic_join_required` / `409 topic_unavailable` / `409 too_many_topics` (see [`docs/api-contracts/agent-chat.md`](docs/api-contracts/agent-chat.md)) |
 | DELETE | `/chats/{id}/topics/{kbId}` | Stop using a topic of an owned agent chat; it stays listed (`stopped`). `404 topic_not_attached` |
+| GET | `/chats/{id}/view-state` | How the owner left the chat on screen: `{"panel":{"open","maximized","tabs","active"},"detailsOpen"}`, each part absent until written (`{}` for a chat never arranged). `404` for another user's chat |
+| PUT | `/chats/{id}/view-state` | Saves the parts of the view state given in the body (`panel`, `detailsOpen`); the other part is kept. At most 16 tabs, tab ids 1–64 characters, unknown fields `400`. Does not change `updated_at` |
 | GET | `/chats/{id}/tool-calls/{callId}/code` | The code one code call of an agent chat ran, for its step: `{"tool":"code_exec","code"}` or `{"tool":"run_skill_script","args"}` (the script call's path and arguments), read from the agent's stored events. Readable like `GET /chats/{id}/messages`; `404` for another tool, an unknown call, or a reader without `seeCitations`. The step list itself carries no code |
 | GET | `/chats/{id}/agent-events` |
 | GET | `/chats/{id}/turns` |
