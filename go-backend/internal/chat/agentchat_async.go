@@ -175,8 +175,8 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			if open {
 				return "", adkbridge.ErrThreadHasOpenInterrupt
 			}
-			if sc.AgentID != "" && in.ThreadID != "" {
-				if err := bindAgentKB(ctx, tx, sc, chatID); err != nil {
+			if sc.AgentID != "" {
+				if err := addChatTopics(ctx, tx, chatID, props.addTopics, "user"); err != nil {
 					return "", err
 				}
 			}

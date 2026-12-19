@@ -120,8 +120,9 @@ type TrajectoryEvent struct {
 	// text in Query. Redacted with the chunks for a reader without
 	// citations: tool arguments can name files and chunks.
 	Args string `json:"args,omitempty"`
-	// Topics are the topic ids a recommend_topic call recommends (Atlas#357):
-	// the web app's join buttons. Ids only, kept for a reader without
+	// Topics are the topic ids a recommend_topic call recommends, or an
+	// agent's kb_search call searches (Atlas#357): the web app's join buttons
+	// and the search's topic names. Ids only, kept for a reader without
 	// citations too.
 	Topics []string `json:"topics,omitempty"`
 	// ToolCallID is an agent chat tool call's id, on its agent_tool_call

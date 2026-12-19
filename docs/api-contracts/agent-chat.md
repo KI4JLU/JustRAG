@@ -22,24 +22,32 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
 {"threadId":"","runId":"","messages":[{"id":"q1","role":"user","content":"Hello!"}]}
 ```
 
-- A new thread starts with no KB by default. Atlas answers directly with its
-  conversation instructions and prior committed chat history. There is no
-  retrieval, KB search or memory tool on a zero-KB turn. The web tools
-  ([below](#agent-tools-and-approval-levels)) work without a topic; a turn
-  that cited a web page emits `justrag.sources.v1` with it.
-- To attach a topic, include `"forwardedProps":{"kbId":"<KB UUID>"}` on a
-  question, including a later question in an existing zero-KB thread. The
-  server requires the running user's current KB view access and binds the KB
-  in the same transaction as the first accepted question using it. Later
-  questions and resumes may omit the field or repeat the same UUID. A resume
-  continues with its original resource. The binding is permanent and uses
-  the usual topic deletion lifecycle. A new thread can use a different KB.
-- Atlas keeps its agent instructions and the globally resolved answer model
-  with or without a KB. With a KB it uses the KB chat retrieval floor, stable numbered sources,
-  abstention, and gated session-memory tools. The KB stays read-only even for
-  its owner. A configured web-search action may be offered at a dead end.
-  The client resumes an interrupt on the same agent POST with the server's
-  `threadId` and AG-UI `resume` payload as described below.
+- An Atlas chat holds no topic of its own (Atlas#357): it has a **topic set**
+  (`agent_chat_topics`, migration 0157), and `chats.kb_id` stays empty. A
+  question can add topics: `"forwardedProps":{"topicIds":["<KB UUID>", …]}`
+  (the older single `"kbId"` is read as one of them), on the first question of
+  a new chat or a later one. Each must be a topic the running user may search
+  now: `404 kb_not_found` when they cannot open it, `403 topic_join_required`
+  for a public topic they have not joined, `409 topic_unavailable` for a
+  withdrawn one, `409 too_many_topics` past 20. They are added in the same
+  transaction as the question, as the user's. A resume adds none.
+- `PUT /api/chats/{id}/topics/{kbId}` attaches a topic to an existing chat (the
+  same checks; it also takes a stop back) and `DELETE …` stops using one: it
+  stays in the set, marked `stopped`, and the agent no longer prefers it
+  (`404 topic_not_attached` for one the chat does not have). Both answer
+  `{"topics":[{"kbId","addedBy":"user"|"agent","stopped"?}]}`, the chat's set;
+  owner only, `404 thread_not_found` otherwise. A turn already running keeps
+  the topics it started with. Chat rows (`GET /api/chats`, `GET /api/chats/{id}`,
+  `GET /api/agents/atlas/chats`) carry `topics` too.
+- There is no automatic first search: the agent decides when to search. Its
+  instruction names the chat's active topics (searched by `kb_search` without
+  `topicIds`, up to three), the stopped ones (not searched unless the user asks),
+  and those it may not search now. A topic the agent searches that is not in the
+  set joins it as the agent's (`addedBy: "agent"`); a stopped one stays stopped.
+  Atlas keeps its agent instructions and the globally resolved answer model.
+  Topics stay read-only even for their owners. The client resumes an interrupt
+  on the same agent POST with the server's `threadId` and AG-UI `resume` payload
+  as described below.
 - All sends and resumes are detached `kind: "agent"` turns. The global
   `chat_async_turns_enabled` and per-KB `chat_agent_chat_enabled` switches
   govern the existing KB routes independently. Use a quoted `Idempotency-Key`
@@ -51,19 +59,17 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   Both return 429 with `Retry-After` when exhausted.
 - List the owner's threads with `GET /api/agents/atlas/chats` (array, newest
   activity first). Each row has `type: "agent"`, `agentId: "atlas"`, the
-  standard turn/read state, and `kbId` (empty string before binding).
+  standard turn/read state, `kbId` (always empty) and `topics`.
   The merged history also includes owned KB-less agent threads while the global gate is on. Continue a sendable thread using its chat ID as `threadId` on the same agent POST.
 - Reload the transcript at `GET /api/chats/{id}/messages` and snapshots at
   `GET /api/chats/{id}/turns`. Reattach with
   `GET /api/chats/{id}/turns/{turnId}/stream?after={cursor}` or
   `Last-Event-ID`. Explicitly stop via `POST /api/chats/{id}/turns/{turnId}/cancel`.
   These existing owner-scoped routes remain available after disabling discovery.
-  Once a KB is attached, the chat row, messages, turn snapshots and replay also
-  require the owner's current KB view permission. A revoked owner gets 403, a
-  missing chat or KB gets 404, and history lists and live `chat.turn` notifications
-  omit inaccessible threads. Research status and report export by chat ID apply the same check.
-  Each retrieval, including a model-requested follow-up search, checks current
-  access. A revoked view role stops the turn with the existing `stopped` status.
+  A topic's state never hides the chat: each search checks the topic's current
+  access, a topic the user cannot open any more answers as not found, and the
+  turn goes on. What the chat's answers cite of a topic whose citations the
+  reader may not see (or no longer sees) is read without citations.
 - A public topic taken offline (`isPublished: false`) is withdrawn for an owner who only joined it
   themselves. The chat stays usable: sends, resumes, branches and compaction work, and its history row is
   never `chatReadOnly`. The topic is not searched: the automatic first search is skipped, `kb_search` returns
@@ -80,8 +86,10 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
 - **The user's topics (Atlas#357).** Every Atlas chat, with or without an attached topic, has
   `topic_search` (`{"query"}`: the user's topics whose title or description matches, most matching
   words first, at most 8; an empty query lists the topics the agent may search) and `kb_search` with
-  `topicIds` (up to 3 topic ids; without them the attached topic is searched, and a chat without one is
-  told to find topics first). Each topic is checked at each search, as the attached one is: a topic the
+  `topicIds` (up to 3 topic ids, one call for all topics of a query; without them the attached topics
+  are searched, and a chat without one is told to find topics first). The step of such a search
+  carries `topics` (the ids it searched), which the step list shows by name; a topic chat's
+  `kb_search` searches its one topic, has no `topicIds` and names none. Each topic is checked at each search, as the attached one is: a topic the
   user cannot open answers as not found and the turn goes on; a withdrawn or unjoined one is refused.
   Visibility is `kbaccess.UserVisibleKBsCTE`'s, join and withdrawal `kbaccess.RequiresJoin` /
   `StagedReadOnly`. Published public topics the user has not joined are listed as such; the agent

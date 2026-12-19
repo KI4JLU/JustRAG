@@ -108,10 +108,10 @@ type AgentFlowDeps struct {
 	// TopicInstruction follows it: topicWithdrawnInstruction,
 	// topicNotJoinedInstruction, topicUpdatedInstruction or "".
 	TopicInstruction string
-	// GoneTopics are other topics the chat's earlier answers cite that cannot
-	// be searched now; GoneInstruction says so. Their evidence is dropped.
-	GoneTopics      []string
-	GoneInstruction string
+	// GoneTopics are topics of the chat (its set, or cited by its answers)
+	// that cannot be searched now; TopicInstruction says so. Their evidence is
+	// dropped.
+	GoneTopics []string
 	// HasFiles: the answer agent can open files the user attached. A topic
 	// without a hit is then no dead end.
 	HasFiles    bool
@@ -217,9 +217,9 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 			}
 			if retriever.unattached() {
 				// No attached topic: no floor retrieval and its prompt.
-				return deps.Instruction + deps.FileInstruction + deps.TopicInstruction + deps.GoneInstruction, nil
+				return deps.Instruction + deps.FileInstruction + deps.TopicInstruction, nil
 			}
-			return retriever.SystemPrompt() + deps.FileInstruction + deps.TopicInstruction + deps.GoneInstruction, nil
+			return retriever.SystemPrompt() + deps.FileInstruction + deps.TopicInstruction, nil
 		},
 		IncludeContents:      history,
 		Tools:                deps.Tools,

@@ -58,5 +58,13 @@ func (h *Handler) addAgentAccess(w http.ResponseWriter, r *http.Request, n int, 
 		}
 		row.setAgentAccess(def, auth.UserFromContext(r.Context()))
 	}
+	if defs == nil {
+		return true
+	}
+	if err := h.agentHistory.fillChatTopics(r.Context(), n, at); err != nil {
+		logctx.From(r.Context()).Error("chat.history: load agent chat topics", "error", err)
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch chat")
+		return false
+	}
 	return true
 }

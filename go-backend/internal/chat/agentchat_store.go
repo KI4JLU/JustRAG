@@ -14,11 +14,13 @@ import (
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
+// createAgentChat creates an agent chat. It holds no topic of its own: its
+// topics are its set (agent_chat_topics).
 func createAgentChat(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, title string) (string, error) {
 	var id string
-	err := tx.QueryRow(ctx, `INSERT INTO chats (user_id, harness_agent_id, kb_id, title, type)
-		VALUES ($1, $2, NULLIF($3,'')::uuid, $4, 'agent') RETURNING id::text`,
-		sc.UserID, sc.AgentID, sc.KBID, title).Scan(&id)
+	err := tx.QueryRow(ctx, `INSERT INTO chats (user_id, harness_agent_id, title, type)
+		VALUES ($1, $2, $3, 'agent') RETURNING id::text`,
+		sc.UserID, sc.AgentID, title).Scan(&id)
 	return id, err
 }
 
@@ -33,31 +35,6 @@ func agentThreadKB(ctx context.Context, db agentChatQuery, userID, agentID, chat
 		return "", fmt.Errorf("read agent thread resource: %w", err)
 	}
 	return bound, nil
-}
-
-// Admission holds a row lock. Repeat the preflight comparison under that lock
-// so concurrent first attachments cannot change the resource under a turn.
-func bindAgentKB(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, chatID string) error {
-	bound, err := agentThreadKB(ctx, tx, sc.UserID, sc.AgentID, chatID)
-	if err != nil {
-		return err
-	}
-	if bound == sc.KBID {
-		return nil
-	}
-	if bound != "" {
-		return errAgentKBMismatch
-	}
-	if _, err := tx.Exec(ctx, `UPDATE chats SET kb_id = $2 WHERE id = $1`, chatID, sc.KBID); err != nil {
-		return fmt.Errorf("bind agent thread: %w", err)
-	}
-	// The usage trigger (migration 0141) counts a chat on insert, when this one
-	// had no topic. Its earlier messages stay uncounted: they were not about it.
-	if _, err := tx.Exec(ctx, `INSERT INTO kb_usage_daily (kb_id, day, chats) VALUES ($1, now()::date, 1)
-		ON CONFLICT (kb_id, day) DO UPDATE SET chats = kb_usage_daily.chats + 1`, sc.KBID); err != nil {
-		return fmt.Errorf("count agent thread for its topic: %w", err)
-	}
-	return nil
 }
 
 // GetAgentChats returns an owner's history for one agent, including threads

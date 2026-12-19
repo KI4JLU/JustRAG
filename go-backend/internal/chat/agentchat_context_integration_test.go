@@ -178,7 +178,14 @@ func TestAgentContextPendingApproval(t *testing.T) {
 		}
 	}
 	f.chatID = id
-	in := agentUserMsg(id, "Search the topic")
+	// The agent asks the user: the open question the compaction must not cover.
+	client.mu.Lock()
+	client.turns = [][]ai.StreamChunk{{
+		{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "ask-1", Name: agui.UserQuestionTool, Arguments: askPeriod}}},
+		{FinishReason: "tool_calls", Done: true},
+	}}
+	client.mu.Unlock()
+	in := agentUserMsg(id, "Which period?")
 	in["forwardedProps"] = map[string]any{"kbId": f.kbID}
 	_, wire := surfaceRequest(t, f.server, route, f.userID, in)
 	require.Contains(t, wire, `"type":"interrupt"`)
@@ -255,16 +262,19 @@ func TestAgentCompactsDuringToolLoop(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &view))
 	require.NotEmpty(t, view.Compactions)
 	card := view.Compactions[len(view.Compactions)-1]
-	require.Equal(t, 2, card.Counts.Files)
-	require.Equal(t, 2, card.Counts.Sources)
-	require.Contains(t, card.Summary, "[2] schedule.pdf")
-	require.Contains(t, card.Summary, "[1] mensa.pdf")
-	require.Contains(t, string(last), "[2] schedule.pdf")
+	// No first search (the agent searches when it needs to, Atlas#357): the
+	// summary covers the first call, whose source is [1].
+	require.Equal(t, 1, card.Counts.Files)
+	require.Equal(t, 1, card.Counts.Sources)
+	require.Contains(t, card.Summary, "[1] schedule.pdf")
+	require.Contains(t, string(last), "[1] schedule.pdf")
 	_, err := f.pool.Exec(t.Context(), "DELETE FROM kb_members WHERE kb_id=$1 AND user_id=$2", f.kbID, f.userID)
 	require.NoError(t, err)
+	// The chat stays open without the topic (Atlas#357); what it found there is not shown.
 	resp, body = surfaceRequest(t, f.server, path, f.userID, nil)
-	require.Equal(t, 403, resp.StatusCode, body)
+	require.Equal(t, 200, resp.StatusCode, body)
 	require.NotContains(t, body, "mensa.pdf")
+	require.NotContains(t, body, "schedule.pdf")
 
 }
 

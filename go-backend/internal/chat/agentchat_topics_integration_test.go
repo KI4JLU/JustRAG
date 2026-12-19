@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -165,4 +166,116 @@ func TestIndependentAgentSearchesUserTopics(t *testing.T) {
 	require.NotEmpty(t, requests)
 	require.Contains(t, requests[0], "cannot be searched now")
 	require.NotContains(t, requests[0], "From "+joined, "the earlier search result is removed")
+}
+
+// An agent chat's topic set (Atlas#357): the owner attaches topics they may
+// search and stops using them; a stopped topic stays listed and is no longer
+// searched by default; a topic the agent searches joins the set as the
+// agent's. Oracle: the routes' answers and the searches' topics.
+func TestAgentChatTopicSet(t *testing.T) {
+	var mu sync.Mutex
+	var searched []string
+	client := &agentFakeClient{}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+		d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
+		d.prepare = func(_ context.Context, p ChatContextParams) (*ChatContext, error) {
+			mu.Lock()
+			searched = append(searched, p.KbID)
+			mu.Unlock()
+			chunks := []vector.SearchChunk{{ID: uuid.NewString(), FileID: p.KbID, FileName: "f.pdf", Content: "From " + p.KbID}}
+			sources, text := buildChatSourcesAndContext(chunks)
+			return &ChatContext{Sources: sources, Context: text, FinalChunks: chunks}, nil
+		}
+	})
+	topic := func(name, visibility string, published bool, owner string) string {
+		t.Helper()
+		var id string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO knowledge_bases (name, visibility, is_published)
+			VALUES ($1, $2, $3) RETURNING id::text`, name, visibility, published).Scan(&id))
+		if owner != "" {
+			_, err := f.pool.Exec(t.Context(), `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, 'owner')`, id, owner)
+			require.NoError(t, err)
+		}
+		t.Cleanup(func() { _, _ = f.pool.Exec(context.Background(), `DELETE FROM knowledge_bases WHERE id=$1`, id) })
+		return id
+	}
+	mine := topic("Eigenes", "private", false, f.userID)
+	second := topic("Zweites", "private", false, f.userID)
+	public := topic("Offen", "public", true, "")
+	other := agentChatUser(t, f.pool)
+	foreign := topic("Fremd", "private", false, other)
+	const route = "/api/agents/atlas/agui/chat"
+	script := func(turns ...[]ai.StreamChunk) {
+		client.mu.Lock()
+		client.turns = turns
+		client.mu.Unlock()
+		mu.Lock()
+		searched = nil
+		mu.Unlock()
+	}
+
+	script(agentTextTurn("Hallo."))
+	resp, wire := surfaceRequest(t, f.server, route, f.userID, agentUserMsg("", "Hallo"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	id := resp.Header.Get("X-Chat-Id")
+	path := func(kb string) string { return "/api/chats/" + id + "/topics/" + kb }
+	call := func(method, user, kb string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, f.server.URL+path(kb), nil)
+		require.NoError(t, err)
+		req.Header.Set("X-Test-User", user)
+		res, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		var b strings.Builder
+		_, _ = io.Copy(&b, res.Body)
+		return res.StatusCode, b.String()
+	}
+
+	code, body := call(http.MethodPut, f.userID, mine)
+	require.Equal(t, http.StatusOK, code, body)
+	require.JSONEq(t, `{"topics":[{"kbId":"`+mine+`","addedBy":"user"}]}`, body)
+	code, body = call(http.MethodPut, f.userID, public)
+	require.Equal(t, http.StatusForbidden, code, body)
+	require.Contains(t, body, "topic_join_required")
+	code, body = call(http.MethodPut, f.userID, foreign)
+	require.Equal(t, http.StatusNotFound, code, body)
+	require.Contains(t, body, "kb_not_found")
+	code, _ = call(http.MethodPut, other, mine)
+	require.Equal(t, http.StatusNotFound, code, "another user's chat")
+	code, body = call(http.MethodDelete, f.userID, second)
+	require.Equal(t, http.StatusNotFound, code, body)
+	require.Contains(t, body, "topic_not_attached")
+
+	// Without topic ids kb_search searches the chat's active topics.
+	script(agentToolTurn("s1", "q"), agentTextTurn("Eins."))
+	resp, wire = surfaceRequest(t, f.server, route, f.userID, agentUserMsg(id, "Frage"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	mu.Lock()
+	require.Equal(t, []string{mine}, searched)
+	mu.Unlock()
+
+	// Stopped, it stays listed and is searched no more by default; a topic the
+	// agent names joins the set as its own.
+	code, body = call(http.MethodDelete, f.userID, mine)
+	require.Equal(t, http.StatusOK, code, body)
+	require.JSONEq(t, `{"topics":[{"kbId":"`+mine+`","addedBy":"user","stopped":true}]}`, body)
+	script(agentToolTurn("s2", "q"), []ai.StreamChunk{
+		{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: "s3", Name: "kb_search", Arguments: `{"query":"q","topicIds":["` + second + `"]}`}}},
+		{FinishReason: "tool_calls", Done: true},
+	}, agentTextTurn("Zwei."))
+	resp, wire = surfaceRequest(t, f.server, route, f.userID, agentUserMsg(id, "Noch eine"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	mu.Lock()
+	require.Equal(t, []string{second}, searched, "the stopped topic is not searched by default")
+	mu.Unlock()
+	reqs := client.requests()
+	require.Contains(t, reqs[len(reqs)-1].Messages[0].Content, "The user stopped using these topics")
+	_, body = surfaceRequest(t, f.server, "/api/chats/"+id, f.userID, nil)
+	require.Contains(t, body, `"topics":[{"kbId":"`+mine+`","addedBy":"user","stopped":true},{"kbId":"`+second+`","addedBy":"agent"}]`)
+
+	// The user's attach takes the stop back.
+	code, body = call(http.MethodPut, f.userID, mine)
+	require.Equal(t, http.StatusOK, code, body)
+	require.Contains(t, body, `{"kbId":"`+mine+`","addedBy":"user"}`)
 }

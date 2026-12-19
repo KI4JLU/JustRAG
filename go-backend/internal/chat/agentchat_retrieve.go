@@ -57,6 +57,11 @@ type AgentRetriever struct {
 	// forKB is the reader and searcher of a topic other than Bound (its
 	// overrides); nil uses Config and Search.
 	forKB func(ctx context.Context, kbID string) (SiteConfigReader, vector.Searcher)
+	// Preferred are the chat's active topics (Atlas#357): kb_search without
+	// topic ids searches up to maxTopicsPerSearch of them.
+	Preferred []string
+	// onSearched notes a topic the agent searched (its chat's set); may be nil.
+	onSearched func(ctx context.Context, kbID string)
 	// topicName names a topic in a result of several; nil names it by id.
 	topicName func(ctx context.Context, kbID string) string
 	// seeCitations reports whether the user may see the topic's citations; a
@@ -140,6 +145,9 @@ func (r *AgentRetriever) Dispatch(ctx context.Context, kbID, name string, args j
 		}
 	}
 	if kbID == "" {
+		if r.Topics && len(r.Preferred) > 0 {
+			return r.searchTopics(ctx, a.Query, r.Preferred[:min(len(r.Preferred), maxTopicsPerSearch)])
+		}
 		return mcp.ToolResult{Text: agentNoTopicText}, nil
 	}
 	res, err := r.search(ctx, kbID, name, args)
@@ -211,6 +219,9 @@ func (r *AgentRetriever) searchTopics(ctx context.Context, query string, ids []s
 		r.mu.Unlock()
 		parts = append(parts, heading+text)
 		chunks = append(chunks, resultChunks(cc.FinalChunks)...)
+		if r.onSearched != nil {
+			r.onSearched(ctx, id)
+		}
 	}
 	return mcp.ToolResult{Text: strings.Join(parts, "\n\n"), Chunks: chunks}, nil
 }
@@ -439,6 +450,25 @@ func (r *AgentRetriever) chunkTopics(result map[string]any) (topics []string, kn
 		}
 	}
 	return topics, true
+}
+
+// hideCitationsOf hides the turn's citations when a topic of sources hides
+// its citations from the user (seeCitations).
+func (r *AgentRetriever) hideCitationsOf(ctx context.Context, sources []ChatSource) {
+	if r == nil || r.seeCitations == nil {
+		return
+	}
+	seen := map[string]bool{}
+	for _, s := range sources {
+		if s.KBID == "" || seen[s.KBID] {
+			continue
+		}
+		seen[s.KBID] = true
+		if !r.seeCitations(ctx, s.KBID) {
+			r.hidden.Store(true)
+			return
+		}
+	}
 }
 
 // unattached: an agent chat without a topic. It has no floor retrieval; its

@@ -814,6 +814,7 @@ func kbDeleteSteps(kbID string) []txStep {
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
 		{workspacesOfKBChats, []any{kbID}},
+		{`DELETE FROM agent_chat_topics WHERE kb_id = $1`, []any{kbID}}, // migration 0157
 		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
@@ -877,6 +878,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{agentRunsOfKBsChats, []any{kbIDs}},
 			txStep{attachmentsOfKBsChats, []any{kbIDs}},
 			txStep{workspacesOfKBsChats, []any{kbIDs}},
+			txStep{`DELETE FROM agent_chat_topics WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}}, // migration 0157
 			txStep{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
 			txStep{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
 			txStep{`DELETE FROM chats WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
@@ -1008,6 +1010,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
 		{workspacesOfKBChats, []any{kbID}},
+		{`DELETE FROM agent_chat_topics WHERE kb_id = $1`, []any{kbID}}, // migration 0157
 		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},

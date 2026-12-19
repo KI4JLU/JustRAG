@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -513,21 +512,21 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		answerModel = &stepModel{LLM: answerModel, steps: props.steps}
 	}
 	answerModel = &silenceModel{LLM: answerModel}
-	topic, err := h.topicInstruction(ctx, kbID, props)
+	topics, err := h.chatTopicsState(ctx, props)
 	if err != nil {
 		return nil, err
 	}
-	gone, goneInstruction, err := h.goneTopics(ctx, kbID, props)
-	if err != nil {
-		return nil, err
+	if retriever != nil && retriever.Topics {
+		retriever.Preferred = topics.preferred
+		chatID := props.chatID
+		retriever.onSearched = func(ctx context.Context, kbID string) { h.noteSearchedTopic(ctx, chatID, kbID) }
 	}
 	flow, err := NewAgentFlow(AgentFlowDeps{
 		Model:                answerModel,
 		ResumeAnswer:         props.resumeAnswer,
 		FileInstruction:      props.fileInstruction,
-		TopicInstruction:     topic,
-		GoneTopics:           gone,
-		GoneInstruction:      goneInstruction,
+		TopicInstruction:     topics.instruction,
+		GoneTopics:           topics.gone,
 		HasFiles:             props.hasFiles,
 		Retriever:            retriever,
 		Tools:                tools,
@@ -548,37 +547,6 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		return nil, err
 	}
 	return h.agentRunner(ctx, runner.Config{AppName: agentChatApp, Agent: flow, SessionService: h.d.Sessions, AutoCreateSession: true}, props, baseModel.Name())
-}
-
-// topicInstruction tells an agent that its chat's topic is withdrawn, not
-// joined or no longer visible, or was released again after some of the chat's
-// answers. Without it the turn still runs. A failed access lookup fails the
-// turn: a resumed answer would otherwise keep evidence it may not hold any
-// more. Only the release date is optional.
-func (h *AgentChatHandler) topicInstruction(ctx context.Context, kbID string, props agentChatProps) (string, error) {
-	if props.agent == nil || kbID == "" || props.chatID == "" || h.d.Store == nil {
-		return "", nil
-	}
-	visible, state, err := h.d.Store.agentKBAccess(ctx, props.userID, kbID)
-	if err != nil {
-		return "", fmt.Errorf("agentchat: topic access: %w", err)
-	}
-	if !visible {
-		// Gone since the turn was admitted: nothing of it is evidence now.
-		state = topicWithdrawn
-	}
-	if state != topicAvailable {
-		_, instruction := topicRefusal(state.err())
-		return instruction, nil
-	}
-	updated, err := h.d.Store.topicUpdatedSince(ctx, props.chatID, kbID)
-	if err != nil {
-		logctx.From(ctx).Warn("agentchat: topic release check failed", "chat_id", props.chatID, "error", err)
-	}
-	if !updated {
-		return "", nil
-	}
-	return topicUpdatedInstruction, nil
 }
 
 // actionAvailable reports whether a dead-end tool can run for the user
@@ -760,6 +728,8 @@ type agentChatProps struct {
 	chatID, userID string
 	// results keeps the full text of shortened tool results.
 	results *savedResults
+	// addTopics are the topics the question adds to its agent chat (Atlas#357).
+	addTopics []string
 	// webUses counts the turn's web tool calls; restored across a pause.
 	webUses   map[string]int
 	reasoning string // low | medium | high; "" = none

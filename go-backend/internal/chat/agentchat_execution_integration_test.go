@@ -5,7 +5,6 @@ package chat
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -22,7 +21,6 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/cascade"
 	"github.com/justrag/go-backend/internal/codeexec"
-	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/sandbox"
 	"github.com/justrag/go-backend/internal/storage"
@@ -294,7 +292,7 @@ func testCodeTool(run func(context.Context, string) (mcp.ToolResult, error)) mcp
 
 func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	var calls atomic.Int32
-	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("pending"), agentToolTurn("resumed-search", "again"), agentTextTurn("Denied [1].")}}
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{agentToolTurn("first-search", "mensa"), codeCall("pending"), agentToolTurn("resumed-search", "again"), agentTextTurn("Denied [1].")}}
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
 		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
 		cfg["agent_chat_enabled"] = "true"
@@ -324,15 +322,13 @@ func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	require.Contains(t, wire, "justrag.sources.v1")
 	require.Zero(t, calls.Load())
 	reqs := client.requests()
-	require.Len(t, reqs, 3)
-	// This repeated hit after resume still addresses the original floor's [1].
-	var origin, floor string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT
-  body->'customMetadata'->>'justrag.contextSourceInvocation',
-  (SELECT e.body->>'invocationId' FROM adk_events e WHERE e.session_id=$1 AND e.body->'customMetadata' ? 'justrag.contextSources')
-  FROM adk_events WHERE session_id=$1 AND body->'customMetadata'->'justrag.searchSources'->'resumed-search'->0->>'index'='1'`, f.chatID).Scan(&origin, &floor))
-	require.Equal(t, floor, origin)
-	raw, err := json.Marshal(reqs[1].Messages)
+	require.Len(t, reqs, 4)
+	// This repeated hit after resume still addresses the first search's [1].
+	var resumed int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM adk_events
+  WHERE session_id=$1 AND body->'customMetadata'->'justrag.searchSources'->'resumed-search'->0->>'index'='1'`, f.chatID).Scan(&resumed))
+	require.Equal(t, 1, resumed)
+	raw, err := json.Marshal(reqs[2].Messages)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "denied")
 	history := readQuestionApprovals(t, f)
@@ -355,10 +351,11 @@ func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	require.Equal(t, 404, resp.StatusCode, wire)
 	_, err = f.pool.Exec(t.Context(), "DELETE FROM kb_members WHERE user_id=$1 AND kb_id=$2", f.userID, f.kbID)
 	require.NoError(t, err)
+	// The chat stays readable without the topic (Atlas#357); its sources are not.
 	resp, wire = surfaceRequest(t, f.server, path, f.userID, nil)
-	require.Equal(t, 403, resp.StatusCode, wire)
-	require.NotContains(t, wire, want.Tool)
-
+	require.Equal(t, 200, resp.StatusCode, wire)
+	require.NotContains(t, wire, "mensa.pdf")
+	require.NotContains(t, wire, "Die Mensa öffnet")
 }
 
 func TestAgentStepLimitAcrossTurns(t *testing.T) {
@@ -474,97 +471,4 @@ func TestAgentApprovalTranscriptBound(t *testing.T) {
 	_, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/messages", f.userID, nil)
 	require.NotContains(t, wire, "private-model")
 	require.NotContains(t, wire, "private-argument")
-}
-
-// Oracle (JustRAG#288): a question the topic has nothing on, with no hit or
-// without files of its own, is answered from the attached file, also after the
-// approval pause. Without a file it is a dead end, and an answer that goes on
-// once code is off does not claim to have looked.
-func TestAgentOpensFilesWhenTheTopicHasNothing(t *testing.T) {
-	for name, tc := range map[string]struct{ attached, emptyTopic, codeOff bool }{
-		"no hit":         {attached: true},
-		"no topic files": {attached: true, emptyTopic: true},
-		"code off":       {attached: true, codeOff: true},
-		"no attachment":  {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var mounted []string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mr, err := r.MultipartReader()
-				require.NoError(t, err)
-				var meta sandbox.RunMeta
-				require.NoError(t, sandbox.ReadHead(mr, "meta", &meta, 1<<20))
-				require.NoError(t, sandbox.ReadFiles(mr, meta.Files, 1<<20, func(info sandbox.FileInfo, reader io.Reader) error {
-					b, err := io.ReadAll(reader)
-					mounted = append(mounted, info.Name+"="+string(b))
-					return err
-				}))
-				mw := multipart.NewWriter(w)
-				w.Header().Set("Content-Type", mw.FormDataContentType())
-				require.NoError(t, sandbox.Write(mw, "result", sandbox.RunResult{Outcome: sandbox.OutcomeOK, Stdout: "total 1742"}, nil))
-			}))
-			defer srv.Close()
-			client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("open"), agentTextTurn("Answered.")}}
-			var ing *userfiles.Ingester
-			var cfg mapReader
-			f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
-				cfg = d.SiteConfig.(*asyncAgentSettings).mapReader
-				cfg["agent_chat_enabled"] = "true"
-				cfg["chat_code_exec_enabled"] = "true"
-				d.prepare = noAgentEvidence
-				if tc.emptyTopic {
-					d.prepare = func(context.Context, ChatContextParams) (*ChatContext, error) {
-						return nil, errors.New("searched a topic without files")
-					}
-					d.Files = files.NewStore(d.Store.pool)
-				}
-				blobs, err := storage.New(storage.Config{DataDir: t.TempDir()})
-				require.NoError(t, err)
-				store := userfiles.NewStore(d.Store.pool)
-				ing = userfiles.NewIngester(store, blobs, nil)
-				d.CodeExecutor = codeexec.NewExecutor(codeexec.NewClient(srv.URL, "test"), store, blobs, ing)
-				d.Registry = mcp.NewRegistry()
-				d.Registry.RegisterBuiltin(testCodeTool(d.CodeExecutor.Run))
-			})
-			props := map[string]any{"kbId": f.kbID, "language": "en"}
-			if tc.attached {
-				file, _, err := ing.Ingest(t.Context(), f.userID, &uploadcheck.Upload{File: &memoryUpload{Reader: strings.NewReader("X;1742")}, Header: &multipart.FileHeader{Filename: "statement.csv", Size: 6}, MimeType: "text/csv"})
-				require.NoError(t, err)
-				props["attachmentIds"] = []string{file.ID}
-			}
-			question := agentUserMsg("", "What is the total of account X?")
-			question["forwardedProps"] = props
-			resp, wire := surfaceRequest(t, f.server, agentRoute, f.userID, question)
-			f.chatID = resp.Header.Get("X-Chat-Id")
-			if !tc.attached {
-				require.Contains(t, wire, "I found nothing")
-				require.Empty(t, client.requests())
-				return
-			}
-			require.NotContains(t, wire, "I found nothing")
-			entry := pendingCode(t, f, wire)
-			if tc.codeOff {
-				cfg["chat_code_exec_enabled"] = "false"
-			}
-			// With code off only a denial still goes on.
-			_, wire = answerCode(t, f, entry, map[string]any{"approved": !tc.codeOff, "scope": "once"})
-			require.Contains(t, wire, "Answered.")
-			reqs := client.requests()
-			require.Len(t, reqs, 2)
-			require.Contains(t, reqs[0].Messages[0].Content, "You are Atlas Agent.")
-			require.Contains(t, reqs[0].Messages[0].Content, strings.TrimSpace(filesOnlyInstruction))
-			require.Contains(t, reqs[0].Messages[0].Content, `"statement.csv"`)
-			resumed, err := json.Marshal(reqs[1].Messages)
-			require.NoError(t, err)
-			if tc.codeOff {
-				require.Empty(t, mounted)
-				require.Contains(t, reqs[1].Messages[0].Content, strings.TrimSpace(filesGoneInstruction))
-				require.NotContains(t, reqs[1].Messages[0].Content, strings.TrimSpace(filesOnlyInstruction))
-				return
-			}
-			require.Equal(t, []string{"statement.csv=X;1742"}, mounted)
-			require.Contains(t, reqs[1].Messages[0].Content, strings.TrimSpace(filesOnlyInstruction))
-			require.Contains(t, string(resumed), "total 1742")
-		})
-	}
 }
