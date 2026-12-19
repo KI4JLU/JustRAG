@@ -18,6 +18,8 @@ export const agentContextTranslations = {
   detailsSubagentFailed: { de: 'Fehlgeschlagen', en: 'Failed' },
   detailsSubagentStopped: { de: 'Abgebrochen', en: 'Stopped' },
   detailsSkills: { de: 'Verwendete Skills', en: 'Skills used' },
+  detailsEmptyTitle: { de: 'Noch nichts hier', en: 'Nothing here yet' },
+  detailsEmpty: { de: 'Ergebnisse, Unteragenten und verwendete Skills dieses Chats erscheinen hier.', en: 'Results, subagents and skills this chat uses appear here.' },
   contextTitle: { de: 'Kontext dieses Chats', en: 'Context for this chat' },
   contextRing: { de: 'Kontext: {n} % belegt', en: 'Context: {n}% used' },
   contextUsed: { de: '{n} % belegt', en: '{n}% used' },

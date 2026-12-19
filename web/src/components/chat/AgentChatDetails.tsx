@@ -1,7 +1,7 @@
 import { createElement, useMemo, useState, type ReactNode } from 'react';
-import { Bot, CircleCheck, CircleStop, FileText, Library, Lock, SquareSlash, Users } from 'lucide-react';
+import { Bot, CircleCheck, CircleStop, FileText, Library, Lock, Shapes, SquareSlash, Users } from 'lucide-react';
 import {
-  Badge, SidebarCard, SidebarCardList, SidebarPanel, SidebarSection, Stack, type SidebarItemStatus,
+  Badge, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, SidebarCard, SidebarCardList, SidebarPanel, SidebarSection, Stack, type SidebarItemStatus,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -75,11 +75,11 @@ export function AgentChatDetails({ status, messages, kb, onFileOpened }: Props) 
     void downloadAnswerFile(file).catch(error => toast.error(userErrorMessage(error, t, { fallbackKey: 'downloadFailed' })));
   };
 
-  // An empty section says so by its count of 0 alone, without a line of its own.
-  const section = (id: DetailsSectionId, count: number, rows: ReactNode) => (
+  // A section with nothing in it is left out.
+  const section = (id: DetailsSectionId, count: number, rows: ReactNode) => count > 0 && (
     <SidebarSection key={id} label={t(SECTION_LABEL[id])} count={count} open={!folded.includes(id)}
       onOpenChange={open => setFolded(prev => open ? prev.filter(key => key !== id) : [...prev, id])}>
-      {rows && <SidebarCardList>{rows}</SidebarCardList>}
+      <SidebarCardList>{rows}</SidebarCardList>
     </SidebarSection>
   );
 
@@ -113,13 +113,22 @@ export function AgentChatDetails({ status, messages, kb, onFileOpened }: Props) 
     ))),
   };
 
+  const sections = DETAILS_SECTIONS.map(id => render[id]()).filter(Boolean);
   return (
     <SidebarPanel density="compact">
-      <Stack asChild gap="none">
-        <ul className="m-0 list-none p-0" data-sidebar-card-groups="">
-          {DETAILS_SECTIONS.map(id => render[id]())}
-        </ul>
-      </Stack>
+      {sections.length > 0 ? (
+        <Stack asChild gap="none">
+          <ul className="m-0 list-none p-0" data-sidebar-card-groups="">{sections}</ul>
+        </Stack>
+      ) : (
+        <Empty size="sm">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><Shapes aria-hidden="true" /></EmptyMedia>
+            <EmptyTitle>{t('detailsEmptyTitle')}</EmptyTitle>
+            <EmptyDescription>{t('detailsEmpty')}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
     </SidebarPanel>
   );
 }

@@ -56,13 +56,23 @@ describe('chatSubagents', () => {
 describe('AgentChatDetails', () => {
   const row = (title: string) => screen.getByText(title).closest('li')!;
 
-  it('shows the four sections empty with a count of 0, resources first', () => {
-    render(<AgentChatDetails status="idle" messages={[]} />);
+  it('leaves out empty sections, and says so when every section is empty', () => {
+    const { rerender } = render(<AgentChatDetails status="idle" messages={[]} />);
     expect(screen.queryByText('detailsStatus')).toBeNull();
-    expect(screen.getByText('detailsResources')).toBeInTheDocument();
-    // An empty section is its heading with a count of 0, no empty text.
-    expect(screen.getAllByText('0')).toHaveLength(4);
-    expect(document.querySelector('[data-slot="sidebar-section-empty"]')).toBeNull();
+    expect(screen.queryByText('detailsResources')).toBeNull();
+    expect(screen.getByText('detailsEmptyTitle')).toBeInTheDocument();
+    expect(screen.getByText('detailsEmpty')).toBeInTheDocument();
+    rerender(<AgentChatDetails status="idle" messages={[answer([skill('pdf')], [file('A.md')])]} />);
+    expect(screen.queryByText('detailsEmpty')).toBeNull();
+    expect(screen.queryByText('detailsResources')).toBeNull();
+    expect(screen.queryByText('detailsSubagents')).toBeNull();
+    const order = ['detailsResults', 'detailsSkills'].map(label => screen.getByText(label));
+    expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows the sections in a fixed order, resources first', () => {
+    const kb = { id: 'kb', name: 'Ordnungen', visibility: 'private', myRole: 'view' } as unknown as KnowledgeBase;
+    render(<AgentChatDetails status="idle" kb={kb} messages={[answer([skill('pdf'), call('a', 'Agent', 'Plan'), result('a')], [file('A.md')])]} />);
     const order = ['detailsResources', 'detailsResults', 'detailsSubagents', 'detailsSkills'].map(label => screen.getByText(label));
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
