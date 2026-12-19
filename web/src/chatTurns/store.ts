@@ -143,7 +143,7 @@ export class ChatTurnStore {
   private historyListeners = new Set<Listener>();
   private answers = new Map<string, ReadonlyMap<string, TurnAnswer>>();
   private activities = new Map<string, AgentActivity>();
-  private resuming = new Map<string, AbortController>();
+  private resuming = new Map<string, { controller: AbortController; done: Promise<boolean>; choices: string }>();
   private readers = new Map<string, Attachment>();
   private opening = new Map<string, AbortController>();
   private leaving = new Map<string, ReturnType<typeof setTimeout>>();
@@ -487,27 +487,63 @@ export class ChatTurnStore {
   // approved call keeps its row and gets its result there.
   async resume(chatId: string, agentId: string, key: string, choices: AgentResume[], language: string,
     kbId: string | undefined, optimistic: QuestionApproval[], steps: TrajectoryEvent[] | undefined, admitted: () => void) {
-    if (this.resuming.has(chatId)) return;
+    // The same decisions sent again share the pending request's outcome. Other decisions
+    // are refused: only the pending ones reach the server (views wait, see resumePending).
+    const pending = this.resuming.get(chatId);
+    if (pending) {
+      if (pending.choices !== JSON.stringify(choices)) throw new Error('resume_pending');
+      if (await pending.done) admitted();
+      return;
+    }
     const controller = new AbortController();
-    this.resuming.set(chatId, controller);
+    const done = this.admitResume(chatId, agentId, key, choices, language, kbId, optimistic, steps, controller);
+    this.resuming.set(chatId, { controller, done, choices: JSON.stringify(choices) });
+    this.notifyAnswers(chatId);
+    let admittedTurn: boolean;
+    try {
+      admittedTurn = await done;
+    } finally {
+      if (this.resuming.get(chatId)?.controller === controller) {
+        this.resuming.delete(chatId);
+        this.notifyAnswers(chatId);
+      }
+    }
+    if (admittedTurn) admitted();
+  }
+
+  /** Whether a pause of this chat is being resumed: a view that comes back meanwhile takes no other decisions. */
+  resumePending(chatId: string) {
+    return this.resuming.has(chatId);
+  }
+
+  /** The pending resume's outcome: true once its turn is admitted. */
+  resumed(chatId: string): Promise<boolean> | undefined {
+    return this.resuming.get(chatId)?.done.catch(() => false);
+  }
+
+  private notifyAnswers(chatId: string) {
+    this.answerListeners.get(chatId)?.forEach(listener => listener());
+  }
+
+  private async admitResume(chatId: string, agentId: string, key: string, choices: AgentResume[], language: string,
+    kbId: string | undefined, optimistic: QuestionApproval[], steps: TrajectoryEvent[] | undefined, controller: AbortController): Promise<boolean> {
     if (optimistic.length) this.updateAgentActivity(chatId, optimistic);
     try {
       const response = await postAgentTurn(agentId, key, controller.signal,
         { threadId: chatId, messages: [], resume: choices, forwardedProps: { language } }, kbId);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       if (!response.ok) throw await httpErrorFrom(response);
       const id = response.headers.get('X-Chat-Turn-Id');
       if (!id || response.headers.get('X-Chat-Id') !== chatId) throw new Error('missing admission');
       const trajectory = steps?.filter(step => step.stage !== 'agent_worked');
+      // The resumed answer is in the tree before `admitted` selects its question: selecting
+      // it first would show the question without an answer for one render.
       this.accept(chatId, id, response, controller, { answer: { role: 'ai', content: '', ...(trajectory?.length && { trajectory }) } }, true);
-      // After the resumed answer is in the tree: selecting its question first would show
-      // the question without an answer for one render.
-      admitted();
+      return true;
     } catch (error) {
       this.discardPendingApprovals(chatId, optimistic);
       if (!controller.signal.aborted) throw error;
-    } finally {
-      if (this.resuming.get(chatId) === controller) this.resuming.delete(chatId);
+      return false;
     }
   }
 
@@ -998,7 +1034,7 @@ export class ChatTurnStore {
   }
 
   disconnect() {
-    this.resuming.forEach(controller => controller.abort());
+    this.resuming.forEach(({ controller }) => controller.abort());
     this.resuming.clear();
     this.session.abort();
     this.session = new AbortController();
