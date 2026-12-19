@@ -1,24 +1,40 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ReactNode, RefObject } from 'react';
+import type { FormEvent, ReactNode, RefObject } from 'react';
 import {
   PromptInput, PromptInputAttachment, PromptInputAttachments, InputGroupAddon,
   PromptInputActionMenu, PromptInputActionMenuTrigger, PromptInputActionMenuContent, PromptInputActionAddAttachments,
-  usePromptInputAttachments, cn,
+  usePromptInputAttachments,
 } from '@ki4jlu/design-system';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
-import type { useChat } from '../../hooks/useChat';
+import type { ComposerDraft } from '../../hooks/composerDraft';
+import type { MessageAttachment } from '../../types';
 import { useUploadStorageNotice } from '../../hooks/useUploadStorageNotice';
 import { ChatAttachmentUploadError, toMessageAttachments, uploadChatAttachment, type UploadedChatAttachment } from '../../utils/chatAttachments';
 
+/** What the composer sends: the draft's text at its revision, and the uploaded files. */
+export interface AgentComposerSubmission {
+  text: string;
+  revision: number;
+  attachments: MessageAttachment[];
+}
+
+/** Sends a submission; false (or a throw) keeps the draft and its files for another try. */
+export type AgentComposerSend = (event: FormEvent, submission: AgentComposerSubmission) => Promise<boolean>;
+
 interface Props {
-  chat: ReturnType<typeof useChat>;
+  draft: ComposerDraft;
+  /** A message is on its way: the composer waits (the chat's `loading`). */
+  busy?: boolean;
+  onSend: AgentComposerSend;
   locked: boolean;
   /** The + menu and dropping files only (an open question keeps the text field). */
   attachLocked?: boolean;
   /** Measures the + group for the textarea's notch (useComposerNotch). */
   actionsRef: (el: HTMLDivElement | null) => void | (() => void);
+  /** Entries of the + menu above „attach files" (the skills). */
+  leadingMenuItems?: ReactNode;
   /** Further entries of the + menu, below „attach files" (the topic). */
   menuItems?: ReactNode;
   /** Chips before the files in the attachment row (the chosen skill). */
@@ -27,6 +43,8 @@ interface Props {
   onMenuCloseAutoFocus?: (event: Event) => void;
   /** While the agent's question is open the submit answers it (the drawer's next or send) instead of sending a message. */
   onAnswer?: () => void;
+  /** The topics attached to the message, before the files (AgentTopicChip). */
+  topicChips?: ReactNode;
   children: ReactNode;
 }
 
@@ -36,13 +54,13 @@ type Files = ReturnType<typeof usePromptInputAttachments>;
 function AttachmentRow({ leading, uploading }: { leading?: ReactNode; uploading?: ReadonlySet<string> }) {
   const { t } = useTheme();
   const { files } = usePromptInputAttachments();
-  return <PromptInputAttachments leading={leading} className={cn('order-first basis-full flex-nowrap overflow-x-auto px-3 pt-3',
-    files.length && 'border-b border-outline-variant pb-2')}>{file => <PromptInputAttachment data={file} className="shrink-0"
+  return <PromptInputAttachments leading={leading} separated={files.length > 0 || leading != null}
+    className="order-first basis-full flex-nowrap overflow-x-auto px-3 pt-3">{file => <PromptInputAttachment data={file} className="shrink-0"
     status={uploading?.has(file.id) ? 'uploading' : undefined} statusMessage={t('chatAttachmentUploading')} />}</PromptInputAttachments>;
 }
 
-function AttachButton({ locked, attachmentsRef, confirm, menuItems, onMenuCloseAutoFocus }: {
-  locked: boolean; attachmentsRef: RefObject<Files | null>; confirm: () => Promise<boolean>; menuItems?: ReactNode;
+function AttachButton({ locked, attachmentsRef, confirm, leadingMenuItems, menuItems, onMenuCloseAutoFocus }: {
+  locked: boolean; attachmentsRef: RefObject<Files | null>; confirm: () => Promise<boolean>; leadingMenuItems?: ReactNode; menuItems?: ReactNode;
   onMenuCloseAutoFocus?: (event: Event) => void;
 }) {
   const { t } = useTheme();
@@ -62,18 +80,18 @@ function AttachButton({ locked, attachmentsRef, confirm, menuItems, onMenuCloseA
   return <PromptInputActionMenu>
     <PromptInputActionMenuTrigger className="size-10" disabled={locked} title={t('attachFiles')} aria-label={t('attachFiles')} />
     <PromptInputActionMenuContent align="start" onCloseAutoFocus={onMenuCloseAutoFocus}>
+      {leadingMenuItems}
       <PromptInputActionAddAttachments label={t('agentAttachMenu')} />
       {menuItems}
     </PromptInputActionMenuContent>
   </PromptInputActionMenu>;
 }
 
-export function AgentComposerForm({ chat, locked, attachLocked = locked, actionsRef, menuItems, leading, onMenuCloseAutoFocus, onAnswer, children }: Props) {
+export function AgentComposerForm({ draft, busy = false, onSend, locked, attachLocked = locked, actionsRef, leadingMenuItems, menuItems, leading, onMenuCloseAutoFocus, onAnswer, topicChips, children }: Props) {
   const { t, language } = useTheme();
   const { user } = useAuth();
   const notice = useUploadStorageNotice(user.id, 'agent');
   const toast = useToast();
-  const { draft, handleSendMessage } = chat;
   const currentFiles = useRef<Files | null>(null);
   const submitted = useRef(new WeakMap<Event, { revision: number; ids: string[]; text: string }>());
   const uploadedChips = useRef(new Map<string, UploadedChatAttachment>());
@@ -96,7 +114,7 @@ export function AgentComposerForm({ chat, locked, attachLocked = locked, actions
     }}
     onSubmit={async (message, event) => {
       const submission = submitted.current.get(event.nativeEvent);
-      if (locked || chat.loading || sending.current || !currentFiles.current || !submission || !submission.text.trim()
+      if (locked || busy || sending.current || !currentFiles.current || !submission || !submission.text.trim()
         || (message.files.length && !notice.accepted)) throw new Error('composer unavailable');
       const { ids, revision, text } = submission;
       const selected = new Set(ids);
@@ -117,7 +135,7 @@ export function AgentComposerForm({ chat, locked, attachLocked = locked, actions
         const remaining = new Set(currentFiles.current?.files.map(file => file.id));
         if (!currentFiles.current || ids.some(id => !remaining.has(id))) throw new Error('draft changed');
         const unique = [...new Map(uploaded.map(file => [file.id, file])).values()];
-        if (!await handleSendMessage(event, { text, revision, attachments: toMessageAttachments(unique) })) {
+        if (!await onSend(event, { text, revision, attachments: toMessageAttachments(unique) })) {
           throw new Error('message not sent');
         }
         uploadedChips.current.clear();
@@ -133,9 +151,9 @@ export function AgentComposerForm({ chat, locked, attachLocked = locked, actions
         setUploading(undefined);
       }
     }}>
-    <AttachmentRow leading={leading} uploading={uploading} />
+    <AttachmentRow leading={topicChips || leading ? <>{topicChips}{leading}</> : undefined} uploading={uploading} />
     <InputGroupAddon align="inline-start" ref={actionsRef} className="absolute bottom-1 left-3 p-0">
-      <AttachButton locked={attachLocked} attachmentsRef={currentFiles} confirm={notice.confirm} menuItems={menuItems} onMenuCloseAutoFocus={onMenuCloseAutoFocus} />
+      <AttachButton locked={attachLocked} attachmentsRef={currentFiles} confirm={notice.confirm} leadingMenuItems={leadingMenuItems} menuItems={menuItems} onMenuCloseAutoFocus={onMenuCloseAutoFocus} />
     </InputGroupAddon>
     {children}
   </PromptInput>;

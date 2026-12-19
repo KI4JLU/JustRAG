@@ -5,6 +5,9 @@ import { BASH_TOOL, SEND_FILE_TOOL, bashRow } from './workspaceSteps';
 import { ASK_TOOL, askRow } from './questions';
 import { AGENT_TOOL, isSubagentTool, splitNested } from './subagents';
 
+/** The search tool: an agent chat's search names the topics it searched (Atlas#357). */
+export const KB_SEARCH_TOOL = 'kb_search';
+
 /**
  * The agent step timeline's rows, built from an answer's trajectory (the
  * `agentTrajectory` events, live or stored) and its reasoning. Pure, so the
@@ -125,6 +128,12 @@ function quoted(qs: string[]): string {
     return qs.map(q => `„${q}“`).join(' · ');
 }
 
+/** The names of the topics a search went through, as far as they are known. */
+function searchedTopics(ids: string[] | undefined, topicName?: (id: string) => string | undefined): string | undefined {
+    const names = (ids ?? []).flatMap(id => topicName?.(id) ?? []);
+    return names.length > 0 ? names.join(', ') : undefined;
+}
+
 function findingsText(t: T, e: TrajectoryEvent): string | undefined {
     if (typeof e.findings !== 'number') return undefined;
     return e.findings > 0 ? tn(t, 'stepNewFindings', e.findings) : t('stepNoNewFindings');
@@ -243,7 +252,7 @@ function answerSummary(t: T, e: TrajectoryEvent): string | undefined {
  * The row for one event, or null when the event is housekeeping. teamTurn
  * says the turn was a team's (its hops are specialists, not searches).
  */
-function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLaterPlan: boolean, fmtDate: (iso: string) => string): Step | null {
+function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLaterPlan: boolean, fmtDate: (iso: string) => string, topicName?: (id: string) => string | undefined): Step | null {
     const base = { key, stage: e.stage, warning: false, status: 'done' as StepStatus };
     const queries = queriesOf(e);
     const files = filesOf(e);
@@ -311,7 +320,7 @@ function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLa
             };
         }
         case 'decision':
-            return decisionStep(t, e, base, queries, files);
+            return decisionStep(t, e, base, queries, files, topicName);
         case 'answer':
             if (e.decision === 'team_synthesis') return { ...base, kind: 'team', title: t('stepTeamSynthesis') };
             if (e.decision === 'abstained') return { ...base, kind: 'answer', warning: true, title: t('stepAnswerAbstained') };
@@ -388,7 +397,7 @@ function openRound(e: TrajectoryEvent): boolean {
     return !!e.step && typeof e.findings !== 'number';
 }
 
-function decisionStep(t: T, e: TrajectoryEvent, base: Pick<Step, 'key' | 'stage' | 'warning' | 'status'>, queries: string[], files: string[]): Step | null {
+function decisionStep(t: T, e: TrajectoryEvent, base: Pick<Step, 'key' | 'stage' | 'warning' | 'status'>, queries: string[], files: string[], topicName?: (id: string) => string | undefined): Step | null {
     switch (e.decision) {
         case 'crag_proceed':
         case 'crag_proceed_after_rewrite':
@@ -415,7 +424,8 @@ function decisionStep(t: T, e: TrajectoryEvent, base: Pick<Step, 'key' | 'stage'
             const query = bash ? bash.text : e.query;
             return {
                 ...base, kind: isSubagentTool(e.reason) ? 'subagent' : 'tool', title: '', tool: e.reason ?? '', verb: bash?.verb, toolCallId: e.tool_call_id || undefined, open: true,
-                summary: join(typeof e.findings === 'number' ? tn(t, 'stepResults', e.findings) : undefined, query ? quoted([query]) : undefined),
+                summary: join(typeof e.findings === 'number' ? tn(t, 'stepResults', e.findings) : undefined, query ? quoted([query]) : undefined,
+                    e.reason === KB_SEARCH_TOOL ? searchedTopics(e.topics, topicName) : undefined),
                 // A tool without search text (calculator, chunk_read) shows its arguments.
                 lines: !e.query && e.args ? [e.args] : undefined,
                 // An empty list is kept: a running call that clears the list (foldTodos).
@@ -471,6 +481,8 @@ export interface BuildStepsOptions {
     paused?: boolean;
     /** Formats an ISO date (the recency listing's window start); default as is. */
     formatDate?: (iso: string) => string;
+    /** A topic's name by id: an agent's search names the topics it searched; unknown ones are left out. */
+    topicName?: (id: string) => string | undefined;
 }
 
 /** A note up to this length stands in its row in full. */
@@ -571,7 +583,7 @@ export function buildSteps(
             if (prior === undefined) return;
             openTool.delete(callKey);
             const merged = { ...rowEvent.get(prior)!, findings: e.findings, answers: e.answers };
-            const next = stepFor(t, merged, steps[prior].key, teamTurn, false, fmtDate);
+            const next = stepFor(t, merged, steps[prior].key, teamTurn, false, fmtDate, opts.topicName);
             if (next) {
                 steps[prior] = { ...next, open: false, outcome: e.decision === 'agent_tool_call_failed' ? 'failed' : 'done' };
                 rowEvent.set(prior, merged);
@@ -585,14 +597,14 @@ export function buildSteps(
             // The end-of-round event carries findings and chunks; the start
             // event the queries and the rationale. Keep both.
             const merged = mergeEvents(rowEvent.get(prior)!, e);
-            const next = stepFor(t, merged, prev.key, teamTurn, i < lastPlan, fmtDate);
+            const next = stepFor(t, merged, prev.key, teamTurn, i < lastPlan, fmtDate, opts.topicName);
             if (next) {
                 steps[prior] = next;
                 rowEvent.set(prior, merged);
             }
             return;
         }
-        const step = stepFor(t, e, `${i}`, teamTurn, i < lastPlan, fmtDate);
+        const step = stepFor(t, e, `${i}`, teamTurn, i < lastPlan, fmtDate, opts.topicName);
         if (!step) return;
         steps.push(step);
         rowEvent.set(steps.length - 1, e);

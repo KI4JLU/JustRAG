@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { KnowledgeBase, Message, MessageAttachment, TrajectoryEvent } from '../../types';
 import { FilePanelContext } from '../../contexts/FilePanelContext';
 import { AgentChatDetails } from './AgentChatDetails';
-import { chatSkills, chatSubagents } from './chatCapabilities';
+import { chatSearchedTopic, chatSkills, chatSubagents } from './chatCapabilities';
 
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (key: string) => key, language: 'de' }) }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ error: vi.fn() }) }));
@@ -24,6 +24,13 @@ describe('chatSkills', () => {
       ask('/nonexistent erkläre das'), answer([]),
       question, answer([skill('pdf')]),
     ])).toEqual([{ name: 'writing-skills', count: 1 }, { name: 'pdf', count: 2 }]);
+  });
+});
+
+describe('chatSearchedTopic', () => {
+  it('is true once the agent or a subagent searched the topic', () => {
+    expect(chatSearchedTopic([question, answer([call('a', 'Agent')])])).toBe(false);
+    expect(chatSearchedTopic([question, answer([{ ...call('k', 'kb_search', 'Fristen'), parent_call_id: 'a' }])])).toBe(true);
   });
 });
 
@@ -72,21 +79,23 @@ describe('AgentChatDetails', () => {
 
   it('shows the sections in a fixed order, resources first', () => {
     const kb = { id: 'kb', name: 'Ordnungen', visibility: 'private', myRole: 'view' } as unknown as KnowledgeBase;
-    render(<AgentChatDetails status="idle" kb={kb} messages={[answer([skill('pdf'), call('a', 'Agent', 'Plan'), result('a')], [file('A.md')])]} />);
+    render(<AgentChatDetails status="idle" topics={[{ kbId: 'kb', kb, addedBy: 'user' }]} messages={[answer([call('k', 'kb_search'), skill('pdf'), call('a', 'Agent', 'Plan'), result('a')], [file('A.md')])]} />);
     const order = ['detailsResources', 'detailsResults', 'detailsSubagents', 'detailsSkills'].map(label => screen.getByText(label));
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('lists the generated files, the subagents with their state, the topic and the skills', () => {
     const kb = { id: 'kb', name: 'Prüfungsordnungen', visibility: 'private', memberCount: 4, fileCount: 12, myRole: 'view' } as unknown as KnowledgeBase;
-    const messages = [ask('/writing-skills los'), answer([skill('writing-skills'), call('a', 'Agent', 'Security architecture'), result('a'), call('b', 'Agent', 'Plan')], [file('Handoff.md')])];
-    render(<AgentChatDetails status="answering" messages={messages} kb={kb} />);
+    const messages = [ask('/writing-skills los'), answer([call('k', 'kb_search'), skill('writing-skills'), call('a', 'Agent', 'Security architecture'), result('a'), call('b', 'Agent', 'Plan')], [file('Handoff.md')])];
+    render(<AgentChatDetails status="answering" messages={messages} topics={[{ kbId: 'kb', kb, addedBy: 'agent' }, { kbId: 'old', kb: { ...kb, id: 'old', name: 'Alt' }, addedBy: 'user', stopped: true }]} />);
+    expect(screen.queryByText('Alt')).toBeNull();
     expect(row('Handoff.md').querySelector('svg.lucide-file-type')).not.toBeNull();
     expect(within(row('Security architecture')).getByRole('img', { name: 'detailsSubagentDone' })).toBeInTheDocument();
     expect(within(row('Plan')).getByText('detailsSubagentRunning')).toHaveClass('sr-only');
-    expect(screen.getByText('Prüfungsordnungen')).toBeInTheDocument();
-    expect(within(row('detailsScope')).getByText('detailsScopeShared')).toBeInTheDocument();
-    expect(within(row('detailsAccess')).getByText('detailsAccessRead')).toBeInTheDocument();
+    // The topic alone: no scope, document count or access rows.
+    expect(row('Prüfungsordnungen')).toBeInTheDocument();
+    expect(screen.queryByText('detailsScope')).toBeNull();
+    expect(within(row('Prüfungsordnungen')).getByRole('img', { name: 'kbRoleView' })).toBeInTheDocument();
     expect(row('writing-skills')).toBeInTheDocument();
   });
 

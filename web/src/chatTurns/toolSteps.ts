@@ -3,6 +3,7 @@ import { TODO_TOOL, parseTodoArgs } from '../components/agentSteps/todos';
 import { BASH_TOOL, SEND_FILE_TOOL, sendFileText } from '../components/agentSteps/workspaceSteps';
 import { ASK_TOOL, parseAnswers, parseQuestionTexts } from '../components/agentSteps/questions';
 import { AGENT_TOOL } from '../components/agentSteps/subagents';
+import { KB_SEARCH_TOOL } from '../components/agentSteps/buildSteps';
 
 /** The agent's tool that recommends topics the user has not joined (Atlas#357). */
 export const RECOMMEND_TOPIC_TOOL = 'recommend_topic';
@@ -121,7 +122,12 @@ export class ToolStepTracker {
         const keys = steps[at].reason === BASH_TOOL ? ['command'] : ['query', 'q', 'question', 'url', 'file_path', 'pattern'];
         const text = keys.map(key => args?.[key]).find(v => typeof v === 'string' && v.trim());
         if (typeof text !== 'string' && (!args || !Object.keys(args).length)) return undefined;
-        const step = typeof text === 'string' ? { ...steps[at], query: preview(text.trim()) } : { ...steps[at], args: preview(raw) };
+        const step: TrajectoryEvent = typeof text === 'string' ? { ...steps[at], query: preview(text.trim()) } : { ...steps[at], args: preview(raw) };
+        if (steps[at].reason === KB_SEARCH_TOOL && Array.isArray(args?.topicIds)) {
+          // An agent's search names its topics, as the stored step does; a topic chat's has none.
+          const topics = [...new Set(args.topicIds.filter((id): id is string => typeof id === 'string').map(id => id.trim().toLowerCase()))];
+          if (topics.length) step.topics = topics;
+        }
         return steps.map((s, i) => (i === at ? step : s));
       }
       case 'TOOL_CALL_RESULT': {

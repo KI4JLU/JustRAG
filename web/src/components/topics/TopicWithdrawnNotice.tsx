@@ -5,8 +5,10 @@ import { useTheme } from '../../contexts/ThemeContext';
 /**
  * Above the composer of an agent chat whose topic is offline for the caller
  * (kbChatReadOnly): the chat goes on, `agent` only cannot search the topic.
+ * `name` names it, for a chat with several topics.
  */
-export function TopicWithdrawnNotice({ agent }: { agent: string }) {
+export function TopicWithdrawnNotice({ agent, name }: { agent: string; name?: string }) {
   const { t } = useTheme();
-  return <Notice tone="info" icon={<EyeOff />} role="status" className="mb-3">{t('topicWithdrawn').replace('{agent}', agent)}</Notice>;
+  const text = name ? t('topicWithdrawnNamed').replace('{name}', name) : t('topicWithdrawn');
+  return <Notice tone="info" icon={<EyeOff />} role="status" className="mb-3">{text.replace('{agent}', agent)}</Notice>;
 }

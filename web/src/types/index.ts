@@ -658,6 +658,15 @@ export interface TabularFileDetail {
     tables: TabularTable[];
 }
 
+/** One topic of an agent chat (PUT/DELETE /api/chats/{id}/topics/{kbId}). */
+export interface ChatTopic {
+    kbId: string;
+    /** Picked by the user in the composer, or searched by the agent. */
+    addedBy: 'user' | 'agent';
+    /** The user stopped using it: still listed, no longer preferred. */
+    stopped?: boolean;
+}
+
 export interface ChatEntry {
     turn?: ChatTurnSummary | null;
     unread?: boolean;
@@ -670,6 +679,8 @@ export interface ChatEntry {
     title: string;
     agentId?: string;
     agentName?: string;
+    /** An agent chat's topics (Atlas#357), in the order they were added. */
+    topics?: ChatTopic[];
     canSend?: boolean;
     sendDisabledReason?: 'agent_unavailable' | 'step_limit_reached';
     // Research reports are library files since migration 0133; the worker

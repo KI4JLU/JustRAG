@@ -148,7 +148,9 @@ export function useChatStream({
     // turn uses the whole KB); see chatSourceSelection.
     const selection = chatSourceSelection(currentKb, files);
     if (!userMessage.trim() || chatAbortRef.current || (!agent && (!currentKb || !selection.canSend))) return false;
-    const kbId = agent ? agent.kbId : currentKb?.id;
+    const kbId = agent ? undefined : currentKb?.id;
+    // A new agent chat's topics go with its first question; a later one adds them itself (PUT …/topics).
+    const topicIds = agent && !activeChatIdRef.current ? agent.topicIds ?? [] : [];
     triggerHaptic(HAPTIC_PATTERNS.send);
 
     const retryOf = opts?.retryOf;
@@ -262,7 +264,8 @@ export function useChatStream({
       const agentRequest = {
         ...(originChatId && { threadId: originChatId }),
         forwardedProps: {
-          language, ...(kbId && { kbId }), ...(opts?.attachmentIds?.length && { attachmentIds: opts.attachmentIds }),
+          language, ...(kbId && { kbId }), ...(topicIds.length && { topicIds }),
+          ...(opts?.attachmentIds?.length && { attachmentIds: opts.attachmentIds }),
           // In a branch the server checks the anchor: a new answer names its stored question,
           // an edited question the message it follows. An ordinary send follows the latest message.
           ...(retryOf ? { retryOfMessageId: retryOf.aiMessageId }
@@ -328,7 +331,7 @@ export function useChatStream({
           }
           return false;
         }
-        if (info.code === 'kb_not_found' && !leftChat()) agent?.onKbUnavailable();
+        if ((info.code === 'kb_not_found' || info.code === 'topic_join_required' || info.code === 'topic_unavailable') && !leftChat()) agent?.onKbUnavailable();
         if (info.code === 'thread_kb_mismatch' && !leftChat()) agent?.onKbMismatch();
         if (info.code === 'kb_join_required' && currentKb && !leftChat() && requestIdRef.current === thisRequestId) {
           onJoinRequired?.(currentKb);
@@ -372,8 +375,8 @@ export function useChatStream({
         identifyChat(chatId);
         turns.accept(chatId, turnId, response, abortController, { question, answer }, !!agent);
         if (agent && !leftChat()) agent.onAdmitted({
-          id: chatId, agentId: agent.agentId, type: 'agent', kbId: kbId ?? '', title: userMessage.slice(0, 50),
-          userId: '', createdAt: sentAt, updatedAt: sentAt,
+          id: chatId, agentId: agent.agentId, type: 'agent', kbId: '', title: userMessage.slice(0, 50),
+          userId: '', createdAt: sentAt, updatedAt: sentAt, topics: topicIds.map(id => ({ kbId: id, addedBy: 'user' as const })),
         });
         if (!leftChat()) opts?.onAccepted?.();
         refreshChats();

@@ -1,6 +1,7 @@
 import { useVisibleTurnRead } from '../../hooks/useVisibleTurnRead';
 import { ChatContentPanel } from './ChatContentPanel';
 import { memo, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { useChatViewState, type ChatSidePanelState } from '../../hooks/chatViewState';
 import {
   Brain, ArrowUp, ArrowLeft,
   X, Check, Pencil,
@@ -114,7 +115,8 @@ const ChatViewComp = () => {
   // The topic can be taken offline or released while one of its chats is open:
   // read it again when a chat opens and when the window is looked at. A refused
   // send says so too (onReadOnly, onJoinRequired).
-  useTopicRefresh(currentKb?.id, kbMgmt.refreshKb, false, routeChatId ?? undefined);
+  const topicIds = useMemo(() => (currentKb ? [currentKb.id] : []), [currentKb?.id]);
+  useTopicRefresh(topicIds, kbMgmt.refreshKb, false, routeChatId ?? undefined);
   // Composer files are uploaded as chat attachments as soon as they are attached.
   const composerUploads = useComposerUploads(currentKb?.id, t, language);
   // Per-turn web search is offered only when the admin gate is on; a state
@@ -370,9 +372,13 @@ const ChatViewComp = () => {
   const messageSections = useMessageSections();
 
   const handleEditCancel = useCallback(() => chat.setEditingMessageId(null), [chat]);
+  // The side panel as this chat was left, kept with the chat.
+  const viewState = useChatViewState(chat.activeChatId);
+  const saveViewState = viewState.save;
+  const savePanel = useCallback((panel: ChatSidePanelState) => saveViewState({ panel }), [saveViewState]);
 
   return (
-    <ChatContentPanel messages={chat.messages} transcriptKey={chat.transcriptKey}
+    <ChatContentPanel chatId={chat.activeChatId} savedPanel={viewState.state ? viewState.state.panel ?? false : null} onPanelChange={savePanel} sending={chat.loading} messages={chat.messages} transcriptKey={chat.transcriptKey}
       files={fileMgmt.files} seeCitations={sourceRights.seeCitations}
       sourceProps={{ canPreview: sourceRights.previewSources, canDownload: sourceRights.downloadSources,
         onPdfOpen: handlePdfSourceOpen, onPreviewSource: handlePreviewSource, onPreviewUserFile: webTools.handlePreviewUserFile,

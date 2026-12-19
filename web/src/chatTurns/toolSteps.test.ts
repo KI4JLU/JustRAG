@@ -63,6 +63,24 @@ describe('ToolStepTracker', () => {
     ]);
   });
 
+  // Oracle: TestAnswerStepBuilderSearchTopics, the stored row of the same calls.
+  it('names the topics an agent search went through; a topic chat search has none', () => {
+    const tracker = new ToolStepTracker();
+    let steps: TrajectoryEvent[] = [];
+    const apply = (event: Record<string, unknown>) => { steps = tracker.receive(event, steps) ?? steps; };
+    const run = (id: string, args: unknown) => {
+      apply({ type: 'TOOL_CALL_START', toolCallId: id, toolCallName: 'kb_search' });
+      apply({ type: 'TOOL_CALL_ARGS', toolCallId: id, delta: JSON.stringify(args) });
+      apply({ type: 'TOOL_CALL_END', toolCallId: id });
+    };
+    run('s1', { query: 'KI-Strategie', topicIds: ['AB-1', 'cd-2', 'ab-1'] });
+    run('s2', { query: 'KI-Strategie' });
+    expect(steps).toEqual([
+      { stage: 'decision', decision: 'agent_tool_call', reason: 'kb_search', tool_call_id: 's1', query: 'KI-Strategie', topics: ['ab-1', 'cd-2'] },
+      { stage: 'decision', decision: 'agent_tool_call', reason: 'kb_search', tool_call_id: 's2', query: 'KI-Strategie' },
+    ]);
+  });
+
   // Oracle: the server's truncatePreview, 200 UTF-8 bytes on a character boundary.
   it('cuts a long search text where the stored step does', () => {
     const tracker = new ToolStepTracker();

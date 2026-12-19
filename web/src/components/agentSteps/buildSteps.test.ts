@@ -261,6 +261,25 @@ describe('buildSteps: the standard path and answer-time tools', () => {
         ]);
     });
 
+    // Oracle: the stored step names topic ids (TestAnswerStepBuilderSearchTopics); the row
+    // names those the reader knows, in their order, and a grouped run keeps each call's line.
+    it('an agent search names the topics it searched; a topic chat search names none', () => {
+        const names = new Map([['t1', '123'], ['t2', 'Excel']]);
+        const events: TrajectoryEvent[] = [
+            { stage: 'decision', decision: 'agent_tool_call', reason: 'kb_search', query: 'KI-Strategie', tool_call_id: 'c1', topics: ['t1', 'gone'] },
+            { stage: 'decision', decision: 'agent_tool_call', reason: 'kb_search', query: 'KI-Strategie', tool_call_id: 'c2', topics: ['t2'] },
+            { stage: 'decision', decision: 'agent_tool_call', reason: 'kb_search', query: 'Frist', tool_call_id: 'c3' },
+            { stage: 'decision', decision: 'agent_tool_call_result', reason: 'kb_search', tool_call_id: 'c1' },
+            { stage: 'decision', decision: 'agent_tool_call_result', reason: 'kb_search', tool_call_id: 'c2' },
+            { stage: 'decision', decision: 'agent_tool_call_result', reason: 'kb_search', tool_call_id: 'c3' },
+        ];
+        const steps = buildSteps(events, undefined, de, { topicName: id => names.get(id) });
+        expect(steps.map(s => s.summary)).toEqual(['„KI-Strategie“ · 123', '„KI-Strategie“ · Excel', '„Frist“']);
+        expect(groupSteps(steps, de)[0].lines).toEqual(['„KI-Strategie“ · 123', '„KI-Strategie“ · Excel', '„Frist“']);
+        // Without names (outside an agent chat) the row shows the query only.
+        expect(buildSteps(events, undefined, de).map(s => s.summary)).toEqual(['„KI-Strategie“', '„KI-Strategie“', '„Frist“']);
+    });
+
     it('a live tool call shows before its result arrives', () => {
         expect(buildSteps([{ stage: 'decision', decision: 'agent_tool_call', reason: 'web_search', query: 'JLU Mensa' }], undefined, de)[0])
             .toMatchObject({ kind: 'tool', title: 'Websuche abgebrochen', summary: '„JLU Mensa“', status: 'stopped' });

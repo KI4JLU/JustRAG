@@ -18,11 +18,13 @@ import {
 import { HistoryControls } from './HistoryControls';
 import {
   Home, Users,
-  LayoutGrid, Menu, Compass, DraftingCompass, Files, FolderOpen, History, Lock, MessageSquare,
+  LayoutGrid, Menu, Compass, DraftingCompass, Files, FolderOpen, History, Lock, MessageSquare, MessageSquarePlus,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAppNav } from '../../contexts/AppNavContext';
+import { useChatHistory } from '../../contexts/ChatHistoryContext';
+import { setPendingAgentPrompt } from '../../hooks/pendingAgentPrompt';
 import { KbCoreProvider, type KbCoreContextValue } from '../../contexts/KbCoreContext';
 import { KbChatProvider, type KbChatContextValue } from '../../contexts/KbChatContext';
 import { KbDataProvider, type KbDataContextValue } from '../../contexts/KbDataContext';
@@ -242,6 +244,7 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
     onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles, onViewTranslator,
     onOpenTopic, onOpenSource, onOpenChat, agentChatEnabled,
   } = useAppNav();
+  const { newChat } = useChatHistory();
   // The translation extension's entry shows only while it is switched on for this user. What the
   // server says belongs to the signed-in user, so it is read again when another one signs in.
   const translatorEnabled = useTranslatorEnabled();
@@ -289,15 +292,27 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
      (`showRight={false}`); the page lays its settings out itself there. */
   const [sheet, setSheet] = useState<ChromeSheetConfig | null>(null);
   const [sheetSlot, setSheetSlot] = useState<HTMLElement | null>(null);
+  // A page may hold the wide card's open state itself (`ChromeSheetConfig.open`); the phone's
+  // sheet is the frame's pane either way.
   const sheetOpen = overviewTab === 'settings';
-  const closeSheet = useCallback(() => setOverviewTab((tab) => (tab === 'settings' ? 'page' : tab)), []);
-  // A page that leaves takes its sheet with it, open or not.
+  const sheetChange = sheet?.onOpenChange;
+  const wideSheetOpen = sheetChange ? !!sheet?.open : sheetOpen;
+  const hideSheetPane = useCallback(() => setOverviewTab((tab) => (tab === 'settings' ? 'page' : tab)), []);
+  const closeSheet = useCallback(() => {
+    hideSheetPane();
+    sheetChange?.(false);
+  }, [hideSheetPane, sheetChange]);
+  const changeSheet = useCallback((open: boolean) => {
+    setOverviewTab(open ? 'settings' : 'page');
+    sheetChange?.(open);
+  }, [sheetChange]);
+  // A page that leaves takes its sheet with it, open or not — and keeps what it holds itself.
   const registerSheet = useCallback(
     (config: ChromeSheetConfig | null) => {
       setSheet(config);
-      if (!config) closeSheet();
+      if (!config) hideSheetPane();
     },
-    [closeSheet],
+    [hideSheetPane],
   );
   const sheetContext = useMemo(
     () => ({ register: registerSheet, slot: sheetSlot, close: closeSheet }),
@@ -391,6 +406,12 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
      sidebar's destinations and the user menu's entries, so ⌘K alone reaches
      every top-level place. The current view is left out. */
   const searchDefaults: SearchDefaultGroup[] = [
+    // A new chat first, as in a topic's search (TopicSearch): the sidebar's „Neuer Chat", offered
+    // only while the Atlas agent is switched on (admin setting; `/api/agents` lists it then).
+    ...(agentChatEnabled && newChat ? [{
+      heading: t('searchDefaultsChat'),
+      items: [{ id: 'new-chat', label: t('newChat'), icon: <MessageSquarePlus aria-hidden="true" />, onSelect: newChat }],
+    }] : []),
     {
       heading: t('searchDefaultsNavigation'),
       items: [
@@ -424,6 +445,11 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
           chatId: hit.chatId, kbId: hit.kbId, title: hit.chatTitle, type: hit.chatType, timestamp: hit.createdAt,
         })}
         onClose={() => setSearchPaletteOpen(false)}
+        onAskAgent={agentChatEnabled && newChat ? (prompt) => {
+          setPendingAgentPrompt(prompt);
+          setSearchPaletteOpen(false);
+          newChat();
+        } : undefined}
         onShowAllTopics={(q) => {
           applyCatalogQuery(q);
           if (active !== 'discover') {
@@ -486,8 +512,8 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
     content: <div ref={setSheetSlot} />,
     header: <h2 className="m-0 truncate text-[15px] font-medium text-on-surface">{sheet.title}</h2>,
     label: sheet.label,
-    isOpen: sheetOpen,
-    onOpenChange: (open: boolean) => setOverviewTab(open ? 'settings' : 'page'),
+    isOpen: wideSheetOpen,
+    onOpenChange: changeSheet,
     expandLabel: sheet.openLabel,
     collapseLabel: sheet.closeLabel,
     closeLabel: sheet.closeLabel,

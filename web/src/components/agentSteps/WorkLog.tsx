@@ -14,6 +14,7 @@ import type { ToolApproval, TrajectoryEvent } from '../../types';
 import { buildSteps, groupSteps, summarizeSteps, type Step, type StepKind, type StepStatus } from './buildSteps';
 import { WorkStartContext, useElapsed } from './workTime';
 import { PendingStepContext, StepApprovalsContext } from './approvals';
+import { StepTopicNamesContext } from './topicNames';
 import { ToolCodeDetail } from './toolCode';
 import { TodoList } from './TodoList';
 import { TODO_ROW } from './todos';
@@ -231,6 +232,7 @@ export function WorkLog({ trajectory, reasoning, state, thinkingLive, open, onOp
     const contentId = useId();
     const approvals = useContext(StepApprovalsContext);
     const pending = useContext(PendingStepContext);
+    const topicName = useContext(StepTopicNamesContext);
     const provided = useContext(WorkStartContext);
     const compacting = useContext(WorkCompactingContext) && state === 'working';
     // A working log without a start from its chat (a turn running since before a reload) counts from its first render.
@@ -242,9 +244,9 @@ export function WorkLog({ trajectory, reasoning, state, thinkingLive, open, onOp
             approvals: approvals ?? undefined, waiting: pending?.toolCallIds,
             // Waiting, and the decision's calls are not loaded yet: an open call waits.
             paused: state === 'waiting' && !pending?.toolCallIds.size,
-            formatDate: iso => formatDate(iso, language),
+            formatDate: iso => formatDate(iso, language), topicName: topicName ?? undefined,
         }),
-        [trajectory, reasoning, t, thinkingLive, state, approvals, pending?.toolCallIds, language],
+        [trajectory, reasoning, t, thinkingLive, state, approvals, pending?.toolCallIds, language, topicName],
     );
 
     const settled = !isUnsettled(state);

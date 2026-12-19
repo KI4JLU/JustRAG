@@ -11,7 +11,8 @@ export interface ChatAgent {
 
 export interface AgentChatTarget {
   agentId: string;
-  kbId?: string;
+  /** The topics a new chat starts with (Atlas#357): sent with its first question. */
+  topicIds?: readonly string[];
   onAdmitted: (row: ChatEntry) => void;
   /** A branch of the open chat was made (fork, new answer, edited question). `open`: the view moves to it;
    *  otherwise the user went elsewhere meanwhile and it only joins the history. */

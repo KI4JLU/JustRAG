@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useRef, useState, type ForwardedRef, type ReactNode } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState, type ForwardedRef, type ReactNode } from 'react';
 import {
   Combobox,
   ComboboxContent,
@@ -15,9 +15,11 @@ import {
 } from '@ki4jlu/design-system';
 import { BookOpen, Compass, FileText, Globe, MessageSquare, Search, TextQuote } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
-import { isSearchableQuery, useGlobalSearch } from '../../hooks/useGlobalSearch';
+import { SEARCH_MIN_QUERY_CHARS, isSearchableQuery, useGlobalSearch } from '../../hooks/useGlobalSearch';
 import { splitSnippet } from '../../utils/searchSnippet';
 import { IS_APPLE, SEARCH_KEYSHORTCUT, isSearchShortcut } from '../../utils/searchShortcut';
+import { AskAgentComposer } from './AskAgentComposer';
+import type { PendingAgentPrompt } from '../../hooks/pendingAgentPrompt';
 import type { SearchChatHit, SearchMessageHit, SearchSourceHit, SearchTopicHit } from '../../types';
 
 /* ---------------------------------------------------------------------------
@@ -104,6 +106,12 @@ export interface GlobalSearchProps {
    * for the widen row, which keeps the list open.
    */
   onClose?: () => void;
+  /**
+   * Offers the agent: Tab switches the field to a chat composer holding the
+   * same text (and Tab back), and Enter there starts a new chat with it.
+   * Omitted → Tab leaves the field as usual.
+   */
+  onAskAgent?: (prompt: PendingAgentPrompt) => void;
 }
 
 /** Writes the field element to both the internal and the caller's ref. */
@@ -142,7 +150,7 @@ function HitText({ primary, secondary }: { primary: ReactNode; secondary?: React
 export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(function GlobalSearch(
   {
     query, onQueryChange, scopeKbId, scopeLabel,
-    onOpenTopic, onOpenSource, canOpenSource, onOpenChat, onOpenMessage, onShowAllTopics, defaultGroups, onClose,
+    onOpenTopic, onOpenSource, canOpenSource, onOpenChat, onOpenMessage, onShowAllTopics, defaultGroups, onClose, onAskAgent,
   },
   ref,
 ) {
@@ -170,6 +178,19 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
   const [open, setOpen] = useState(false);
+  /* Search field or agent composer (Tab switches). The text is the caller's
+     `query` in both, so it survives the switch. */
+  const [mode, setMode] = useState<'search' | 'ask'>('search');
+  const switchedBack = useRef(false);
+  /* Leaving for the composer unmounts the field, and its blur reports the list
+     closed: that is no dismissal, the palette stays. */
+  const switchingToAsk = useRef(false);
+  // Back from the composer: the field takes the focus again (and opens its list on it).
+  useLayoutEffect(() => {
+    if (mode !== 'search' || !switchedBack.current) return;
+    switchedBack.current = false;
+    fieldRef.current?.focus();
+  }, [mode]);
   /* Widened past `scopeKbId` for the current query (KI-838). Mirrored in a
      ref because `ComboboxInput` calls `onValueChange` and then
      `onOpenChange` in ONE event, before a re-render: the open handler must
@@ -197,6 +218,7 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
       keepOpen.current = false;
       return;
     }
+    if (!next && switchingToAsk.current) return;
     const reopening = next && !open;
     setOpen(next);
     if (!next) {
@@ -235,12 +257,16 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
 
   const trimmed = query.trim();
   const defaults = (defaultGroups ?? []).filter((g) => g.items.length > 0);
-  const showDefaults = trimmed === '' && defaults.length > 0;
-  /* The empty field opens onto the defaults on focus and on a click into an
-     already-focused field (after Escape closed the list). With text in it,
-     focus keeps today's behaviour: ↓ or typing opens the list. */
+  // Until the text is long enough to search, the defaults stay: the palette never collapses to
+  // the bare field while someone types its first letters.
+  const showDefaults = Array.from(trimmed).length < SEARCH_MIN_QUERY_CHARS && defaults.length > 0;
+  /* The field opens its list on focus and on a click into an already-focused
+     field (after Escape closed the list): the defaults while the text is too
+     short, the results for the text kept from the last time the palette was
+     open — the palette never shows the bare field. */
   const openDefaults = () => {
-    if (showDefaults && !open) setOpen(true);
+    // Through `handleOpenChange`: text a fresh field never searched for is searched now.
+    if (!open && (showDefaults || isSearchableQuery(query))) handleOpenChange(true);
   };
   const results = !showDefaults && state.status === 'done' ? state.results : null;
   // Scoped mode drops the Topics group: every hit is in the one topic anyway.
@@ -257,8 +283,24 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
     ? t('topicSearchPlaceholder').replace('{topic}', scopeLabel)
     : t('globalSearchPlaceholder');
 
+  if (mode === 'ask' && onAskAgent) {
+    return (
+      <AskAgentComposer
+        value={query}
+        onValueChange={onQueryChange}
+        onSearch={() => {
+          switchingToAsk.current = false;
+          switchedBack.current = true;
+          setMode('search');
+        }}
+        onSend={(prompt) => leaveWith(() => onAskAgent(prompt))}
+      />
+    );
+  }
+
   return (
     <Combobox
+      size="palette"
       shouldFilter={false}
       open={open && (isSearchableQuery(query) || showDefaults)}
       onOpenChange={handleOpenChange}
@@ -279,6 +321,16 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
         onValueChange={handleQuery}
         onFocus={openDefaults}
         onClick={openDefaults}
+        onKeyDown={(event) => {
+          // Tab switches to the agent composer instead of moving focus out of the palette.
+          if (event.key !== 'Tab' || event.shiftKey || !onAskAgent) return;
+          event.preventDefault();
+          switchingToAsk.current = true;
+          setOpen(false);
+          setMode('ask');
+        }}
+        onDismiss={onClose}
+        dismissLabel={t('close')}
       />
       <ComboboxContent>
         {!showDefaults && state.status === 'loading' ? (
@@ -400,7 +452,12 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
           ) : null}
         </ComboboxList>
         <ComboboxFooter
-          labels={{ open: t('searchFooterOpen'), navigate: t('searchFooterNavigate'), close: t('searchFooterClose') }}
+          hints={[
+            { keys: ['↵'], label: t('searchFooterOpen') },
+            { keys: ['↑', '↓'], label: t('searchFooterNavigate') },
+            ...(onAskAgent ? [{ keys: ['Tab'], label: t('agentPrompt') }] : []),
+            { keys: ['esc'], label: t('searchFooterClose') },
+          ]}
         >
           {scoped && scopeLabel ? scopeLabel : t('searchFooterAllTopics')}
         </ComboboxFooter>
