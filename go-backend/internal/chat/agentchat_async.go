@@ -407,6 +407,9 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if hooks.started.IsZero() {
 		hooks.started = time.Now()
 	}
+	// The retriever resolves citation rights for this user (a resumed
+	// answer's restored sources are checked before the ADK scope exists).
+	props.userID = sc.UserID
 	retriever = h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
 	if retriever != nil {
 		var stop context.CancelCauseFunc

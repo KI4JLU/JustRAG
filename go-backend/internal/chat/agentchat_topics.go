@@ -359,7 +359,13 @@ func (h *AgentChatHandler) chatTopicsState(ctx context.Context, props agentChatP
 			notJoined = append(notJoined, name(id))
 			st.gone = append(st.gone, id)
 			continue
-		case !visible || state != topicAvailable:
+		case !visible:
+			// No title: the user may no longer read it (a private topic renamed
+			// after they left).
+			withdrawn = append(withdrawn, "a topic (id "+id+")")
+			st.gone = append(st.gone, id)
+			continue
+		case state != topicAvailable:
 			withdrawn = append(withdrawn, name(id))
 			st.gone = append(st.gone, id)
 			continue
@@ -401,10 +407,11 @@ func (h *AgentChatHandler) chatTopicsState(ctx context.Context, props agentChatP
 }
 
 // noteSearchedTopic adds a topic the agent searched to its chat's set, as the
-// agent's (a topic the user stopped stays stopped).
-func (h *AgentChatHandler) noteSearchedTopic(ctx context.Context, chatID, kbID string) {
+// agent's (a topic the user stopped stays stopped). An error (the set is
+// full, or the write failed) keeps the search's evidence out of the turn.
+func (h *AgentChatHandler) noteSearchedTopic(ctx context.Context, chatID, kbID string) error {
 	if chatID == "" || h.d.Store == nil {
-		return
+		return nil
 	}
 	err := pgxutil.WithTx(ctx, h.d.Store.pool, func(tx pgx.Tx) error {
 		return addChatTopics(ctx, tx, chatID, []string{kbID}, "agent")
@@ -412,6 +419,7 @@ func (h *AgentChatHandler) noteSearchedTopic(ctx context.Context, chatID, kbID s
 	if err != nil {
 		logctx.From(ctx).Warn("agentchat: note searched topic", "chat_id", chatID, "kb_id", kbID, "error", err)
 	}
+	return err
 }
 
 // stringArgs are the strings of a JSON array argument.
@@ -493,6 +501,11 @@ func (s *PGStore) chatTopicsOf(ctx context.Context, chatIDs []string) (map[strin
 func addChatTopics(ctx context.Context, tx pgx.Tx, chatID string, kbIDs []string, by string) error {
 	if len(kbIDs) == 0 {
 		return nil
+	}
+	// The chat row's lock serializes every add to one chat (the user's and the
+	// agent's parallel searches), so the cap below counts what is committed.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM chats WHERE id = $1 FOR NO KEY UPDATE`, chatID); err != nil {
+		return fmt.Errorf("lock chat for its topics: %w", err)
 	}
 	conflict := `DO NOTHING`
 	if by == "user" {

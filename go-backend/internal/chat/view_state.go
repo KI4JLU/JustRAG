@@ -154,6 +154,10 @@ func (h *ViewStateHandler) Put(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	if body.Panel != nil && body.Panel.Tabs == nil {
+		// Stored as [], never null: readers iterate the tabs.
+		body.Panel.Tabs = []string{}
+	}
 	if msg := validateViewState(body); msg != "" {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, msg)
 		return

@@ -267,3 +267,52 @@ func TestDroppedTopicRedactsOnlyItsPart(t *testing.T) {
 	require.Len(t, chunks, 1)
 	require.Equal(t, "From "+topicA, chunks[0].Content)
 }
+
+// A search without topic ids searched the chat's topic set: when one of those
+// topics is dropped later (the user left it), its part of the result goes and
+// the other topic's stays. Oracle: the result written out by hand.
+func TestDroppedTopicRedactsADefaultSearch(t *testing.T) {
+	r := topicTestRetriever(map[string]error{topicA: nil, topicB: nil}, nil)
+	r.Preferred = []string{topicA, topicB}
+	res, err := r.Dispatch(t.Context(), "", "kb_search", json.RawMessage(`{"query":"q"}`))
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "From "+topicB)
+	r.dropTopicEvidence(topicB, false, "")
+	req := &model.LLMRequest{Contents: []*genai.Content{
+		{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "d", Name: "kb_search", Args: map[string]any{"query": "q"}}}}},
+		{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "d", Name: "kb_search",
+			Response: map[string]any{"result": res.Text, "chunks": res.Chunks}}}}},
+	}}
+	_, err = r.redactDroppedResults(nil, req)
+	require.NoError(t, err)
+	text, _ := req.Contents[1].Parts[0].FunctionResponse.Response["result"].(string)
+	require.Contains(t, text, "From "+topicA)
+	require.NotContains(t, text, "From "+topicB)
+}
+
+// A topic that is gone mid-turn (deleted, or hidden from the user) drops what
+// the turn found in it before.
+func TestTopicNotFoundMidTurnDropsItsEvidence(t *testing.T) {
+	views := map[string]error{topicA: nil}
+	r := topicTestRetriever(views, nil)
+	_, err := r.Dispatch(t.Context(), "", "kb_search", json.RawMessage(`{"query":"q","topicIds":["`+topicA+`"]}`))
+	require.NoError(t, err)
+	delete(views, topicA)
+	_, err = r.Dispatch(t.Context(), "", "kb_search", json.RawMessage(`{"query":"again","topicIds":["`+topicA+`"]}`))
+	require.NoError(t, err)
+	require.Empty(t, r.Sources()[0].Content)
+}
+
+// A topic the chat's set cannot take (it is full) gives the search no
+// evidence: every later read checks citation rights by the set. Oracle: the
+// refusal text and no source.
+func TestFullTopicSetRefusesANewTopic(t *testing.T) {
+	r := topicTestRetriever(map[string]error{topicA: nil}, nil)
+	r.onSearched = func(context.Context, string) error { return errTooManyChatTopics }
+	res, err := r.Dispatch(t.Context(), "", "kb_search", json.RawMessage(`{"query":"q","topicIds":["`+topicA+`"]}`))
+	require.NoError(t, err)
+	require.Contains(t, res.Text, agentChatTopicsFullText)
+	require.NotContains(t, res.Text, "From "+topicA)
+	require.Empty(t, res.Chunks)
+	require.Empty(t, r.Sources())
+}

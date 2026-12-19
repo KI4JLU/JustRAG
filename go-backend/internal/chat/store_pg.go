@@ -817,8 +817,23 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 			if err := agentresults.CopyTx(ctx, tx, userID, chatID, row.ID); err != nil {
 				return err
 			}
+			// The topic set as it is, stopped topics included (not counted as
+			// a new chat of each topic: the branch continues the chat).
+			if _, err := tx.Exec(ctx, `INSERT INTO agent_chat_topics (chat_id, kb_id, added_by, added_at, stopped_at)
+				SELECT $2, kb_id, added_by, added_at, stopped_at FROM agent_chat_topics WHERE chat_id = $1`,
+				chatID, row.ID); err != nil {
+				return fmt.Errorf("copy chat topics: %w", err)
+			}
 		}
 		out = &BranchResult{ChatRow: toChatRow(*row), WorkspaceOmitted: workspaceOmitted}
+		if kind == "agent" {
+			// The answer carries the copied set: the web app opens the branch from it.
+			topics, err := chatTopics(ctx, tx, row.ID)
+			if err != nil {
+				return err
+			}
+			out.Topics = topics
+		}
 		if len(newIDs) > 0 {
 			out.CopiedMessageID = newIDs[0]
 		}

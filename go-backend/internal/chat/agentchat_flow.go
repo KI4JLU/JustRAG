@@ -71,6 +71,9 @@ const agentNoTopicText = "No topic is attached to this chat. Find the user's top
 const (
 	agentBadTopicIDText    = "topicIds must be topic ids from topic_search."
 	agentTooManyTopicsText = "Search at most 3 topics per call."
+	// agentChatTopicsFullText: the chat's topic set is full; a new topic
+	// cannot be searched in it.
+	agentChatTopicsFullText = "This chat already uses the most topics it can; search the topics it uses, or suggest a new chat for this topic."
 )
 
 // agentTopicNotFoundText stands for a topic id the user has no topic for.

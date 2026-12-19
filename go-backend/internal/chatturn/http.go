@@ -116,6 +116,18 @@ func (h *Handler) visibility(ctx context.Context, scope streamScope) (bool, erro
 		return false, err
 	}
 	if chat.kbID == "" {
+		// An agent chat's sources come from the topics of its set: their
+		// citations show only while the reader may see them on every one,
+		// as now, not as when the turn ran.
+		for _, kbID := range chat.topics {
+			access, err := kbaccess.ResolveChatAccess(ctx, h.kb, kbID, scope.user.ID, scope.user.Role, "")
+			if err != nil {
+				return false, fmt.Errorf("resolve agent chat topic access: %w", err)
+			}
+			if access == nil || !kbaccess.AtLeast(access.Role, kbaccess.RoleView) || !access.Capabilities().SeeCitations {
+				return false, nil
+			}
+		}
 		return true, nil
 	}
 	access, err := kbaccess.ResolveChatAccess(ctx, h.kb, chat.kbID, scope.user.ID, scope.user.Role, chat.preview)
@@ -443,6 +455,13 @@ func (h *Handler) tail(ctx context.Context, w *httputil.SSEStream, scope streamS
 		}
 		terminal := state.Status != Running && !state.PostResponsePending
 		if terminal && state.AGUI != nil && cursor >= state.Cursor {
+			// The turn may have added a topic since the last permission check
+			// (an agent's search): its approval arguments go out only as
+			// the reader may see them now.
+			if citations {
+				visible, err := h.visibility(ctx, scope)
+				citations = err == nil && visible
+			}
 			return sendAgentTerminal(w, state, cursor, citations)
 		}
 		if terminal {

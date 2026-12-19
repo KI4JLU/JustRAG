@@ -519,12 +519,24 @@ func (s *Store) cancel(ctx context.Context, userID, chatID, turnID string) (canc
 	return state, scopedError("request turn cancellation", err)
 }
 
-type chatScope struct{ kbID, preview string }
+// chatScope is what decides a reader's citation rights on a chat: its topic,
+// or for an agent chat without one the topics of its topic set
+// (agent_chat_topics, stopped ones included) and those its answers cite (a
+// topic deleted since has no set row any more).
+type chatScope struct {
+	kbID, preview string
+	topics        []string
+}
 
 func (s *Store) chat(ctx context.Context, userID, chatID string) (chatScope, error) {
 	var scope chatScope
-	err := s.pool.QueryRow(ctx, `SELECT COALESCE(kb_id::text, ''), COALESCE(preview_role, '')
-		FROM chats WHERE id = $1 AND user_id = $2`, chatID, userID).Scan(&scope.kbID, &scope.preview)
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(kb_id::text, ''), COALESCE(preview_role, ''),
+		COALESCE((SELECT array_agg(DISTINCT k) FROM (
+			SELECT t.kb_id::text FROM agent_chat_topics t WHERE t.chat_id = c.id
+			UNION SELECT src->>'kbId' FROM messages m
+			CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(m.sources) = 'array' THEN m.sources ELSE '[]'::jsonb END) src
+			WHERE m.chat_id = c.id AND m.role = 'ai' AND COALESCE(src->>'kbId', '') <> '') AS topics(k)), '{}')
+		FROM chats c WHERE c.id = $1 AND c.user_id = $2`, chatID, userID).Scan(&scope.kbID, &scope.preview, &scope.topics)
 	return scope, scopedError("find owned chat", err)
 }
 

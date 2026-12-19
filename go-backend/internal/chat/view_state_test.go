@@ -117,3 +117,21 @@ func TestViewStateMergeKeepsOtherPart(t *testing.T) {
 		t.Fatalf("details lost: %s", w.Body.String())
 	}
 }
+
+// Oracle: a panel without tabs is stored with an empty list, never null — the
+// web app iterates the tabs it restores.
+func TestViewStatePanelWithoutTabs(t *testing.T) {
+	st := &fakeViewStateStore{owner: "u1", states: map[string]ChatViewState{}}
+	h := NewViewStateHandler(st)
+	w := httptest.NewRecorder()
+	h.Put(w, viewStateRequest(http.MethodPut, viewStateChat, "u1", `{"panel":{}}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if p := st.states[viewStateChat].Panel; p == nil || p.Tabs == nil {
+		t.Fatalf("panel tabs stored as null: %+v", p)
+	}
+	if !strings.Contains(w.Body.String(), `"tabs":[]`) {
+		t.Fatalf("body %s", w.Body.String())
+	}
+}

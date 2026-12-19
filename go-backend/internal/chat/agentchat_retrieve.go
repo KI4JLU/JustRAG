@@ -60,8 +60,10 @@ type AgentRetriever struct {
 	// Preferred are the chat's active topics (Atlas#357): kb_search without
 	// topic ids searches up to maxTopicsPerSearch of them.
 	Preferred []string
-	// onSearched notes a topic the agent searched (its chat's set); may be nil.
-	onSearched func(ctx context.Context, kbID string)
+	// onSearched notes a topic the agent searched in its chat's set; may be
+	// nil. A topic it cannot note (the set is full) gives no evidence: every
+	// later read checks citation rights by the set.
+	onSearched func(ctx context.Context, kbID string) error
 	// topicName names a topic in a result of several; nil names it by id.
 	topicName func(ctx context.Context, kbID string) string
 	// seeCitations reports whether the user may see the topic's citations; a
@@ -204,6 +206,9 @@ func (r *AgentRetriever) searchTopics(ctx context.Context, query string, ids []s
 			parts = append(parts, r.topicHeading(ctx, id)+text)
 			continue
 		case errors.Is(err, errTopicNotFound):
+			// Deleted or hidden from the user since: what the turn found in it
+			// before goes too.
+			r.dropTopicEvidence(id, id == r.Bound, "")
 			parts = append(parts, fmt.Sprintf("Topic %s:\n%s", id, agentTopicNotFoundText))
 			continue
 		case err != nil:
@@ -214,14 +219,17 @@ func (r *AgentRetriever) searchTopics(ctx context.Context, query string, ids []s
 			parts = append(parts, heading+agentNoEvidenceText)
 			continue
 		}
+		if r.onSearched != nil {
+			if err := r.onSearched(ctx, id); err != nil {
+				parts = append(parts, heading+agentChatTopicsFullText)
+				continue
+			}
+		}
 		r.mu.Lock()
 		text := r.number(cc, id)
 		r.mu.Unlock()
 		parts = append(parts, heading+text)
 		chunks = append(chunks, resultChunks(cc.FinalChunks)...)
-		if r.onSearched != nil {
-			r.onSearched(ctx, id)
-		}
 	}
 	return mcp.ToolResult{Text: strings.Join(parts, "\n\n"), Chunks: chunks}, nil
 }
@@ -500,6 +508,7 @@ func (r *AgentRetriever) redactDroppedResults(_ agent.Context, req *model.LLMReq
 	if len(dropped) == 0 {
 		return nil, nil
 	}
+	unattached := r.unattached()
 	searched := map[string][]string{} // call id → the topics it searched
 	for _, c := range req.Contents {
 		if c == nil {
@@ -521,7 +530,10 @@ func (r *AgentRetriever) redactDroppedResults(_ agent.Context, req *model.LLMReq
 			// Its call is not in the request: fail closed.
 			return map[string]any{"result": agentTopicDroppedText}, true
 		}
-		if !slices.ContainsFunc(topics, func(id string) bool { return dropped[id] }) {
+		// In a chat without a topic, a call without topic ids searched the
+		// chat's topic set as it was then: any dropped topic may be in it.
+		if !slices.ContainsFunc(topics, func(id string) bool { return dropped[id] }) &&
+			!(unattached && slices.Contains(topics, attachedTopic)) {
 			return nil, false
 		}
 		return redactTopicResult(p.FunctionResponse.Response, dropped, chunkTopic)
@@ -625,7 +637,7 @@ func keptChunks(v any, dropped map[string]bool, chunkTopic map[string]string) []
 func refusalText(text string) bool {
 	switch text {
 	case agentTopicWithdrawnText, agentTopicNotJoinedText, agentNoEvidenceText, agentTopicDroppedText, agentTopicGoneText,
-		agentNoTopicText, agentBadTopicIDText, agentTooManyTopicsText, agentTopicNotFoundText:
+		agentNoTopicText, agentBadTopicIDText, agentTooManyTopicsText, agentTopicNotFoundText, agentChatTopicsFullText:
 		return true
 	}
 	return false

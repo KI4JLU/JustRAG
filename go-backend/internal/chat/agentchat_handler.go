@@ -276,9 +276,19 @@ func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader
 		r.Topics = true
 		r.forKB = h.forKB
 		r.topicName = h.d.Store.topicName
+		// The turn's user, not the ADK scope's: a resumed answer checks its
+		// restored sources before the scope is installed.
+		owner := props.userID
 		r.seeCitations = func(ctx context.Context, kbID string) bool {
-			sc, ok := adkbridge.ScopeFrom(ctx)
-			return ok && h.topicCitationsVisible(ctx, sc.UserID, kbID)
+			userID := owner
+			if userID == "" {
+				sc, ok := adkbridge.ScopeFrom(ctx)
+				if !ok {
+					return false
+				}
+				userID = sc.UserID
+			}
+			return h.topicCitationsVisible(ctx, userID, kbID)
 		}
 	}
 	r.Condense = func(ctx context.Context, q string) string {
@@ -519,7 +529,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	if retriever != nil && retriever.Topics {
 		retriever.Preferred = topics.preferred
 		chatID := props.chatID
-		retriever.onSearched = func(ctx context.Context, kbID string) { h.noteSearchedTopic(ctx, chatID, kbID) }
+		retriever.onSearched = func(ctx context.Context, kbID string) error { return h.noteSearchedTopic(ctx, chatID, kbID) }
 	}
 	flow, err := NewAgentFlow(AgentFlowDeps{
 		Model:                answerModel,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -678,6 +679,38 @@ func (h *Handler) redactHiddenTopicCitations(ctx context.Context, user *auth.Cla
 		}
 		RedactMessagesForReader(msgs[i : i+1])
 	}
+}
+
+// agentTopicCitationsVisible reports whether the reader may see citations on
+// every topic of an agent chat — its topic set (stopped topics included) and
+// the topics its answers cite — as now. For whole-chat reads that hold source
+// material without a per-source topic (a tool call's arguments). Fails closed.
+func (h *Handler) agentTopicCitationsVisible(ctx context.Context, chatID string, user *auth.Claims) bool {
+	if h.agentHistory == nil {
+		return false
+	}
+	set, err := chatTopics(ctx, h.agentHistory.pool, chatID)
+	if err != nil {
+		logctx.From(ctx).Warn("chat: read agent chat topics; hiding citations", "chat_id", chatID, "error", err)
+		return false
+	}
+	cited, err := h.agentHistory.chatSourceTopics(ctx, chatID)
+	if err != nil {
+		logctx.From(ctx).Warn("chat: read cited topics; hiding citations", "chat_id", chatID, "error", err)
+		return false
+	}
+	ids := cited
+	for _, t := range set {
+		if !slices.Contains(ids, t.KBID) {
+			ids = append(ids, t.KBID)
+		}
+	}
+	for _, id := range ids {
+		if !h.citationsVisible(ctx, id, user) {
+			return false
+		}
+	}
+	return true
 }
 
 // citationsHiddenBySources reports whether a source of a topic whose
