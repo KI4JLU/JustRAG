@@ -88,7 +88,7 @@ describe('notificationCopy', () => {
       type: 'kb_role_changed', category: 'shares', kbId: 'kb1', actor: { id: 'u', name: 'M. Becker' },
       data: { kbTitle: 'HRZ', role: 'admin', previousRole: 'view' },
     }), t);
-    expect(up.title).toBe('M. Becker hat deine Rolle in „HRZ" auf „Verwalten" geändert');
+    expect(up.title).toBe('M. Becker hat deine Rolle in „HRZ“ auf „Verwalten“ geändert');
     expect(up.body).toBe(DE.notifKbSharedAdmin);
     expect(up.action?.target).toEqual({ kind: 'open-topic', kbId: 'kb1' });
   });
@@ -109,6 +109,9 @@ describe('notificationCopy', () => {
     }), t);
     expect(away.title).toBe('M. Becker hat den Besitz von „X“ einer anderen Person übertragen');
     expect(away.body).toBe(DE.notifKbHandedAwayBody);
+    const awayNoActor = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'admin', previousRole: 'owner' } }), t);
+    expect(awayNoActor.title).toBe('Der Besitz von „X“ wurde einer anderen Person übertragen');
+    expect(awayNoActor.body).toBe(DE.notifKbHandedAwayBody);
   });
 
   it('kb_removed: who removed you, no action (the topic is out of reach)', () => {

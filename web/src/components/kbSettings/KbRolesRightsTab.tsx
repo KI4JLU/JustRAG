@@ -110,7 +110,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPrevi
         <Alert tone="warning" icon={<TriangleAlert />} data-testid="rr-preview-only">
             <AlertTitle>{t('rrPreviewOnlyTitle')}</AlertTitle>
             <AlertDescription>
-                {t('rrPreviewOnlyWarning').replace('{roles}', previewOnly.map(r => t(ROLE_PLURAL_KEY[r] ?? '')).join(t('rrRolesAnd')))}
+                {t(previewOnly.length === 1 ? 'rrPreviewOnlyWarningOne' : 'rrPreviewOnlyWarning').replace('{roles}', previewOnly.map(r => t(ROLE_PLURAL_KEY[r] ?? '')).join(t('rrRolesAnd')))}
             </AlertDescription>
         </Alert>
     );
