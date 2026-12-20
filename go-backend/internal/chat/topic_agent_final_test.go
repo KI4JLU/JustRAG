@@ -735,7 +735,7 @@ func TestTopicAgentToolConfigIsNotShared(t *testing.T) {
 		r.lastReq.Config != cfg || len(req.Tools) != 3 {
 		t.Errorf("shared state changed: config %+v, declarations %v, %d tools", cfg, names, len(req.Tools))
 	}
-	if got := withoutTools(req.Config).ToolConfig; got != nil {
+	if got := withoutTools(req.Config, "").ToolConfig; got != nil {
 		t.Errorf("a call without tools keeps the tool config %v", got)
 	}
 }

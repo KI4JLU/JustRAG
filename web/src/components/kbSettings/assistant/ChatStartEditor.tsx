@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import {
     ActionMenu, Badge, Button, Checkbox, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
-    Input, Notice, SegmentedControl, Shimmer, Switch, Textarea, cardAccentStyle, cn,
+    Input, SegmentedControl, Shimmer, Switch, Textarea, cardAccentStyle, cn, Alert, AlertDescription
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { Skeleton } from '../../ui/Skeleton';
@@ -568,14 +568,14 @@ export function ChatStartEditor({
     const kind = startOf(page, activeRoleId, roles).kind;
     return (
         <div className="flex w-full flex-col gap-4">
-            <Notice tone="info" icon={<Info />}>
+            <Alert tone="info" icon={<Info />}><AlertDescription>
                 <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     {t('asstStartFromRole').replace('{role}', roleName).replace('{start}', t(`asstKind_${kind}`))}
                     <Button variant="link" size="sm" className="h-auto p-0" onClick={() => onViewRole(activeRoleId)}>
                         {t('asstEditStartInBehavior')}
                     </Button>
                 </span>
-            </Notice>
+            </AlertDescription></Alert>
             <RolesEditor
                 page={page}
                 roles={roles}

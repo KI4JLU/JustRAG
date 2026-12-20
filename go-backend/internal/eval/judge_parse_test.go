@@ -230,7 +230,7 @@ func TestCoverage_FencedResponseParses(t *testing.T) {
 	j := NewJudge(&scriptedCompleter{responses: []string{"```json\n{\"covered\":[true,false]}\n```"}})
 	q := Question{ID: "q", Question: "why?", Language: "en", ExpectedPoints: []string{"p1", "p2"}}
 
-	got, warnings, err := j.coverage(context.Background(), q, "answer")
+	got, warnings, err := j.Coverage(context.Background(), q, "answer")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -21,6 +21,9 @@ type chatStream struct {
 	http  *httputil.SSEStream
 	live  bool
 	async *asyncChatStream
+	// policyNearMissSent: a live frame already told that a prefer rule could
+	// not apply (tryDeepChat sent it), so the standard path must not repeat it.
+	policyNearMissSent bool
 }
 
 type asyncChatStream struct {
