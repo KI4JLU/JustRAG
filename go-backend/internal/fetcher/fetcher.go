@@ -92,6 +92,9 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string, opts Options) (*Resu
 		}
 		// Escalate on shouldEscalate(true) or on tier 1 error.
 		if t2, t2err := f.fetchTier2(ctx, rawURL, opts); t2err == nil {
+			if err == nil && keepTier1(res, t2) {
+				return res, nil
+			}
 			return t2, nil
 		} else if err == nil {
 			// Tier 2 failed but tier 1 had a usable result.
