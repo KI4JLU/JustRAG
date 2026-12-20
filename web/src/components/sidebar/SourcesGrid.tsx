@@ -7,14 +7,14 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import './SourcesGrid.css';
 
-export type SourceType = 'websearch' | 'crawl' | 'research' | 'rss' | 'upload' | 'text' | 'confluence' | 'gitrepo';
+export type SourceType = 'websearch' | 'website' | 'research' | 'rss' | 'upload' | 'text' | 'confluence' | 'gitrepo';
 
 interface WebSearchProps {
     toolInput: string;
     setToolInput: (val: string) => void;
     toolLoading: boolean;
-    onSubmit: (tabOverride?: 'websearch' | 'crawl' | 'research' | 'rss') => void;
-    setToolTab: (tab: 'websearch' | 'crawl' | 'research' | 'rss') => void;
+    onSubmit: (tabOverride?: 'websearch' | 'research') => void;
+    setToolTab: (tab: 'websearch' | 'research') => void;
     webResearchRunning: boolean;
     webResearchStatus: string | null;
     webResearchProgress: { step: number; total: number };
@@ -33,7 +33,7 @@ interface SourcesGridProps {
 type SearchMode = 'fast' | 'deep';
 
 const gridItems: { type: SourceType; icon: typeof Search; labelKey: string }[] = [
-    { type: 'crawl', icon: Globe, labelKey: 'crawl' },
+    { type: 'website', icon: Globe, labelKey: 'website' },
     { type: 'rss', icon: Rss, labelKey: 'rss' },
     { type: 'upload', icon: Upload, labelKey: 'uploadFile' },
     { type: 'text', icon: Type, labelKey: 'insertText' },

@@ -3,6 +3,7 @@ package vector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -746,16 +747,7 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 	// ------------------------------------------------------------------
 	// 3. HyDE — optionally embed a hypothetical answer
 	// ------------------------------------------------------------------
-	vectorSearchText := finalQuery
-	if opts.HyDE {
-		hydeCtx, cancelHyde := context.WithTimeout(ctx, enhanceQueryTimeout)
-		hypo, err := ai.GenerateHypotheticalAnswerWithModel(hydeCtx, s.aiResolver, finalQuery, kbID, lang, opts.ModelOverride)
-		cancelHyde()
-		if err == nil && hypo != "" {
-			vectorSearchText = hypo
-		}
-		// On failure we fall through to the normal query text.
-	}
+	vectorSearchText := s.hypotheticalOr(ctx, finalQuery, kbID, lang, opts)
 
 	// ------------------------------------------------------------------
 	// 4. Generate query embedding (also tells us the dimensions)
@@ -876,8 +868,11 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 	var keywordExtraLists [][]RankedDoc
 	if opts.MultiQuery {
 		mqCtx, cancelMQ := context.WithTimeout(ctx, enhanceQueryTimeout)
-		altQueries, _ := ai.GenerateMultiQueriesWithModel(mqCtx, s.aiResolver, finalQuery, kbID, lang, opts.ModelOverride)
+		altQueries, mqErr := ai.GenerateMultiQueriesWithModel(mqCtx, s.aiResolver, finalQuery, kbID, lang, opts.ModelOverride)
 		cancelMQ()
+		if mqErr != nil {
+			logHelperFailure(ctx, "rag.multi_query.failed", mqErr)
+		}
 		if len(altQueries) > 0 {
 			extraLists = s.runMultiQuerySearches(
 				ctx, tableName, altQueries, kbID, siteCfg.QueryInstruction,
@@ -906,10 +901,7 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 		observability.StepBackSeconds.Observe(time.Since(sbStart).Seconds())
 		switch {
 		case sbErr != nil:
-			logctx.From(ctx).Warn("step-back: LLM failed",
-				"error", sbErr,
-				"duration_ms", time.Since(sbStart).Milliseconds(),
-			)
+			logHelperFailure(ctx, "rag.stepback.failed", sbErr, "duration_ms", time.Since(sbStart).Milliseconds())
 			observability.RecordStepBackDecision("llm_error")
 		case stepBackQuery == "":
 			observability.RecordStepBackDecision("empty_output")
@@ -1543,6 +1535,37 @@ func (s *SearchService) runPrimarySearches(
 // (stay well under typical per-KB pool sizes) and still parallelises the
 // common 3-4 alt-query case fully.
 const multiQueryConcurrency = 5
+
+// logHelperFailure logs a failed query helper without the error itself: a
+// provider may echo the question in its answer (ai.FailureClass).
+// A turn that was cancelled meanwhile logs nothing: the helper's failure is
+// then no finding (an expired deadline is logged). args are more log fields.
+func logHelperFailure(ctx context.Context, msg string, err error, args ...any) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	class, status := ai.FailureClass(err)
+	logctx.From(ctx).Warn(msg, append([]any{"failure", class, "upstream_status", status}, args...)...)
+}
+
+// hypotheticalOr is the text the vector search embeds: with HyDE on, a
+// hypothetical answer to query, otherwise (and when the model gives none) query
+// itself.
+func (s *SearchService) hypotheticalOr(ctx context.Context, query, kbID, lang string, opts SearchOptions) string {
+	if !opts.HyDE {
+		return query
+	}
+	hydeCtx, cancel := context.WithTimeout(ctx, enhanceQueryTimeout)
+	defer cancel()
+	hypo, err := ai.GenerateHypotheticalAnswerWithModel(hydeCtx, s.aiResolver, query, kbID, lang, opts.ModelOverride)
+	if err != nil {
+		logHelperFailure(ctx, "rag.hyde.failed", err)
+	}
+	if err != nil || hypo == "" {
+		return query
+	}
+	return hypo
+}
 
 func (s *SearchService) runMultiQuerySearches(
 	ctx context.Context,
