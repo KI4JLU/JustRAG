@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
@@ -116,19 +117,21 @@ func VerifySelfRAG(ctx context.Context, resolver *ConfigResolver, question, answ
 	res, err := resolver.structuredCompletionFn(WithoutThinking(ctx), user, sys, kbID, modelOverride, selfRAGSpec)
 	if err != nil {
 		observability.RecordSelfRAG("error")
-		logctx.From(ctx).Warn("self_rag: completion failed", "error", err)
+		class, status := FailureClass(err)
+		logctx.From(ctx).Warn("self_rag: completion failed", "failure", class, "upstream_status", status)
 		return SelfRAGResult{}, fmt.Errorf("self_rag: completion: %w", err)
 	}
 	if res == nil || strings.TrimSpace(res.Content) == "" {
 		observability.RecordSelfRAG("error")
-		return SelfRAGResult{}, fmt.Errorf("self_rag: empty completion")
+		return SelfRAGResult{}, fmt.Errorf("self_rag: %w", ErrEmptyCompletion)
 	}
 
 	parsed, perr := parseSelfRAGJSON(res.Content)
 	if perr != nil {
 		observability.RecordSelfRAG("error")
+		// The reply quotes claims of the answer: only its length is logged.
 		logctx.From(ctx).Warn("self_rag: parse failed",
-			"error", perr, "raw", firstNChars(res.Content, 240))
+			"error_type", fmt.Sprintf("%T", perr), "reply_runes", utf8.RuneCountInString(res.Content))
 		return SelfRAGResult{}, fmt.Errorf("self_rag: parse: %w", perr)
 	}
 

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"net"
 	"regexp"
@@ -465,6 +466,44 @@ func earlierCodeOutputs(rows []MessageRow) []string {
 	return out
 }
 
+// earlierSourceTexts returns the stored texts of the sources of the answers in
+// rows, the history the turn answers from (see earlierCodeOutputs). The answers
+// themselves are no evidence, and neither are the findings a research run
+// stores as sources: a model wrote them, and they name no file.
+func earlierSourceTexts(rows []MessageRow) []string {
+	var out []string
+	for _, r := range rows {
+		var sources []ChatSource
+		if r.Role != "ai" || len(r.Sources) == 0 || json.Unmarshal(r.Sources, &sources) != nil {
+			continue
+		}
+		for _, s := range sources {
+			if s.FileName == "" || s.Content == "" {
+				continue
+			}
+			// wireSources cuts some texts to this length without a mark; the
+			// end may be a part of a number.
+			if utf8.RuneCountInString(s.Content) == librarySourceSnippetRunes {
+				s.Content = codeexec.WholeWords(s.Content)
+			}
+			out = append(out, s.Content)
+		}
+	}
+	return out
+}
+
+// earlierQuestionTexts returns the user's messages in rows, the history the
+// turn answers from (see earlierCodeOutputs).
+func earlierQuestionTexts(rows []MessageRow) []string {
+	var out []string
+	for _, r := range rows {
+		if r.Role == "user" {
+			out = append(out, r.Content)
+		}
+	}
+	return out
+}
+
 // citationMark is a citation in an answer, "[1]" or "[2, 3]".
 var citationMark = regexp.MustCompile(`\[\d+(?:\s*,\s*\d+)*\]`)
 
@@ -482,14 +521,21 @@ func documentUnreadNote(lang string) string {
 	return "\n\n⚠ The attached document was not evaluated by code. Please check the details."
 }
 
-// topicAgentNumberNote runs the number check of a topic-agent answer. It
-// returns the note to append ("" = nothing) and the outcome it recorded: pass,
-// flagged, cut_off (wins over flagged) or no_amounts. codeOutputs are what this
-// turn and the earlier answers of its branch computed, sources the rule and
-// source contents, docs the attached documents' texts. Earlier answer text is
-// never evidence.
+// topicAgentNumberNote runs the number check of a topic-agent answer and
+// records its outcome. See numberNote for the arguments and results.
 func topicAgentNumberNote(ctx context.Context, lang, answer string, codeOutputs, sources, docs []string) (note, outcome string) {
-	defer func() { observability.RecordTopicAgentNumberCheck(outcome) }()
+	note, outcome = numberNote(ctx, lang, answer, codeOutputs, sources, docs)
+	observability.RecordTopicAgentNumberCheck(outcome)
+	return note, outcome
+}
+
+// numberNote checks the amounts of answer. It returns the note to append
+// ("" = nothing) and the outcome: pass, flagged, cut_off (wins over flagged)
+// or no_amounts. codeOutputs are what this turn and the earlier answers of its
+// branch computed, sources the rule and source contents (on a question turn
+// also what amountEvidence adds), docs the attached documents' texts. Earlier
+// answer text is never evidence.
+func numberNote(ctx context.Context, lang, answer string, codeOutputs, sources, docs []string) (note, outcome string) {
 	if len(ParseAmountCents(answer)) == 0 {
 		return "", "no_amounts"
 	}

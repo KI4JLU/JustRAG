@@ -1,9 +1,11 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,6 +66,14 @@ type topicWiringOpts struct {
 	// noDocument leaves the conversation of an agentOn turn without the
 	// attached document that the agent needs to answer at all.
 	noDocument bool
+	// complex is the classifier's verdict, condensed its rewrite of a
+	// follow-up question.
+	complex   bool
+	condensed string
+	// matches is the reply of the enumeration pre-pass.
+	matches string
+	// replies are further replies of the standard-path model, by system prompt.
+	replies map[string]string
 }
 
 type topicWiring struct {
@@ -136,10 +146,18 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 			_, _ = io.WriteString(w, "data: [DONE]\n\n")
 			return
 		}
+		if reply, ok := o.replies[req.Messages[0].Content]; ok {
+			parityReply(w, reply)
+			return
+		}
 		switch req.Messages[0].Content {
 		case prompts.QueryClassifierPrompt("de"):
 			tw.classifier.Add(1)
-			parityReply(w, `{"isComplex":false}`)
+			parityReply(w, fmt.Sprintf(`{"isComplex":%v}`, o.complex))
+		case prompts.ConversationCondenseSystem("de"):
+			parityReply(w, cmp.Or(o.condensed, `{"findings":[]}`))
+		case prompts.EnumerationExtractionSystem("de"):
+			parityReply(w, cmp.Or(o.matches, `{"findings":[]}`))
 		case prompts.FollowUpQuestionsSystem("de"):
 			tw.followUps.Add(1)
 			parityReply(w, "[]")

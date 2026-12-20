@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useChatTurns } from '../../chatTurns/context';
 import type { AgentCheckpoint, AgentInterrupt, AgentResume, ElicitationResult, QuestionApproval, ToolDecision } from '../../chatTurns/agent';
 import { approvalTool } from '../../chatTurns/agent';
@@ -62,11 +62,22 @@ export function usePauseDecisions({ chatId, turnId, agentId, kbId, interrupts, s
   const [state, setState] = useState<{ turnId?: string; decisions: Record<string, Decision> }>({ decisions: {} });
   const decisions = state.turnId === turnId ? state.decisions : NO_DECISIONS;
   const setDecisions = useCallback((next: Record<string, Decision>) => setState({ turnId, decisions: next }), [turnId]);
-  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  // A resume this view did not send (it left and came back meanwhile) keeps it busy too.
+  const subscribe = useCallback((fn: () => void) => (chatId && turns?.subscribeAnswers(chatId, fn)) || (() => {}), [turns, chatId]);
+  const elsewhere = useSyncExternalStore(subscribe, () => !!chatId && !!turns?.resumePending(chatId));
+  const busy = sending || elsewhere;
+  useEffect(() => {
+    if (!elsewhere || sending || !chatId || !turnId) return;
+    const questionId = turns?.chatAnswers(chatId)?.get(turnId)?.questionId;
+    let active = true;
+    void turns?.resumed(chatId)?.then(admitted => { if (active && admitted && questionId) selectQuestion(questionId); });
+    return () => { active = false; };
+  }, [elsewhere, sending, chatId, turnId, turns, selectQuestion]);
   const attempt = useRef<{ choice: string; key: string } | null>(null);
   const resume = async (choices: AgentResume[], resumeSteps = steps) => {
     if (!turns || busy || !chatId || !turnId) return;
-    setBusy(true);
+    setSending(true);
     const answer = turns.chatAnswers(chatId)?.get(turnId);
     const questionId = answer?.questionId;
     const optimistic = choices.flatMap((choice): QuestionApproval[] => {
@@ -92,7 +103,7 @@ export function usePauseDecisions({ chatId, turnId, agentId, kbId, interrupts, s
       else toast.error(userErrorMessage(error, t, { fallbackKey: 'chatSendError' }));
       turns.open(chatId);
     } finally {
-      setBusy(false);
+      setSending(false);
     }
   };
   // A question's drafts go once its pause is gone (resolved here, in another tab, or expired):
@@ -109,6 +120,7 @@ export function usePauseDecisions({ chatId, turnId, agentId, kbId, interrupts, s
     }
   }, [interrupts, turnId]);
   const decide = (next: Record<string, Decision>) => {
+    if (busy) return;
     setDecisions(next);
     if (interrupts?.length && interrupts.every(i => next[i.id])) {
       void resume(interrupts.map(i => resumeEntry(i.id, next[i.id])), withReplies(steps, interrupts, next));

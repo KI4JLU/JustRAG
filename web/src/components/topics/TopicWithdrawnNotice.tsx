@@ -1,5 +1,5 @@
 import { EyeOff } from 'lucide-react';
-import { Notice } from '@ki4jlu/design-system';
+import { Alert, AlertDescription } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 
 /**
@@ -10,5 +10,5 @@ import { useTheme } from '../../contexts/ThemeContext';
 export function TopicWithdrawnNotice({ agent, name }: { agent: string; name?: string }) {
   const { t } = useTheme();
   const text = name ? t('topicWithdrawnNamed').replace('{name}', name) : t('topicWithdrawn');
-  return <Notice tone="info" icon={<EyeOff />} role="status" className="mb-3">{text.replace('{agent}', agent)}</Notice>;
+  return <Alert tone="info" icon={<EyeOff />} role="status" className="mb-3"><AlertDescription>{text.replace('{agent}', agent)}</AlertDescription></Alert>;
 }

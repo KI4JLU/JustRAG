@@ -40,8 +40,7 @@ import { hasPendingAgentPrompt, subscribePendingAgentPrompt, takePendingAgentPro
 import { parseQuestionForm } from '../agentQuestion/questionForm';
 import { usePendingInterrupts } from './usePendingInterrupts';
 import { Fragment, type FormEvent, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AlertAction, AlertDescription, AlertTitle, Button, ChatStage, ChatStageColumn, Notice,
-  MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
+import { Alert, AlertAction, AlertDescription, AlertTitle, Button, ChatStage, ChatStageColumn, MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerButton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { ComposerDraftStore } from '../../hooks/composerDraft';
@@ -409,7 +408,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
             menuItems={topicMenu.menuItem} />
           {topicMenu.picker}
         </>}>
-        {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
+        {chat.chatLoadFailed ? <ChatStageColumn><Alert tone="neutral" icon={null}><AlertDescription>{t('chatMessagesUnavailable')}</AlertDescription></Alert>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
           !entry && !chat.messages.length ? <>
             {/* The start page of a topic chat: its glow and title block, for the agent. */}
