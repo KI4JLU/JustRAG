@@ -24,6 +24,8 @@ type ChunkRow struct {
 	Content          string
 	ContextualPrefix string
 	Metadata         map[string]any
+	NodeKind         string // "leaf" or "summary"
+	TreeLevel        int    // 0 for leaves
 }
 
 // chunkDocumentOrderSQL sorts a file's leaf chunks in document order.
@@ -127,7 +129,7 @@ func (s *SearchService) fetchSiblings(ctx context.Context, tableName, kbID, file
 			  FROM "%[1]s"
 			 WHERE kb_id = $1::uuid AND file_id = $2::uuid AND node_kind = 'leaf'
 		)
-		SELECT c.id::text, c.file_id::text, c.content, COALESCE(c.contextual_prefix, ''), COALESCE(c.metadata::text, '{}')
+		SELECT c.id::text, c.file_id::text, c.content, COALESCE(c.contextual_prefix, ''), COALESCE(c.metadata::text, '{}'), c.node_kind, c.tree_level
 		  FROM ordered t
 		  JOIN ordered o ON o.pos BETWEEN t.pos - $4::int AND t.pos + $5::int
 		  JOIN "%[1]s" c ON c.id = o.id
@@ -143,7 +145,7 @@ func (s *SearchService) fetchSiblings(ctx context.Context, tableName, kbID, file
 	for rows.Next() {
 		var r ChunkRow
 		var metaRaw string
-		if err := rows.Scan(&r.ID, &r.FileID, &r.Content, &r.ContextualPrefix, &metaRaw); err != nil {
+		if err := rows.Scan(&r.ID, &r.FileID, &r.Content, &r.ContextualPrefix, &metaRaw, &r.NodeKind, &r.TreeLevel); err != nil {
 			return nil, fmt.Errorf("chunk_read: scan: %w", err)
 		}
 		r.Metadata = parseMetadataString(metaRaw)
@@ -159,10 +161,10 @@ func (s *SearchService) fetchByID(ctx context.Context, tableName, kbID, chunkID 
 	var r ChunkRow
 	var metaRaw string
 	err := s.vectorDB.QueryRow(ctx, fmt.Sprintf(
-		`SELECT id::text, file_id::text, content, COALESCE(contextual_prefix, ''), COALESCE(metadata::text, '{}')
+		`SELECT id::text, file_id::text, content, COALESCE(contextual_prefix, ''), COALESCE(metadata::text, '{}'), node_kind, tree_level
 		 FROM "%s" WHERE id = $1::uuid AND kb_id = $2::uuid`, tableName),
 		chunkID, kbID,
-	).Scan(&r.ID, &r.FileID, &r.Content, &r.ContextualPrefix, &metaRaw)
+	).Scan(&r.ID, &r.FileID, &r.Content, &r.ContextualPrefix, &metaRaw, &r.NodeKind, &r.TreeLevel)
 	if err != nil {
 		return ChunkRow{}, err
 	}

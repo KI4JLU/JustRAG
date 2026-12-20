@@ -100,6 +100,7 @@ func decode(r *http.Request, v any) error {
 
 // writeStoreError maps the package's errors to responses.
 func writeStoreError(ctx context.Context, w http.ResponseWriter, err error) {
+	var notReady *NotReadyError
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "not found")
@@ -111,8 +112,12 @@ func writeStoreError(ctx context.Context, w http.ResponseWriter, err error) {
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "publication_not_open", "the proposal is already decided or withdrawn")
 	case errors.Is(err, ErrReviewClosed):
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "publication_review_closed", "the review has ended")
+	case errors.As(err, &notReady):
+		httputil.WriteJSONCtx(ctx, w, http.StatusUnprocessableEntity, map[string]any{
+			"error": notReady.Error(), "code": "publication_not_ready", "checkup": notReady.Checkup,
+		})
 	default:
-		httputil.WriteInternalErrorCtx(ctx, w, err)
+		httputil.WriteServiceErrorCtx(ctx, w, err)
 	}
 }
 
@@ -186,8 +191,8 @@ func (h *Handler) Propose(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "knowledge base not found")
 		return
 	}
-	if a := kbaccess.AccessFromContext(ctx); a != nil && a.PreviewRole != "" {
-		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "not available in a preview")
+	if err := refusePreview(kbaccess.AccessFromContext(ctx)); err != nil {
+		writeStoreError(ctx, w, err)
 		return
 	}
 	var body proposeRequest
@@ -195,45 +200,13 @@ func (h *Handler) Propose(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if utf8.RuneCountInString(body.Note) > maxNote {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, fmt.Sprintf("note too long (max %d chars)", maxNote))
-		return
-	}
-	body.NewCategory = strings.TrimSpace(body.NewCategory)
-	if utf8.RuneCountInString(body.NewCategory) > maxCategory {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, fmt.Sprintf("category too long (max %d chars)", maxCategory))
-		return
-	}
-	c, err := h.checker.Check(ctx, kbID, h.thresholds(ctx), body.NewCategory)
-	if err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, err)
-		return
-	}
-	if !c.Ready {
-		httputil.WriteJSONCtx(ctx, w, http.StatusUnprocessableEntity, map[string]any{
-			"error": "not every requirement is met", "code": "publication_not_ready", "checkup": c,
-		})
-		return
-	}
-	id, err := h.store.Propose(ctx, ProposeInput{
+	p, err := h.ProposeTopic(ctx, ProposeInput{
 		KBID: kbID, ProposedBy: user.ID, Note: body.Note, NewCategory: body.NewCategory,
 	})
 	if err != nil {
 		writeStoreError(ctx, w, err)
 		return
 	}
-	if h.notify != nil {
-		h.notify.NotifySystemAdmins(ctx, notifications.Event{
-			Type: notifications.TypePublicationProposed, KBID: kbID, ActorID: user.ID,
-			Data: map[string]any{"kbTitle": h.notify.KBTitle(ctx, kbID), "proposalId": id},
-		}, user.ID)
-	}
-	p, err := h.store.Get(ctx, id)
-	if err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, err)
-		return
-	}
-	p.Reviews = nil
 	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, p)
 }
 
@@ -246,8 +219,8 @@ func (h *Handler) Withdraw(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "knowledge base not found")
 		return
 	}
-	if a := kbaccess.AccessFromContext(ctx); a != nil && a.PreviewRole != "" {
-		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "not available in a preview")
+	if err := refusePreview(kbaccess.AccessFromContext(ctx)); err != nil {
+		writeStoreError(ctx, w, err)
 		return
 	}
 	if _, err := h.store.Withdraw(ctx, kbID); err != nil {
