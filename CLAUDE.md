@@ -131,6 +131,11 @@ All eval flags: `docs/eval-cli.md`. PGO-ready: drop a prod CPU profile at `go-ba
   - measure in the browser with a large dataset before calling it done, and add a test with a long list for anything you chunk or virtualise.
   A control that is slow at scale is fixed in the design system, not worked around per view.
 - Layout comes from the design system (`AppShellLayout`, `ChatStage` + `ChatStageColumn`, `GridLayout`, …): no layout geometry in app CSS, no selectors on DS `data-slot`s, no `--chat-*`/`--app-shell-*` arithmetic. Enforced by `src/test/layoutGuard.test.ts` (its baseline only shrinks); a missing layout is built in the DS.
+- **Design system first — before building any UI.** Every component, look and layout comes from the DS; the app only composes DS parts and wires data. Before writing UI, look for the DS part (`@ki4jlu/design-system` exports, its Storybook). If none fits, build it in the DS first (released, then pinned), not in the app. In review, treat as a defect and move into the DS:
+  - markup that copies a DS part's look by hand (a styled `<p role="status">`, `<mark>`, a `Kbd` hint row, a two-line label);
+  - classNames on DS parts that set geometry: placement, widths, sizes, padding, absolute offsets;
+  - a component the app builds that another view, or another DS consumer, could use.
+  Fix a DS defect in the DS, never with an override in the app.
 - Design-system dev loop: `cd web && npm run dev:ds` (sibling `../../JLU-Design-System`) or `DS_LOCAL=<path> npm run dev` — resolves the DS source in the dev server only; builds still use the pinned tag, so bump the pin before merging DS-dependent work.
 
 ### Root workspace / Docker
