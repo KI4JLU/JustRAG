@@ -46,7 +46,14 @@ function StoryKbSearchProvider({ children }: { children: React.ReactNode }) {
   return <KbSearchProvider value={kbSearch}>{children}</KbSearchProvider>;
 }
 
-type Mode = 'default' | 'audioFailed' | 'notReady' | 'notFound';
+type Mode = 'default' | 'group' | 'audioFailed' | 'notReady' | 'notFound';
+
+/** A transcript of two recordings („Transkript 1"): the same session in two parts. */
+const GROUP = { groupId: 'group-1', groupName: 'Transkript 1' };
+const PARTS: Job[] = [
+  { ...COMPLETED, ...GROUP, filename: 'Sitzung_Teil_1.mp3', groupOrder: 0 },
+  { ...COMPLETED, ...GROUP, id: 'job-2', filename: 'Sitzung_Teil_2.mp3', groupOrder: 1 },
+];
 
 interface HarnessArgs {
   mode?: Mode;
@@ -56,7 +63,7 @@ interface HarnessArgs {
 function Harness({ mode = 'default', onBack }: HarnessArgs) {
   const [api] = useState<TranscriptionApi>(() => {
     const running: Job = { ...COMPLETED, status: 'transcribing', progress: { percent: 30 } };
-    const fake = createFakeApi({ jobs: [mode === 'notReady' ? running : COMPLETED] });
+    const fake = createFakeApi({ jobs: mode === 'group' ? PARTS : [mode === 'notReady' ? running : COMPLETED] });
     return mode === 'audioFailed' ? { ...fake, fetchAudio: () => Promise.reject(new Error('down')) } : fake;
   });
   return (
@@ -81,7 +88,10 @@ function Harness({ mode = 'default', onBack }: HarnessArgs) {
           }}
         >
           <StoryKbSearchProvider>
-            <TranscriptionResultView jobId={mode === 'notFound' ? 'unknown-job' : COMPLETED.id} api={api} />
+            <TranscriptionResultView
+              transcriptId={mode === 'notFound' ? 'unknown-job' : mode === 'group' ? GROUP.groupId : COMPLETED.id}
+              api={api}
+            />
           </StoryKbSearchProvider>
         </AppNavProvider>
       </ModalProvider>
@@ -118,8 +128,26 @@ export const Default: Story = {
     await expect(within(blocks[3]!).getByText('Unbekannt 1')).toBeInTheDocument();
     await expect(within(blocks[3]!).getByText('[00:00:48]')).toBeInTheDocument();
     await expect(
-      await canvas.findByRole('slider', { name: 'Position in Sitzung_Fachbereichsrat.mp3' }),
+      await canvas.findByRole('slider', { name: 'Position in Sitzung_Fachbereichsrat' }),
     ).toBeInTheDocument();
+  },
+};
+
+/**
+ * A transcript of two files, as ki-chat's „Transcript 1": one title, the text of both after each other with the
+ * second file's times from the start of the first, one player over both.
+ */
+export const GroupOfFiles: Story = {
+  args: { mode: 'group' },
+  play: async ({ canvas }) => {
+    const list = await canvas.findByRole('list', { name: 'Transkript' });
+    // ORACLE: six blocks per file (fakeResult.ts); Frau Becker ends the first and starts the second: 11.
+    const blocks = within(list).getAllByRole('listitem');
+    await expect(blocks).toHaveLength(11);
+    // Herr Aydin 15 s into the second file, which starts after the first's 94 s.
+    await expect(within(blocks[6]!).getByText('[00:01:49]')).toBeInTheDocument();
+    const slider = await canvas.findByRole('slider', { name: 'Position in Transkript 1' });
+    await waitFor(() => expect(slider).toHaveAttribute('aria-valuemax', '188'));
   },
 };
 
@@ -129,7 +157,7 @@ export const SeeksToABlock: Story = {
     const list = await canvas.findByRole('list', { name: 'Transkript' });
     const block = within(list).getAllByRole('listitem')[1]!;
     // The audio is there once its length is known.
-    const slider = await canvas.findByRole('slider', { name: 'Position in Sitzung_Fachbereichsrat.mp3' });
+    const slider = await canvas.findByRole('slider', { name: 'Position in Sitzung_Fachbereichsrat' });
     await waitFor(() => expect(slider).toHaveAttribute('aria-valuemax', '94'));
     await userEvent.click(within(block).getByRole('button', { name: 'Zu 00:00:15 springen' }));
     // ORACLE: the second block starts at 15 s (components/transcription/fakeResult.ts).

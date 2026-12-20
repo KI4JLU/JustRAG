@@ -8,6 +8,7 @@ import {
   type Summary,
   type Template,
   type TemplateInput,
+  type Transcript,
   type TranscriptionApi,
   type TranscriptionConfig,
 } from './types';
@@ -27,6 +28,8 @@ async function fetchConfig(signal?: AbortSignal): Promise<TranscriptionConfig> {
     enabled: res.data.enabled === true,
     // Offered unless the server says otherwise.
     llmCorrection: res.data.llmCorrection ?? true,
+    // The contract has no speaker analysis yet: off unless the server offers it.
+    speakerAnalysis: res.data.speakerAnalysis ?? false,
     // A server that leaves a limit out falls back on the contract's numbers.
     limits: {
       maxFileBytes: limits?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
@@ -72,6 +75,15 @@ async function fetchJob(id: string, signal?: AbortSignal): Promise<Job> {
   return res.data;
 }
 
+async function fetchTranscript(id: string, signal?: AbortSignal): Promise<Transcript> {
+  const res = await axios.get<Transcript>(`${BASE}/transcripts/${encodeURIComponent(id)}`, { signal });
+  return res.data;
+}
+
+async function deleteTranscript(id: string): Promise<void> {
+  await axios.delete(`${BASE}/transcripts/${encodeURIComponent(id)}`);
+}
+
 async function fetchAudio(id: string, signal?: AbortSignal): Promise<Blob> {
   // Through axios, so the session's header goes with it: an `<audio src>` would send none.
   const res = await axios.get<Blob>(`${BASE}/jobs/${encodeURIComponent(id)}/audio/file`, {
@@ -100,9 +112,13 @@ async function updateTemplate(id: string, input: TemplateInput, signal?: AbortSi
   return res.data.template;
 }
 
-async function createSummary(jobId: string, templateId: string, signal?: AbortSignal): Promise<Summary> {
-  // A model writes it: this takes a while, and the answer is the finished summary.
-  const res = await axios.post<{ summary: Summary }>(`${BASE}/jobs/${encodeURIComponent(jobId)}/summary`, { templateId }, { signal });
+async function createSummary(transcriptId: string, templateId: string, signal?: AbortSignal): Promise<Summary> {
+  // A model writes it from the whole transcript: this takes a while, and the answer is the finished summary.
+  const res = await axios.post<{ summary: Summary }>(
+    `${BASE}/transcripts/${encodeURIComponent(transcriptId)}/summary`,
+    { templateId },
+    { signal },
+  );
   return res.data.summary;
 }
 
@@ -116,6 +132,8 @@ export const transcriptionApi: TranscriptionApi = {
   createJob,
   uploadFile,
   fetchJob,
+  fetchTranscript,
+  deleteTranscript,
   fetchAudio,
   listTemplates,
   deleteTemplate,

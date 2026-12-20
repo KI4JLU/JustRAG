@@ -1,3 +1,4 @@
+import { isSpeakerColor, speakerColorVar, type SpeakerColor } from '@ki4jlu/design-system';
 import type { Segment } from './types';
 
 /*
@@ -13,18 +14,43 @@ export const UNKNOWN_SPEAKER_GAP_SECONDS = 3;
 export const UNKNOWN_SPEAKER_SPAN_SECONDS = 45;
 
 /**
- * The design system's categorical colours (`--color-category-1` to `-9`) in the order speakers are
- * given them: the calmer, well apart ones first (blue, teal, purple, orange, green), the pink, and
- * the ones close to an earlier colour or pale (sky blue, yellow, cyan) last. In the palette's own
- * order the first speaker would always be pink.
+ * The design system's speaker colours (`SPEAKER_COLORS`: the categorical ones and the brand blue) in
+ * the order speakers are given them when nobody picked one: the calmer, well apart ones first (blue,
+ * teal, purple, orange, green), the pink, the ones close to an earlier colour or pale (sky blue,
+ * yellow, cyan), and the brand blue last. In the palette's own order the first speaker would always
+ * be pink.
  */
-const SPEAKER_COLOR_ORDER = [6, 2, 8, 4, 3, 1, 7, 5, 9] as const;
+const SPEAKER_COLOR_ORDER: readonly SpeakerColor[] = [
+  'category-6',
+  'category-2',
+  'category-8',
+  'category-4',
+  'category-3',
+  'category-1',
+  'category-7',
+  'category-5',
+  'category-9',
+  'brand',
+];
 
 export const SPEAKER_COLOR_COUNT = SPEAKER_COLOR_ORDER.length;
 
-/** The colour of the n-th speaker (from 0), as a token the canvas and the CSS both resolve. */
-export function speakerColor(index: number): string {
-  return `var(--color-category-${SPEAKER_COLOR_ORDER[index % SPEAKER_COLOR_COUNT]})`;
+/** The colour the n-th speaker (from 0) has when nobody picked one. */
+export function defaultSpeakerColor(index: number): SpeakerColor {
+  return SPEAKER_COLOR_ORDER[index % SPEAKER_COLOR_COUNT] ?? 'category-6';
+}
+
+/** The first colour of the order that none of `used` has; once all are taken, the n-th one again. */
+export function nextSpeakerColor(used: readonly (SpeakerColor | undefined)[]): SpeakerColor {
+  return SPEAKER_COLOR_ORDER.find((color) => !used.includes(color)) ?? defaultSpeakerColor(used.length);
+}
+
+/**
+ * The colour of the n-th speaker (from 0), as a token the canvas and the CSS both resolve: the one
+ * picked for it (`own`, as the server keeps it) when that is one of the palette's, else its default.
+ */
+export function speakerColor(index: number, own?: unknown): string {
+  return speakerColorVar(isSpeakerColor(own) ? own : defaultSpeakerColor(index));
 }
 
 export interface SpeakerBlock {

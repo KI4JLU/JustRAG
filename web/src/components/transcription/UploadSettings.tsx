@@ -1,5 +1,6 @@
 import { useId } from 'react';
-import { Checkbox, Label, PanelSection, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ki4jlu/design-system';
+import { Sparkles } from 'lucide-react';
+import { Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SwitchRow } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import {
   LANGUAGES,
@@ -33,11 +34,12 @@ export function UploadSettings({ settings, correctionOffered, onChange }: Upload
   const { t } = useTheme();
   const languageId = useId();
   const speakersId = useId();
-  const correctionId = useId();
   return (
-    <PanelSection title={t('transcriptionSettingsTitle')}>
-      <div className="flex flex-wrap gap-4">
-        <div className="flex min-w-48 flex-1 flex-col gap-2">
+    // The card around it (beside the list) carries the title. The fields keep the DS frame (a thin grey line) and take
+    // their text size from here, as the DS asks: 14px, not the 16px of the page.
+    <div className="flex flex-col gap-stack-md text-sm">
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-2">
           <Label htmlFor={languageId}>{t('transcriptionLanguage')}</Label>
           <Select value={settings.language} onValueChange={(value) => onChange({ language: value as TranscriptionLanguage })}>
             <SelectTrigger id={languageId} className="w-full">
@@ -50,7 +52,7 @@ export function UploadSettings({ settings, correctionOffered, onChange }: Upload
             </SelectContent>
           </Select>
         </div>
-        <div className="flex min-w-48 flex-1 flex-col gap-2">
+        <div className="flex flex-col gap-2">
           <Label htmlFor={speakersId}>{t('transcriptionSpeakers')}</Label>
           <Select value={settings.speakerCount} onValueChange={(value) => onChange({ speakerCount: value as SpeakerCount })}>
             <SelectTrigger id={speakersId} className="w-full">
@@ -64,15 +66,14 @@ export function UploadSettings({ settings, correctionOffered, onChange }: Upload
           </Select>
         </div>
       </div>
-      <div className="flex items-center gap-3">
-        <Checkbox
-          id={correctionId}
-          checked={correctionOffered && settings.llmCorrection}
-          disabled={!correctionOffered}
-          onCheckedChange={(checked) => onChange({ llmCorrection: checked === true })}
-        />
-        <Label htmlFor={correctionId}>{t('transcriptionOptimizeSpeakers')}</Label>
-      </div>
-    </PanelSection>
+      {/* An on/off setting is a switch row, as on the translator page. */}
+      <SwitchRow
+        icon={<Sparkles />}
+        label={t('transcriptionOptimizeSpeakers')}
+        checked={correctionOffered && settings.llmCorrection}
+        disabled={!correctionOffered}
+        onCheckedChange={(checked) => onChange({ llmCorrection: checked })}
+      />
+    </div>
   );
 }

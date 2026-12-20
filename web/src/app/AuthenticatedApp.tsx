@@ -463,7 +463,7 @@ function AuthenticatedAppInner() {
     onViewTranslator: () => navigateTo({ view: 'translator' }),
     onViewNotifications: () => navigateTo({ view: 'notifications' }),
     onViewTranscription: () => navigateTo({ view: 'transcription' }),
-    onOpenTranscriptionResult: (jobId) => navigateTo({ view: 'transcription-result', jobId }),
+    onOpenTranscriptionResult: (transcriptId) => navigateTo({ view: 'transcription-result', transcriptId }),
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
@@ -662,7 +662,7 @@ function AuthenticatedAppInner() {
     main = <TranscriptionView />;
   } else if (route.view === 'transcription-result') {
     active = 'transcription';
-    main = <TranscriptionResultView jobId={route.jobId} />;
+    main = <TranscriptionResultView transcriptId={route.transcriptId} />;
   } else if (view === 'files') {
     active = 'files';
     main = (
@@ -743,7 +743,7 @@ function AuthenticatedAppInner() {
           ref={historyWrites}
           joinedKey={joinedKey}
         >
-          <AppFrame active={active} topic={topic}>
+          <AppFrame active={active} topic={topic} transcriptionId={route.view === 'transcription-result' ? route.transcriptId : null}>
             {main}
           </AppFrame>
           {/* The rating dialog a `rating_requested` notification opens, over any view. */}

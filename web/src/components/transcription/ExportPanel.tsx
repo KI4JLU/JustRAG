@@ -4,17 +4,21 @@ import {
   Button,
   ButtonGroup,
   Card,
+  CardStrip,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
+  Eyebrow,
+  Grid,
   IconTile,
   Item,
   ItemContent,
   ItemDescription,
   ItemMedia,
   ItemTitle,
+  PanelSection,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -201,30 +205,22 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
   }
 
   return (
-    // The list of what to export is the narrow column, the preview the wide one (a quarter and the
-    // rest): `Grid cols="aside"` is the other way round, a wide main column and a narrow side one.
-    <div className="grid grid-cols-1 gap-stack-lg lg:grid-cols-[minmax(18rem,27%)_minmax(0,1fr)]">
+    // The list of what to export is the fixed column, the preview takes the rest.
+    <Grid cols="aside-start" gap="lg">
       <Card>
+        {/* What to export, in titled groups (the DS section), not hand-made small labels. */}
         <div className="flex flex-col gap-stack-md p-4">
-          {/* A small label, as in HAWKI, not a section title. */}
-          <h2 className="m-0 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-            {t('transcriptionExportChoose')}
-          </h2>
-          <div className="flex flex-col gap-stack-sm">
-            <h3 className="m-0 mt-2 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {t('transcriptionExportDocuments')}
-            </h3>
+          <h2 className="sr-only">{t('transcriptionExportChoose')}</h2>
+          <PanelSection title={t('transcriptionExportDocuments')}>
             {choice('summary', <Sparkles aria-hidden="true" />, t('transcriptionExportSummary'), t('transcriptionExportSummaryHint'))}
             {choice('full', <MessageSquareText aria-hidden="true" />, t('transcriptionExportFull'), t('transcriptionExportFullHint'))}
-            <h3 className="m-0 mt-4 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {t('transcriptionExportVideo')}
-            </h3>
+          </PanelSection>
+          <PanelSection title={t('transcriptionExportVideo')}>
             {choice('subtitles', <Captions aria-hidden="true" />, t('transcriptionExportSubtitles'), t('transcriptionExportSubtitlesHint'))}
-            <h3 className="m-0 mt-4 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {t('transcriptionExportData')}
-            </h3>
+          </PanelSection>
+          <PanelSection title={t('transcriptionExportData')}>
             {choice('raw', <Braces aria-hidden="true" />, t('transcriptionExportRaw'), t('transcriptionExportRawHint'))}
-          </div>
+          </PanelSection>
         </div>
       </Card>
       <Card className="flex flex-col overflow-hidden">
@@ -252,9 +248,9 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
           />
         ) : (
           <>
-        <div className="border-b border-outline-variant px-6 py-4 text-xs font-semibold uppercase tracking-wider text-on-surface">
-          {t('transcriptionExportPreview')}
-        </div>
+        <CardStrip>
+          <Eyebrow>{t('transcriptionExportPreview')}</Eyebrow>
+        </CardStrip>
         {document === 'summary' ? (
           <SummaryPane controller={summary} onChangeTemplate={() => setChoosingTemplate(true)} />
         ) : (
@@ -267,11 +263,9 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
             {preview}
           </pre>
         )}
-        <div className="mt-auto flex flex-col gap-3 border-t border-outline-variant bg-surface-container-low px-6 py-4">
+        <CardStrip divider="top" tone="muted" className="mt-auto flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {t('transcriptionExportDownloadAs')}
-            </span>
+            <Eyebrow tone="muted">{t('transcriptionExportDownloadAs')}</Eyebrow>
             {document === 'summary' && summary.summary === null && (
               <span className="text-sm text-on-surface-variant">{t('transcriptionSummaryNotCreated')}</span>
             )}
@@ -309,10 +303,10 @@ export function ExportPanel({ filename, language, duration, segments, blocks, sp
               {t('transcriptionExportCopy')}
             </Button>
           </div>
-        </div>
+        </CardStrip>
           </>
         )}
       </Card>
-    </div>
+    </Grid>
   );
 }
