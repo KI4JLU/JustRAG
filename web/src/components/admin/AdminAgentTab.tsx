@@ -1176,6 +1176,14 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                         onCheckedChange={checked => setSiteConfigs(prev => ({ ...prev, chat_topic_agent_enabled: checked ? 'true' : 'false' }))}
                     />
 
+                    <CheckboxFieldRow
+                        label={t('chatTopicAgentQuestionsEnabled')}
+                        help={t('chatTopicAgentQuestionsEnabledHelp')}
+                        width="wide"
+                        checked={siteConfigs.chat_topic_agent_questions_enabled === 'true' || siteConfigs.chat_topic_agent_questions_enabled === '1'}
+                        onCheckedChange={checked => setSiteConfigs(prev => ({ ...prev, chat_topic_agent_questions_enabled: checked ? 'true' : 'false' }))}
+                    />
+
                     <FieldRow
                         label={t('chatTopicAgentInlineKbTokens')}
                         help={t('chatTopicAgentInlineKbTokensHelp')}

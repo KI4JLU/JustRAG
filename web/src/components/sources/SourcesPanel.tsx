@@ -8,13 +8,13 @@ import { Button, FileDropzone, SidebarPanel, SidebarSelectionBar, useWindowFileD
 import { useModalContext } from '../../contexts/ModalContext';
 import '../shell/sidebar-primitives.css';
 import { SourceDetailsModal } from './SourceDetailsModal';
-import { displayedRssFeed, displayedWebSource, sourceDetailsTitle, type SyncedSourceTarget } from './sourceDetails';
+import { displayedRssFeed, displayedWebSource, singlePageOf, sourceDetailsTitle, type SyncedSourceTarget } from './sourceDetails';
 import { closeSourceDetails, openSourceDetails, useSourceDetails } from '../../hooks/sourceDetails';
 import { SourcesSection } from '../sidebar/SourcesSection';
 import { SourcesHeader } from './SourcesHeader';
 import { SourcesGrid } from '../sidebar/SourcesGrid';
 import type { SourceType } from '../sidebar/SourcesGrid';
-import { CrawlModal } from '../sidebar/CrawlModal';
+import { WebsiteModal } from '../sidebar/WebsiteModal';
 import { RssModal } from '../sidebar/RssModal';
 import { TextSourceModal } from '../sidebar/TextSourceModal';
 import { ConfluenceModal } from '../sidebar/ConfluenceModal';
@@ -62,11 +62,10 @@ const SourcesPanelComp: React.FC = () => {
 
     const {
         setToolTab, toolInput, setToolInput,
-        crawlMaxPages, setCrawlMaxPages,
-        toolLoading, handleToolSubmit, crawlResults, searchResults,
+        toolLoading, handleToolSubmit, searchResults, addWebsites,
         handlePreviewSource,
         webResearchRunning, webResearchStatus, webResearchProgress, webResearchCanCancel, handleCancelWebResearch,
-        setShowWebResults, sourcesAddedCount,
+        setShowWebResults,
     } = webTools;
 
     // What the caller may do with the sources (backend capabilities, see
@@ -178,6 +177,15 @@ const SourcesPanelComp: React.FC = () => {
         handlePreviewSource(file, undefined, { back: { trail: [sourceDetailsTitle(from)], onBack: () => openSourceDetails(ref) } });
     };
 
+    const viewSource = (target: SyncedSourceTarget) => {
+        const page = canPreview ? singlePageOf(target, sourceFiles(target)) : null;
+        if (page) {
+            handlePreviewSource(page, undefined, { websiteId: target.source.id });
+            return;
+        }
+        openSourceDetails({ kind: target.kind, id: target.source.id });
+    };
+
     const handleSourceSelect = useCallback((type: SourceType) => {
         if (type === 'upload') {
             // Straight to the system file picker; the panel itself is the drop target.
@@ -192,11 +200,8 @@ const SourcesPanelComp: React.FC = () => {
             setActiveSourceModal('gitrepo');
             return;
         }
-        if (type === 'crawl') {
-            setToolTab(type);
-        }
         setActiveSourceModal(type);
-    }, [fileInputRef, setToolTab]);
+    }, [fileInputRef]);
 
     const closeSourceModal = useCallback(() => setActiveSourceModal(null), []);
 
@@ -261,15 +266,6 @@ const SourcesPanelComp: React.FC = () => {
         await deleteWebSources(webIds);
     }, [mode, files, rssFeeds, synced, showConfirm, t, deleteFiles, deleteRssFeeds, deleteConfluenceSources, deleteGitRepoSources, deleteWebSources]);
 
-    // Close modal when sources are successfully added.
-    // Adjust-state-during-render pattern (react.dev "You Might Not Need an Effect"):
-    // compare against the previous value instead of reacting in an effect.
-    const [prevSourcesAddedCount, setPrevSourcesAddedCount] = useState(sourcesAddedCount);
-    if (sourcesAddedCount !== prevSourcesAddedCount) {
-        setPrevSourcesAddedCount(sourcesAddedCount);
-        if (sourcesAddedCount > 0) setActiveSourceModal(null);
-    }
-
     return (
         <>
             {/* The same frame as the history column (DS SidebarPanel): fixed
@@ -292,7 +288,7 @@ const SourcesPanelComp: React.FC = () => {
                                     webResearchProgress,
                                     webResearchCanCancel,
                                     onCancelWebResearch: handleCancelWebResearch,
-                                    hasResults: searchResults.length > 0 || crawlResults.length > 0,
+                                    hasResults: searchResults.length > 0,
                                     onOpenWebResults: handleOpenWebResults,
                                 }}
                             />
@@ -388,7 +384,7 @@ const SourcesPanelComp: React.FC = () => {
                     pollingFeedIds={pollingFeedIds}
                     onUpdateRssFeed={updateRssFeed}
                     onPollFeedNow={pollFeedNow}
-                    onViewSource={(target) => openSourceDetails({ kind: target.kind, id: target.source.id })}
+                    onViewSource={viewSource}
                     confluenceSources={confluenceSources}
                     onUpdateConfluenceSource={updateConfluenceSource}
                     onSyncConfluenceNow={syncConfluenceNow}
@@ -438,15 +434,10 @@ const SourcesPanelComp: React.FC = () => {
                 />
             )}
 
-            <CrawlModal
-                show={activeSourceModal === 'crawl'}
+            <WebsiteModal
+                show={activeSourceModal === 'website'}
                 onClose={closeSourceModal}
-                toolLoading={toolLoading}
-                onToolSubmit={(url: string) => handleToolSubmit('crawl', url)}
-                crawlMaxPages={crawlMaxPages}
-                setCrawlMaxPages={setCrawlMaxPages}
-                crawlResults={crawlResults}
-                onOpenWebResults={handleOpenWebResults}
+                onAdd={(urls) => addWebsites(urls, webSources.filter(s => s.kind === 'page').map(s => s.url))}
             />
             <RssModal
                 show={activeSourceModal === 'rss'}

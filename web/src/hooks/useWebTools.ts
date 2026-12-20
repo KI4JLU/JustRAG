@@ -2,7 +2,7 @@ import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import type { PreviewBack } from '../components/preview/PreviewHeader';
 import axios from 'axios';
 import type { FileEntry, KnowledgeBase } from '../types';
-import { crawlRecord } from '../utils/crawlRecord';
+import { addWebsitesToKb, type WebsiteFailure } from '../utils/websiteLinks';
 import { API_BASE_URL } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useWebResearch } from './useWebResearch';
@@ -12,6 +12,7 @@ import { withTruncationNote } from '../utils/previewText';
 import { userErrorMessage } from '../utils/userErrors';
 import type { MediaKind } from '../components/preview/MediaPreviewModal';
 import type { PdfFocus } from '../utils/passageMarks';
+import { notifyLibraryChanged } from './useLibraryFiles';
 
 interface UseWebToolsParams {
   currentKb: KnowledgeBase | null;
@@ -23,23 +24,21 @@ interface UseWebToolsParams {
 /** Where a preview was opened from, for its back link. */
 export interface PreviewOptions {
   back?: PreviewBack;
+  /** The single-page website the file is: its preview shows the source's sync (read live by TopicModals). */
+  websiteId?: string;
 }
 
 export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsParams) {
   const { language, t } = useTheme();
   const toast = useToast();
-  const [toolTab, setToolTab] = useState<'websearch' | 'crawl' | 'research' | 'rss'>('websearch');
+  const [toolTab, setToolTab] = useState<'websearch' | 'research'>('websearch');
   const [toolInput, setToolInput] = useState('');
-  const [crawlMaxPages, setCrawlMaxPages] = useState(1);
   const [searchResultsCount, setSearchResultsCount] = useState(5);
-  const [crawlResults, setCrawlResults] = useState<{ title: string; content: string; url: string; isEdited?: boolean }[]>([]);
-  // The crawl's start URL: its pages are recorded as one crawl (the library lists it as one entry).
-  const [crawlStartUrl, setCrawlStartUrl] = useState('');
   const [searchResults, setSearchResults] = useState<{ title: string; snippet: string; url: string; content?: string; isEdited?: boolean }[]>([]);
   const [selectedPages, setSelectedPages] = useState<Set<string>>(new Set());
   // `fileId`: the file shown, so the download can be tied to its topic.
   // `ownFile`: the caller's own library file (a chat attachment), which they may always download.
-  const [previewPage, setPreviewPage] = useState<{ title: string; content: string; url: string; format?: 'markdown' | 'text'; back?: PreviewBack; extractedFrom?: string; origin?: string; fileId?: string; ownFile?: boolean; downloadPath?: string } | null>(null);
+  const [previewPage, setPreviewPage] = useState<{ title: string; content: string; url: string; format?: 'markdown' | 'text'; back?: PreviewBack; extractedFrom?: string; origin?: string; fileId?: string; ownFile?: boolean; downloadPath?: string; websiteId?: string } | null>(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [pdfPreview, setPdfPreview] = useState<{ fileId: string; fileName: string; page: number; back?: PreviewBack; downloadPath?: string; focus?: PdfFocus } | null>(null);
   const [showPdfPreview, setShowPdfPreview] = useState(false);
@@ -51,7 +50,6 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   const [showTabularModal, setShowTabularModal] = useState(false);
   const [toolLoading, setToolLoading] = useState(false);
   const [showWebResults, setShowWebResults] = useState(false);
-  const [sourcesAddedCount, setSourcesAddedCount] = useState(0);
 
   // Web research is a run of its own on the server (useWebResearch): the
   // tab may close, the report still ends up in the library and the topic.
@@ -68,7 +66,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   const handleCancelWebResearch = research.cancel;
   const webResearchCanCancel = research.canCancel;
 
-  const handleToolSubmit = useCallback(async (tabOverride?: 'websearch' | 'crawl' | 'research' | 'rss', inputOverride?: string) => {
+  const handleToolSubmit = useCallback(async (tabOverride?: 'websearch' | 'research', inputOverride?: string) => {
     const input = inputOverride ?? toolInput;
     if (!currentKb || !input.trim()) return;
     const tab = tabOverride ?? toolTab;
@@ -89,55 +87,6 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         setSearchResults(results);
         setSelectedPages(new Set(results.map((r: { url: string }) => r.url)));
         setShowWebResults(true);
-      } else if (tab === 'crawl') {
-        // Async crawl: enqueue a job, then poll the status endpoint until
-        // it reaches a terminal state. The crawl runs in a worker (not
-        // the HTTP server) so Chromium doesn't block the request goroutine.
-        const enqueueRes = await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/crawl`, {
-          url: input, maxPages: crawlMaxPages,
-        });
-        const jobId: string | undefined = enqueueRes.data?.jobId;
-        if (!jobId) {
-          throw new Error('crawl: no jobId returned');
-        }
-
-        // Poll every 1.5s, up to 5 minutes. The worker writes a
-        // "completed" state plus the pages list to Redis when done.
-        type CrawlStatus = {
-          state: 'active' | 'completed' | 'failed';
-          progress?: { step?: string; current?: number; total?: number; message?: string };
-          pages?: { title: string; url: string; content: string }[];
-          error?: string;
-        };
-
-        const deadline = Date.now() + 5 * 60 * 1000;
-        const pollInterval = 1500;
-        let pages: { title: string; content: string; url: string }[] = [];
-
-        while (Date.now() < deadline) {
-          await new Promise(r => setTimeout(r, pollInterval));
-          const statusRes = await axios.get<CrawlStatus>(
-            `${API_BASE_URL}/api/kb/${currentKb.id}/crawl/status/${jobId}`,
-          );
-          const status = statusRes.data;
-          if (status.state === 'completed') {
-            pages = status.pages || [];
-            break;
-          }
-          if (status.state === 'failed') {
-            throw new Error(status.error || 'crawl failed');
-          }
-          // else: still active — loop
-        }
-
-        if (pages.length === 0 && Date.now() >= deadline) {
-          throw new Error('crawl timed out after 5 minutes');
-        }
-
-        setCrawlResults(pages);
-        setCrawlStartUrl(input);
-        setSelectedPages(new Set(pages.map(p => p.url)));
-        setShowWebResults(true);
       }
     } catch (err: unknown) {
       console.error(`${tab} failed:`, err);
@@ -145,57 +94,64 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     } finally {
       setToolLoading(false);
     }
-  }, [currentKb, toolInput, toolTab, handleWebResearch, searchResultsCount, language, crawlMaxPages, toast, t]);
+  }, [currentKb, toolInput, toolTab, handleWebResearch, searchResultsCount, language, toast, t]);
+
+  // Each link becomes a source of its own (fetch-url): no crawl, no results
+  // to pick from. `known`: the addresses the topic already has. Resolves with
+  // the links that failed; the caller shows them.
+  const openKbId = useRef(currentKb?.id);
+  useEffect(() => { openKbId.current = currentKb?.id; }, [currentKb?.id]);
+  const addWebsites = useCallback(async (urls: string[], known: string[]): Promise<WebsiteFailure[]> => {
+    if (!currentKb) return [];
+    const { added, already, failed } = await addWebsitesToKb(currentKb.id, urls, known, t);
+    if (added.length > 0) {
+      toast.success(added.length === 1 ? t('websiteAdded') : t('websitesAdded').replace('{count}', String(added.length)));
+      // Closed and moved on to another topic meanwhile: that one's list stays.
+      if (openKbId.current === currentKb.id) void fetchFiles(currentKb.id);
+      notifyLibraryChanged(currentKb.id);
+    }
+    for (const url of already) toast.info(t('errorAlreadyInKb').replace('{name}', () => url));
+    return failed;
+  }, [currentKb, fetchFiles, t, toast]);
 
   const handleAddSources = useCallback(async () => {
-    if (!currentKb || (selectedPages.size === 0 && toolTab !== 'websearch')) return;
-    if (toolTab === 'websearch' && selectedPages.size === 0) return;
+    if (!currentKb || selectedPages.size === 0) return;
 
     setToolLoading(true);
 
     try {
       let hadPartialFailure = false;
-      if (toolTab === 'websearch') {
-        const selectedUrls = searchResults.filter(r => selectedPages.has(r.url));
-        const editedResults = selectedUrls.filter(r => r.content);
-        const resultsToFetch = selectedUrls.filter(r => !r.content);
+      const selectedUrls = searchResults.filter(r => selectedPages.has(r.url));
+      const editedResults = selectedUrls.filter(r => r.content);
+      const resultsToFetch = selectedUrls.filter(r => !r.content);
 
-        const requests = [];
-        if (editedResults.length > 0) {
-          requests.push(axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/add-sources`, { pages: editedResults }));
-        }
-        resultsToFetch.forEach(res => {
-          requests.push(axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/fetch-url`, { url: res.url }));
-        });
-
-        if (requests.length > 0) {
-          const results = await Promise.allSettled(requests);
-          const failures = results.filter(r => r.status === 'rejected').length;
-          if (failures === requests.length) {
-            // All failed — treat as total failure, preserve selection
-            const firstErr = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
-            throw firstErr.reason;
-          }
-          if (failures > 0) {
-            hadPartialFailure = true;
-            toast.warning(t('addSourcesPartialFail').replace('{count}', String(failures)));
-          }
-        }
-        setSearchResults([]);
-      } else {
-        const pagesToAdd = crawlResults.filter(p => selectedPages.has(p.url));
-        await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/add-sources`, {
-          pages: pagesToAdd,
-          ...crawlRecord(crawlStartUrl),
-        });
-        setCrawlResults([]);
+      const requests = [];
+      if (editedResults.length > 0) {
+        requests.push(axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/add-sources`, { pages: editedResults }));
       }
+      resultsToFetch.forEach(res => {
+        requests.push(axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/fetch-url`, { url: res.url }));
+      });
+
+      if (requests.length > 0) {
+        const results = await Promise.allSettled(requests);
+        const failures = results.filter(r => r.status === 'rejected').length;
+        if (failures === requests.length) {
+          // All failed — treat as total failure, preserve selection
+          const firstErr = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
+          throw firstErr.reason;
+        }
+        if (failures > 0) {
+          hadPartialFailure = true;
+          toast.warning(t('addSourcesPartialFail').replace('{count}', String(failures)));
+        }
+      }
+      setSearchResults([]);
       setSelectedPages(new Set());
       setToolInput('');
       setShowWebResults(false);
       fetchFiles(currentKb.id);
       if (!hadPartialFailure) toast.success(t('sourcesAddedProcessing'));
-      setSourcesAddedCount(c => c + 1);
     } catch (err: unknown) {
       console.error('Add sources failed:', err);
       toast.error(userErrorMessage(err, t, { fallbackKey: 'addSourcesFailed' }));
@@ -205,38 +161,30 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     } finally {
       setToolLoading(false);
     }
-  }, [currentKb, selectedPages, toolTab, searchResults, crawlResults, crawlStartUrl, fetchFiles, t, toast]);
+  }, [currentKb, selectedPages, searchResults, fetchFiles, t, toast]);
 
   const handleUpdateWebResult = useCallback(async (url: string, newContent: string) => {
-    if (toolTab === 'websearch') {
-      setSearchResults(prev => prev.map(r => r.url === url ? { ...r, content: newContent, isEdited: true } : r));
-    } else {
-      setCrawlResults(prev => prev.map(r => r.url === url ? { ...r, content: newContent, isEdited: true } : r));
-    }
-  }, [toolTab]);
+    setSearchResults(prev => prev.map(r => r.url === url ? { ...r, content: newContent, isEdited: true } : r));
+  }, []);
 
   const handleStartEditWebResult = useCallback(async (url: string) => {
-    const list = toolTab === 'websearch' ? searchResults : crawlResults;
-    const item = list.find(r => r.url === url);
-    if (!item) return;
+    const item = searchResults.find(r => r.url === url);
+    if (!item || item.content || !currentKb) return;
 
-    if (toolTab === 'websearch' && !item.content && currentKb) {
-      setToolLoading(true);
-      const searchItem = item as { title: string; snippet: string; url: string; content?: string; isEdited?: boolean };
-      try {
-        const res = await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/fetch-url`, { url, previewOnly: true });
-        const content = res.data.content || searchItem.snippet || '';
-        setSearchResults(prev => prev.map(r => r.url === url ? { ...r, content } : r));
-      } catch (err: unknown) {
-        console.error('Failed to fetch full content, falling back to snippet:', err);
-        const fallbackContent = searchItem.snippet || '';
-        setSearchResults(prev => prev.map(r => r.url === url ? { ...r, content: fallbackContent } : r));
-        toast.warning(t('contentFetchFallback'));
-      } finally {
-        setToolLoading(false);
-      }
+    setToolLoading(true);
+    try {
+      const res = await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/fetch-url`, { url, previewOnly: true });
+      const content = res.data.content || item.snippet || '';
+      setSearchResults(prev => prev.map(r => r.url === url ? { ...r, content } : r));
+    } catch (err: unknown) {
+      console.error('Failed to fetch full content, falling back to snippet:', err);
+      const fallbackContent = item.snippet || '';
+      setSearchResults(prev => prev.map(r => r.url === url ? { ...r, content: fallbackContent } : r));
+      toast.warning(t('contentFetchFallback'));
+    } finally {
+      setToolLoading(false);
     }
-  }, [toolTab, searchResults, crawlResults, currentKb, t, toast]);
+  }, [searchResults, currentKb, t, toast]);
 
   // `focus`: only the cited pages, the passage marked (the source panel's full view).
   const handlePdfSourceOpen = useCallback((fileId: string, fileName: string, page: number, back?: PreviewBack, focus?: PdfFocus) => {
@@ -250,18 +198,34 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   }, []);
 
   // `downloadPath` reads a file that is not a KB file (a chat attachment from the owner's library).
-  const fetchFileContent = useCallback(async (fileId: string, fileName: string, format: 'markdown' | 'text' = 'markdown', back?: PreviewBack, downloadPath?: string, origin?: string) => {
+  const fetchFileContent = useCallback(async (fileId: string, fileName: string, format: 'markdown' | 'text' = 'markdown', back?: PreviewBack, downloadPath?: string, origin?: string, websiteId?: string) => {
     try {
       const res = await axios.get(`${API_BASE_URL}${downloadPath ?? `/api/files/${fileId}/preview`}`, {
         responseType: 'text'
       });
-      setPreviewPage({ title: fileName, content: res.data, url: '', format, back, origin, fileId, ownFile: downloadPath != null, downloadPath });
+      setPreviewPage({ title: fileName, content: res.data, url: '', format, back, origin, fileId, ownFile: downloadPath != null, downloadPath, websiteId });
       setShowPreviewModal(true);
     } catch (err: unknown) {
       console.error('Failed to fetch file content:', err);
       toast.error(t('previewLoadError'));
     }
   }, [t, toast]);
+
+  // A website fetched again is a new file: an open preview of `shownId`
+  // shows its text from then on. One that cannot be read leaves the old text
+  // and resolves to false.
+  const refreshWebsitePreview = useCallback(async (shownId: string, file: FileEntry): Promise<boolean> => {
+    try {
+      const res = await axios.get(`${API_BASE_URL}/api/files/${file.id}/preview`, { responseType: 'text' });
+      setPreviewPage(prev => (prev?.websiteId && prev.fileId === shownId
+        ? { ...prev, title: file.name, content: res.data, fileId: file.id, origin: file.origin }
+        : prev));
+      return true;
+    } catch (err: unknown) {
+      console.error('Failed to refresh the website preview:', err);
+      return false;
+    }
+  }, []);
 
   // A Word / slides / ODT / EPUB / TeX source: the text the server extracts
   // from it, in the text viewer (the download stays the original file).
@@ -299,10 +263,10 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         handleOpenTabular(id, name, back);
         break;
       case 'markdown':
-        fetchFileContent(id, name, 'markdown', back, undefined, entry?.origin);
+        fetchFileContent(id, name, 'markdown', back, undefined, entry?.origin, options?.websiteId);
         break;
       case 'text':
-        fetchFileContent(id, name, 'text', back, undefined, entry?.origin);
+        fetchFileContent(id, name, 'text', back, undefined, entry?.origin, options?.websiteId);
         break;
       case 'document':
         fetchDocumentText(id, name, back);
@@ -377,8 +341,8 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
 
   return useMemo(() => ({
     toolTab, setToolTab, toolInput, setToolInput,
-    crawlMaxPages, setCrawlMaxPages, searchResultsCount, setSearchResultsCount,
-    crawlResults, searchResults, selectedPages, setSelectedPages, sourcesAddedCount,
+    searchResultsCount, setSearchResultsCount,
+    searchResults, selectedPages, setSelectedPages,
     previewPage, showPreviewModal, setShowPreviewModal,
     pdfPreview, showPdfPreview, setShowPdfPreview,
     tabularFile, showTabularModal, setShowTabularModal,
@@ -386,11 +350,11 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     toolLoading, showWebResults, setShowWebResults,
     webResearchRunning, webResearchStatus, webResearchProgress, webResearchCanCancel,
     handleWebResearch, handleCancelWebResearch, handleToolSubmit,
-    handleAddSources, handleUpdateWebResult, handleStartEditWebResult,
-    handlePdfSourceOpen, handlePreviewSource, handlePreviewUserFile,
+    addWebsites, handleAddSources, handleUpdateWebResult, handleStartEditWebResult,
+    handlePdfSourceOpen, handlePreviewSource, handlePreviewUserFile, refreshWebsitePreview,
   }), [
-    toolTab, toolInput, crawlMaxPages, searchResultsCount,
-    crawlResults, searchResults, selectedPages, sourcesAddedCount,
+    toolTab, toolInput, searchResultsCount,
+    searchResults, selectedPages,
     previewPage, showPreviewModal,
     pdfPreview, showPdfPreview,
     tabularFile, showTabularModal,
@@ -398,7 +362,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     toolLoading, showWebResults,
     webResearchRunning, webResearchStatus, webResearchProgress, webResearchCanCancel,
     handleWebResearch, handleCancelWebResearch, handleToolSubmit,
-    handleAddSources, handleUpdateWebResult, handleStartEditWebResult,
-    handlePdfSourceOpen, handlePreviewSource, handlePreviewUserFile
+    addWebsites, handleAddSources, handleUpdateWebResult, handleStartEditWebResult,
+    handlePdfSourceOpen, handlePreviewSource, handlePreviewUserFile, refreshWebsitePreview
   ]);
 }

@@ -231,7 +231,7 @@ func GenerateHypotheticalAnswer(ctx context.Context, resolver *ConfigResolver, q
 // lets the caller override the chat model. Empty modelOverride falls back to
 // the resolver's ChatModel.
 func GenerateHypotheticalAnswerWithModel(ctx context.Context, resolver *ConfigResolver, query, kbID, lang, modelOverride string) (string, error) {
-	result, err := GenerateCompletionWithModel(ctx, resolver, query, prompts.HyDESystemPrompt(lang), kbID, false, modelOverride)
+	result, err := GenerateCompletionWithModel(WithoutThinking(ctx), resolver, query, prompts.HyDESystemPrompt(lang), kbID, false, modelOverride)
 	if err != nil {
 		return "", err
 	}
@@ -248,7 +248,7 @@ func GenerateMultiQueries(ctx context.Context, resolver *ConfigResolver, query, 
 // caller override the chat model. Empty modelOverride falls back to the
 // resolver's ChatModel.
 func GenerateMultiQueriesWithModel(ctx context.Context, resolver *ConfigResolver, query, kbID, lang, modelOverride string) ([]string, error) {
-	result, err := GenerateCompletionWithModel(ctx, resolver, query, prompts.MultiQueryPrompt(lang), kbID, false, modelOverride)
+	result, err := GenerateCompletionWithModel(WithoutThinking(ctx), resolver, query, prompts.MultiQueryPrompt(lang), kbID, false, modelOverride)
 	if err != nil {
 		return nil, err
 	}

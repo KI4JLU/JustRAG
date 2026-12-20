@@ -23,7 +23,11 @@ const (
 	FailureNoProvider = "no_provider"
 	FailureMalformed  = "malformed_answer"
 	FailureTransport  = "transport"
+	FailureEmpty      = "empty_answer"
 )
+
+// ErrEmptyCompletion: the model answered with no text.
+var ErrEmptyCompletion = errors.New("ai: empty completion")
 
 // FailureClass names what kind of failure err is and, for an error answer of
 // the provider, its HTTP status (0 otherwise). It is what a log line may say
@@ -41,6 +45,8 @@ func FailureClass(err error) (class string, status int) {
 		return FailureCanceled, 0
 	case errors.Is(err, ErrNoActiveProvider):
 		return FailureNoProvider, 0
+	case errors.Is(err, ErrEmptyCompletion):
+		return FailureEmpty, 0
 	case errors.Is(err, ErrMalformedJSON):
 		return FailureMalformed, 0
 	default:

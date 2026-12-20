@@ -266,7 +266,7 @@ func TestCoverage_TruncatesExtraBooleansWithWarning(t *testing.T) {
 	j := NewJudge(&scriptedCompleter{responses: []string{`{"covered":[true,true,false,true]}`}})
 	q := Question{ID: "q", Question: "why?", Language: "en", ExpectedPoints: []string{"a", "b", "c"}}
 
-	got, warnings, err := j.coverage(context.Background(), q, "answer")
+	got, warnings, err := j.Coverage(context.Background(), q, "answer")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestCoverage_PadsMissingBooleansWithWarning(t *testing.T) {
 	j := NewJudge(&scriptedCompleter{responses: []string{`{"covered":[true]}`}})
 	q := Question{ID: "q", Question: "why?", Language: "en", ExpectedPoints: []string{"a", "b", "c"}}
 
-	got, warnings, err := j.coverage(context.Background(), q, "answer")
+	got, warnings, err := j.Coverage(context.Background(), q, "answer")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -302,7 +302,7 @@ func TestCoverage_UnparseableJSONErrors(t *testing.T) {
 	j := NewJudge(completer)
 	q := Question{ID: "q", Question: "why?", Language: "en", ExpectedPoints: []string{"a"}}
 
-	got, warnings, err := j.coverage(context.Background(), q, "answer")
+	got, warnings, err := j.Coverage(context.Background(), q, "answer")
 	if err == nil {
 		t.Fatal("expected error for unparseable JSON")
 	}
@@ -415,7 +415,7 @@ func TestCoverage_NoExpectedPointsErrorsWithoutCallingTheCompleter(t *testing.T)
 	j := NewJudge(completer)
 	q := Question{ID: "q", Question: "why?", Language: "en"}
 
-	if _, _, err := j.coverage(context.Background(), q, "answer"); err == nil {
+	if _, _, err := j.Coverage(context.Background(), q, "answer"); err == nil {
 		t.Fatal("expected an error when there are no expected points")
 	}
 	if completer.calls != 0 {
@@ -670,7 +670,7 @@ func TestCoverageRetry_InvalidThenValidSucceeds(t *testing.T) {
 	j := NewJudge(completer)
 	q := Question{ID: "q", Question: "why?", Language: "en", ExpectedPoints: []string{"p1"}}
 
-	got, warnings, err := j.coverage(context.Background(), q, "answer")
+	got, warnings, err := j.Coverage(context.Background(), q, "answer")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -693,7 +693,7 @@ func TestCoverageRetry_InvalidTwiceFailsAfterOneRetry(t *testing.T) {
 	j := NewJudge(completer)
 	q := Question{ID: "q", Question: "why?", Language: "en", ExpectedPoints: []string{"p1"}}
 
-	_, warnings, err := j.coverage(context.Background(), q, "answer")
+	_, warnings, err := j.Coverage(context.Background(), q, "answer")
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -713,7 +713,7 @@ func TestCoverageRetry_ValidFirstNeedsNoRetry(t *testing.T) {
 	j := NewJudge(completer)
 	q := Question{ID: "q", Question: "why?", Language: "en", ExpectedPoints: []string{"p1"}}
 
-	_, warnings, err := j.coverage(context.Background(), q, "answer")
+	_, warnings, err := j.Coverage(context.Background(), q, "answer")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -940,5 +940,14 @@ func assertRetryPromptNamesTheFailure(t *testing.T, completer *scriptedCompleter
 	}
 	if !strings.Contains(retryPrompt, wantErr.Error()) {
 		t.Errorf("retry prompt missing decoder error text %q: %s", wantErr.Error(), retryPrompt)
+	}
+}
+
+func TestJudgeReportCoverageIsExported(t *testing.T) {
+	j := NewJudge(&scriptedCompleter{responses: []string{`{"covered":[true,false]}`}})
+	q := Question{ID: "q", Question: "why?", Language: "en", ExpectedPoints: []string{"a", "b"}}
+	got, _, err := j.Coverage(context.Background(), q, "answer")
+	if err != nil || got != 0.5 {
+		t.Fatalf("Coverage = %v, %v; want 0.5, nil", got, err)
 	}
 }

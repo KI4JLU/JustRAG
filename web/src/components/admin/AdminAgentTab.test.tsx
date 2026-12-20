@@ -180,12 +180,12 @@ describe('AdminAgentTab — control census', () => {
         // +5 for the publication thresholds (Veröffentlichung von Themen): 101.
         //
         // Document-check agent mode (attachments section): +1 checkbox (63), and +1 number for the
-        // token limit of the inlined rules (102).
+        // token limit of the inlined rules (102). Agent mode for questions: +1 checkbox (64).
         const { container } = renderTab();
 
         // Radix Checkbox renders role="checkbox" on a <button>, plus a hidden
         // bubble <input> for native form submission — count the ARIA role.
-        expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(62);
+        expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(63);
 
         // Radix Select's trigger is role="combobox".
         expect(container.querySelectorAll('[role="combobox"]')).toHaveLength(5);
@@ -306,6 +306,28 @@ describe('AdminAgentTab — bindings survive the migration', () => {
         // ORACLE: the backend's ParseBool (internal/siteconfig/reader.go) reads 'true' and '1' as on.
         renderTab({ chat_topic_agent_enabled: stored });
         expect(screen.getByRole('checkbox', { name: tMock('chatTopicAgentEnabled') })).toHaveAttribute('aria-checked', checked);
+    });
+
+    it('reads and writes chat_topic_agent_questions_enabled, off by default', async () => {
+        // ORACLE: go-backend/internal/siteconfig/registry.go — default off, global with a per-topic
+        // override, stored as the strings 'true'/'false'; independent of chat_topic_agent_enabled.
+        const { latest } = renderTab({});
+
+        const checkbox = screen.getByRole('checkbox', { name: tMock('chatTopicAgentQuestionsEnabled') });
+        expect(checkbox).toHaveAttribute('aria-checked', 'false');
+
+        await userEvent.click(checkbox);
+        expect(latest().chat_topic_agent_questions_enabled).toBe('true');
+        expect(latest().chat_topic_agent_enabled).toBeUndefined();
+
+        await userEvent.click(screen.getByRole('checkbox', { name: tMock('chatTopicAgentQuestionsEnabled') }));
+        expect(latest().chat_topic_agent_questions_enabled).toBe('false');
+    });
+
+    it.each([['true', 'true'], ['1', 'true'], ['false', 'false']])('shows chat_topic_agent_questions_enabled "%s" as %s', (stored, checked) => {
+        // ORACLE: the backend's ParseBool (internal/siteconfig/reader.go) reads 'true' and '1' as on.
+        renderTab({ chat_topic_agent_questions_enabled: stored });
+        expect(screen.getByRole('checkbox', { name: tMock('chatTopicAgentQuestionsEnabled') })).toHaveAttribute('aria-checked', checked);
     });
 
     it('accepts the legacy "1" as checked without rewriting it until toggled', async () => {

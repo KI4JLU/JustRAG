@@ -98,15 +98,18 @@ func RefineFlaggedClaims(
 	sys := prompts.FactualityRefineSystemPrompt(lang, mode)
 	user := prompts.FactualityRefineUserPrompt(question, originalAnswer, sourcesBlock, promptClaims)
 
-	res, err := resolver.completionFn(ctx, user, sys, kbID, modelOverride)
+	// The claims and the reasons are given; thinking took most of the time the
+	// user waits for the corrected answer.
+	res, err := resolver.completionFn(WithoutThinking(ctx), user, sys, kbID, modelOverride)
 	if err != nil {
 		observability.RecordFactualityRefine("error")
-		logctx.From(ctx).Warn("factuality_refine: completion failed", "error", err, "mode", string(mode))
+		class, status := FailureClass(err)
+		logctx.From(ctx).Warn("factuality_refine: completion failed", "failure", class, "upstream_status", status, "mode", string(mode))
 		return originalAnswer, fmt.Errorf("factuality_refine: completion: %w", err)
 	}
 	if res == nil || strings.TrimSpace(res.Content) == "" {
 		observability.RecordFactualityRefine("error")
-		return originalAnswer, fmt.Errorf("factuality_refine: empty completion")
+		return originalAnswer, fmt.Errorf("factuality_refine: %w", ErrEmptyCompletion)
 	}
 
 	refined := strings.TrimSpace(res.Content)
