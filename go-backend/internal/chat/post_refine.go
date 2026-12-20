@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/logctx"
@@ -48,8 +49,9 @@ func (h *Handler) runRefineGate(
 		userMessage, aiResponse, contextText, triggering,
 		mode, kbID, lang, refineModel)
 	if rerr != nil {
+		class, status := ai.FailureClass(rerr)
 		logctx.From(ctx).Warn("factuality refine failed; keeping original answer",
-			"error", rerr, "mode", string(mode), "triggering", len(triggering))
+			"failure", class, "upstream_status", status, "mode", string(mode), "triggering", len(triggering))
 		return "", nil, v1Claims
 	}
 	if strings.TrimSpace(refined) == "" {
@@ -57,10 +59,27 @@ func (h *Handler) runRefineGate(
 			"mode", string(mode), "triggering", len(triggering))
 		return "", nil, v1Claims
 	}
-	if strings.TrimSpace(refined) == strings.TrimSpace(aiResponse) {
-		// Identical text: skip persist + v2 verifier (would re-spend
-		// the same LLM call on the same input). Still emit complete
-		// with an empty diff so the frontend can clear its
+	rejected := answerChecksFrom(ctx).rejects(refined)
+	if rejected {
+		logctx.From(ctx).Warn("factuality refine: unsupported amount in the rewrite; keeping original answer",
+			"mode", string(mode), "triggering", len(triggering), "messageId", aiMsgID)
+	} else if mode == prompts.RefineModeSurgical && dropsUnflaggedText(aiResponse, refined, triggering) {
+		rejected = true
+		logctx.From(ctx).Warn("factuality refine: surgical rewrite dropped unflagged text; keeping original answer",
+			"triggering", len(triggering), "len_before", len(aiResponse), "len_after", len(refined), "messageId", aiMsgID)
+	} else if mode == prompts.RefineModeHolistic && !forceHolistic &&
+		utf8.RuneCountInString(refined) < utf8.RuneCountInString(aiResponse)/holisticCollapseShare {
+		// Without thinking a holistic rewrite can collapse to one refusal
+		// sentence, too. Only where the answer as a whole was judged useless
+		// (forceHolistic) may it shrink that far.
+		rejected = true
+		logctx.From(ctx).Warn("factuality refine: holistic rewrite dropped most of the answer; keeping original answer",
+			"triggering", len(triggering), "len_before", len(aiResponse), "len_after", len(refined), "messageId", aiMsgID)
+	}
+	if rejected || strings.TrimSpace(refined) == strings.TrimSpace(aiResponse) {
+		// The original stays: skip persist + v2 verifier (on identical text
+		// it would re-spend the same LLM call on the same input). Still emit
+		// complete with an empty diff so the frontend can clear its
 		// "korrigiert" indicator instead of leaving it spinning.
 		status := &RefineStatus{
 			Mode:         string(mode),
@@ -93,8 +112,9 @@ func (h *Handler) runRefineGate(
 		ChatFactualityVerifierModel(ctx, h.siteConfigReader))
 	diff := computeRefineDiff(aiResponse, refined)
 	if v2err != nil {
+		class, upstream := ai.FailureClass(v2err)
 		logctx.From(ctx).Warn("factuality refine: second-pass verifier failed; surfacing v1 verdict",
-			"error", v2err)
+			"failure", class, "upstream_status", upstream)
 		status := &RefineStatus{
 			Mode:         string(mode),
 			ClaimsBefore: len(triggering),
@@ -127,4 +147,64 @@ func (h *Handler) runRefineGate(
 		RefinedText:  refined,
 	}, nil)
 	return refined, status, finalClaims
+}
+
+// dropsUnflaggedText reports that a surgical rewrite kept less than half of
+// the text nobody flagged. Such a rewrite must leave that text as it was; a
+// model without thinking sometimes answers with the prompt's example "the
+// sources don't say" for the whole answer instead.
+func dropsUnflaggedText(original, refined string, claims []ai.FlaggedClaim) bool {
+	// A correction may rewrite the whole sentence a claim stands in, so the
+	// sentences that hold a quoted claim count as flagged.
+	flagged := make([]bool, len(original))
+	for _, c := range claims {
+		quote := strings.TrimSpace(c.ClaimText)
+		i := strings.Index(original, quote)
+		if quote == "" || i < 0 {
+			continue
+		}
+		start, end := sentenceAround(original, i, i+len(quote))
+		for j := start; j < end; j++ {
+			flagged[j] = true
+		}
+	}
+	var kept strings.Builder
+	for i, r := range original {
+		if !flagged[i] {
+			kept.WriteRune(r)
+		}
+	}
+	unflagged := utf8.RuneCountInString(strings.TrimSpace(kept.String()))
+	for _, c := range claims {
+		if q := strings.TrimSpace(c.ClaimText); q != "" && !strings.Contains(original, q) {
+			unflagged -= utf8.RuneCountInString(q) // a claim not quoted verbatim
+		}
+	}
+	return unflagged > 0 && utf8.RuneCountInString(refined) < unflagged/2
+}
+
+// holisticCollapseShare: a holistic rewrite shorter than 1/holisticCollapseShare
+// of the answer is taken for a collapse (measured rewrites kept about half).
+const holisticCollapseShare = 4
+
+// sentenceAround widens the byte range [from, to) of text to the sentence or
+// sentences it lies in: from after the end of the sentence before (". ", "! ",
+// "? " or a line break) to the end of the last one.
+func sentenceAround(text string, from, to int) (int, int) {
+	isEnd := func(i int) bool { // text[i] ends a sentence
+		switch text[i] {
+		case '\n':
+			return true
+		case '.', '!', '?':
+			return i+1 >= len(text) || text[i+1] == ' ' || text[i+1] == '\n'
+		}
+		return false
+	}
+	for from > 0 && !isEnd(from-1) {
+		from--
+	}
+	for to < len(text) && !isEnd(to-1) {
+		to++
+	}
+	return from, to
 }

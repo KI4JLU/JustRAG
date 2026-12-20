@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Button, Notice, Skeleton } from '@ki4jlu/design-system';
+import { Alert, AlertDescription, Button, Skeleton } from '@ki4jlu/design-system';
 import { useChatTurns } from '../../chatTurns/context';
 import { approvalTool, type AgentResume, type QuestionApproval, type ToolDecision } from '../../chatTurns/agent';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -73,10 +73,10 @@ export function AgentInterruptCard({ chatId, turnId, agentId, kbId, selectQuesti
           ({ interruptId: i.id, status: 'resolved', payload: next[i.id] })));
       }} />)}</>;
   }
-  if (pause.reason !== 'no_evidence' && pause.reason !== 'no_files') return <Notice>{t('agentPaused')}</Notice>;
+  if (pause.reason !== 'no_evidence' && pause.reason !== 'no_files') return <Alert tone="neutral" icon={null}><AlertDescription>{t('agentPaused')}</AlertDescription></Alert>;
   const web = pause.metadata?.actions?.find(action => action.id === 'web');
-  return <Notice>{pause.message}
+  return <Alert tone="neutral" icon={null}><AlertDescription>{pause.message}
     {web && <Button disabled={busy} onClick={() => void resume([{ interruptId: pause.id, status: 'resolved', payload: { actionId: 'web' } }])}>{web.label}</Button>}
     <Button variant="outline" disabled={busy} onClick={() => void resume([{ interruptId: pause.id, status: 'cancelled' }])}>{t('cancel')}</Button>
-  </Notice>;
+  </AlertDescription></Alert>;
 }

@@ -126,6 +126,9 @@ func SelectOrchestrator(ctx context.Context, siteCfg chat.SiteConfigReader, quer
 	if chat.ChatLongContextEnabled(ctx, siteCfg) && chat.IsGlobalSynthesisQuery(query) {
 		return OrchestratorLongContext, "complex_reasoning_longcontext_gate", dec
 	}
+	// Production's OrchTopicAgent arm sits here. Its input is always false in
+	// eval, which has no topic agent: chat_topic_agent_questions_enabled is
+	// ignored and the arms below decide (cmd/eval-chat measures the agent).
 	if chat.ChatSupervisorEnabled(ctx, siteCfg) {
 		return OrchestratorSupervisor, "complex_reasoning_supervisor_gate", dec
 	}
