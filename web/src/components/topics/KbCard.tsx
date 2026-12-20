@@ -208,7 +208,7 @@ function KbRoleMetaLine({ kb, t }: { kb: KnowledgeBase; t: T }) {
       testId="kb-meta-role"
       icon={<Icon aria-hidden="true" />}
       label={t('kbCardRole')}
-      value={kbHeldRoleLabel(t, role)}
+      value={<>{kbHeldRoleLabel(t, role)}{role === 'owner' && <span className="sr-only"> {t('kbRoleOwnerSr')}</span>}</>}
       tone="primary"
     />
   );
@@ -222,6 +222,7 @@ export function KbRoleBadge({ kb, t }: { kb: KnowledgeBase; t: T }) {
     <Badge tone={role === 'view' ? 'neutral' : 'primary'} className="shrink-0">
       <Icon size={10} aria-hidden="true" />
       {kbHeldRoleLabel(t, role)}
+      {role === 'owner' && <span className="sr-only">{t('kbRoleOwnerSr')}</span>}
     </Badge>
   );
 }

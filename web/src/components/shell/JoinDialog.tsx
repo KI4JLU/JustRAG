@@ -15,7 +15,7 @@ export interface JoinRow {
     title: string;
     /** Plain text; a blank line (`\n\n`) starts a new paragraph. */
     text: string;
-    /** A quieter line below the text („Rolle: Leser"). */
+    /** A quieter line below the text („Rolle: Lesen"). */
     meta?: string;
 }
 

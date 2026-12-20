@@ -1,6 +1,6 @@
 import type { AdminSection } from '../../hooks/adminDialog';
 import { RIGHT_LABEL_KEY } from '../../utils/kbRoleRights';
-import { GLOSSARY_RIGHT_LABEL_KEY } from '../../utils/glossaryRoleRights';
+import { GLOSSARY_RIGHT_GROUPS, GLOSSARY_RIGHT_LABEL_KEY } from '../../utils/glossaryRoleRights';
 import { AGENT_SEARCH_KEYS } from './agentSections';
 
 /*
@@ -58,7 +58,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         // The per-topic rights matrix (read-only here): its row labels.
         ...Object.values(RIGHT_LABEL_KEY),
         // The extension rights and the glossary rights, likewise.
-        'arGroupExtensions', 'arRightUseTranslation', ...Object.values(GLOSSARY_RIGHT_LABEL_KEY),
+        'arGroupExtensions', 'arRightUseTranslation', ...GLOSSARY_RIGHT_GROUPS.flatMap(g => g.rights.map(r => GLOSSARY_RIGHT_LABEL_KEY[r])),
     ],
     health: ['reembedAllTitle'],
     eval: [

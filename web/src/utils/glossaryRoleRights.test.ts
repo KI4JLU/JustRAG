@@ -19,10 +19,10 @@ const GRANTED: Record<GlossaryRole, GlossaryRight[]> = {
 
 describe('glossary role rights', () => {
     it('lists the roles strongest first', () => {
-        expect(GLOSSARY_ROLE_COLUMNS).toEqual(['owner', 'admin', 'editor', 'viewer']);
+        expect(GLOSSARY_ROLE_COLUMNS).toEqual(['admin', 'editor', 'viewer']);
     });
 
-    for (const role of GLOSSARY_ROLE_COLUMNS) {
+    for (const role of ['owner', ...GLOSSARY_ROLE_COLUMNS] as const) {
         for (const right of GLOSSARY_RIGHTS) {
             it(`${role} × ${right} follows the documented ladder`, () => {
                 expect(glossaryRoleHas(role, right)).toBe(GRANTED[role].includes(right));
@@ -30,9 +30,9 @@ describe('glossary role rights', () => {
         }
     }
 
-    it('covers exactly the nine documented rights, each in one group with a label', () => {
+    it('covers the documented rights, each with a label; the owner-only ones are no rows', () => {
         expect([...GLOSSARY_RIGHTS].sort()).toEqual([...GRANTED.owner].sort());
-        expect(GLOSSARY_RIGHT_GROUPS.flatMap(g => g.rights)).toHaveLength(8);
+        expect(GLOSSARY_RIGHT_GROUPS.flatMap(g => g.rights)).toEqual(GRANTED.admin);
         for (const right of GLOSSARY_RIGHTS) expect(GLOSSARY_RIGHT_LABEL_KEY[right]).toMatch(/^arGlossaryRight/);
     });
 

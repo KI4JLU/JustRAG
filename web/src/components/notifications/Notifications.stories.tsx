@@ -205,7 +205,7 @@ export const Popover: Story = {
     // Only the three unread entries; the read ones are on the page.
     await waitFor(() => expect(dialog.getAllByRole('listitem')).toHaveLength(3));
     await expect(dialog.getByRole('button', { name: 'Alle Benachrichtigungen anzeigen' })).toBeVisible();
-    await userEvent.click(dialog.getByRole('button', { name: /„Discovery Test" wurde aktualisiert/ }));
+    await userEvent.click(dialog.getByRole('button', { name: /„Discovery Test“ wurde aktualisiert/ }));
     await expect(args.onOpenTopic).toHaveBeenCalledWith('kb-1');
   },
 };

@@ -93,6 +93,18 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
       };
     }
     case 'kb_role_changed': {
+      // A handover: the owner shows as „Verwalten" too, so „role changed to Verwalten" would say
+      // nothing — name the handover instead (the one who handed over gets no notification).
+      if (str(d.role) === 'owner' || str(d.previousRole) === 'owner') {
+        const key = str(d.role) === 'owner' ? 'notifKbHandedTo' : 'notifKbHandedAway';
+        return {
+          title: actor
+            ? fill(t(`${key}Title`), { actor, kb: kb ?? '' })
+            : fill(t(`${key}TitleNoActor`), { kb: kb ?? '' }),
+          body: key === 'notifKbHandedAway' ? t('notifKbHandedAwayBody') : undefined,
+          action: openTopic,
+        };
+      }
       const roleKey = ROLE_LABEL_KEYS[str(d.role) ?? ''];
       const role = roleKey ? t(roleKey) : (str(d.role) ?? '');
       return {
@@ -115,7 +127,7 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
       const chatTitle = str(d.chatTitle);
       return {
         title: actor ? fill(t('notifChatSharedTitle'), { actor }) : t('notifChatSharedTitleNoActor'),
-        body: chatTitle ? `„${chatTitle}"` : undefined,
+        body: chatTitle ? fill(t('notifQuoted'), { text: chatTitle }) : undefined,
         action: n.chatId ? { label: t('notifActionOpenChat'), target: { kind: 'open-chat', chatId: n.chatId } } : undefined,
       };
     }
@@ -172,7 +184,7 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
     case 'feedback_resolved':
       return {
         title: fill(t('notifFeedbackResolvedTitle'), { kb: kb ?? '' }),
-        body: str(d.note) ? `„${str(d.note)}"` : t('notifFeedbackResolvedBody'),
+        body: str(d.note) ? fill(t('notifQuoted'), { text: str(d.note) ?? '' }) : t('notifFeedbackResolvedBody'),
         action: openTopic,
       };
     case 'kb_update_due':
@@ -270,7 +282,7 @@ const ROLE_LABEL_KEYS: Record<string, string> = {
   view: 'notifRoleView', edit: 'notifRoleEdit', admin: 'notifRoleAdmin', owner: 'notifRoleOwner',
 };
 const ROLE_BODY_KEYS: Record<string, string> = {
-  view: 'notifKbSharedView', edit: 'notifKbSharedEdit', admin: 'notifKbSharedAdmin', owner: 'notifKbRoleOwnerBody',
+  view: 'notifKbSharedView', edit: 'notifKbSharedEdit', admin: 'notifKbSharedAdmin',
 };
 
 /** Translation key of a type's label in the preferences. */

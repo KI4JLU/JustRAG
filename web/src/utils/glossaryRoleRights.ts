@@ -24,19 +24,22 @@ export type GlossaryRight =
     | 'delete'         // DELETE /api/glossaries/{id}
     | 'transferOwner'; // POST /api/glossaries/{id}/transfer-owner
 
-export type GlossaryRightGroupId = 'content' | 'sharing' | 'glossary';
+export type GlossaryRightGroupId = 'content' | 'sharing';
 
-/** Row groups as rendered. */
+/**
+ * Row groups as rendered. The owner shows as „Verwalten" in the UI and has no column, so the
+ * owner-only rights (delete, transferOwner) are no rows either.
+ */
 export const GLOSSARY_RIGHT_GROUPS: readonly { id: GlossaryRightGroupId; rights: readonly GlossaryRight[] }[] = [
     { id: 'content', rights: ['use', 'read', 'editEntries', 'editDetails'] },
     { id: 'sharing', rights: ['visibility', 'manageMembers'] },
-    { id: 'glossary', rights: ['delete', 'transferOwner'] },
 ];
 
-export const GLOSSARY_RIGHTS: readonly GlossaryRight[] = GLOSSARY_RIGHT_GROUPS.flatMap(g => g.rights);
+/** Every right of the ladder, the owner-only ones included. */
+export const GLOSSARY_RIGHTS: readonly GlossaryRight[] = [...GLOSSARY_RIGHT_GROUPS.flatMap(g => g.rights), 'delete', 'transferOwner'];
 
-/** Columns left to right: strongest role first. */
-export const GLOSSARY_ROLE_COLUMNS: readonly GlossaryRole[] = ['owner', 'admin', 'editor', 'viewer'];
+/** Columns left to right: strongest role first. The owner is not a column (see the groups). */
+export const GLOSSARY_ROLE_COLUMNS: readonly GlossaryRole[] = ['admin', 'editor', 'viewer'];
 
 const RANK: Record<GlossaryRole, number> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
 
@@ -69,5 +72,5 @@ export const GLOSSARY_RIGHT_HINT_KEY: Record<GlossaryRight, string> = {
 };
 
 export const GLOSSARY_GROUP_LABEL_KEY: Record<GlossaryRightGroupId, string> = {
-    content: 'arGlossaryGroupContent', sharing: 'arGlossaryGroupSharing', glossary: 'arGlossaryGroupGlossary',
+    content: 'arGlossaryGroupContent', sharing: 'arGlossaryGroupSharing',
 };

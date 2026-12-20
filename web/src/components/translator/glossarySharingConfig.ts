@@ -1,4 +1,5 @@
-import { Edit3, Eye, Shield } from 'lucide-react';
+import { Crown, Edit3, Eye, Pencil, Shield } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { SharingConfig, SharingRole } from '../people/sharing';
 import type { GlossaryRole } from './types';
 
@@ -19,6 +20,14 @@ export const GLOSSARY_ROLE_LABEL_KEY: Record<GlossaryRole, string> = {
   editor: 'kbRoleEdit',
   admin: 'kbRoleAdmin',
   owner: 'kbRoleOwner',
+};
+
+/** Icon of a glossary role in the list badge: owner and admin share the label „Verwalten“, the crown tells them apart. */
+export const GLOSSARY_ROLE_ICON: Record<GlossaryRole, LucideIcon> = {
+  viewer: Eye,
+  editor: Pencil,
+  admin: Shield,
+  owner: Crown,
 };
 
 export function glossarySharingConfig(glossaryId: string): SharingConfig {

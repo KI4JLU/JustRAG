@@ -19,8 +19,9 @@ const box = (role: string, right: string) => wide().getByRole('checkbox', { name
 const fixedIn = (scope: ReturnType<typeof wide>, role: string, right: string) =>
     scope.getByRole('img', { name: new RegExp(`^${role}: ${right} — `) });
 
-// Oracle: Sten's mockup and decisions of 2026-10-16 (rotated matrix, owner and
-// admin muted with plain marks, "Rechte vergeben" and the "Fest" badge gone,
+// Oracle: Sten's mockup and decisions of 2026-10-16 (rotated matrix, admin
+// muted with plain marks; since 2026-12-19 the owner shows as „Verwalten" and
+// is no column, "Rechte vergeben" and the "Fest" badge gone,
 // viewers never add or edit, the pyramid: add/preview/download/edit need
 // "see"; 2026-11-24: preview is its own right, the download includes it, and
 // preview without download carries a not-a-protection warning), and
@@ -31,8 +32,8 @@ describe('KbRolesRightsTab — wide (rotated matrix)', () => {
         renderTab();
         const w = wide();
         const heads = w.getAllByRole('columnheader');
-        expect(heads).toHaveLength(5);
-        ['rrColRight', 'kbRoleOwner', 'kbRoleAdmin', 'kbRoleEdit', 'kbRoleView']
+        expect(heads).toHaveLength(4);
+        ['rrColRight', 'kbRoleAdmin', 'kbRoleEdit', 'kbRoleView']
             .forEach((name, i) => expect(heads[i]).toHaveAccessibleName(name));
         const rows = w.getAllByRole('rowheader');
         expect(rows).toHaveLength(10);
@@ -49,10 +50,10 @@ describe('KbRolesRightsTab — wide (rotated matrix)', () => {
         expect(screen.queryByText('rrFixed')).toBeNull();
     });
 
-    it('shows owner and admin as muted columns with plain marks, no checkboxes', () => {
+    it('shows admin as a muted column with plain marks, no checkboxes', () => {
         renderTab();
         const w = wide();
-        for (const role of ['kbRoleOwner', 'kbRoleAdmin']) {
+        for (const role of ['kbRoleAdmin']) {
             expect(w.queryAllByRole('checkbox', { name: new RegExp(`^${role}:`) })).toHaveLength(0);
             for (const right of ['rrRightSeeSources', 'rrRightAddSources', 'rrRightPreviewSources', 'rrRightDownloadSources', 'rrRightEditSources', 'rrRightSeeCitations']) {
                 const mark = fixedIn(w, role, right);
@@ -60,12 +61,9 @@ describe('KbRolesRightsTab — wide (rotated matrix)', () => {
                 expect(mark.closest('td')).toHaveAttribute('data-muted');
             }
         }
-        expect(fixedIn(w, 'kbRoleOwner', 'rrRightInvite')).toHaveTextContent('rrScopeAllRoles');
-        expect(fixedIn(w, 'kbRoleAdmin', 'rrRightInvite')).toHaveTextContent('rrScopeUpToAdmin');
-        expect(w.getByRole('columnheader', { name: 'kbRoleOwner' })).toHaveAttribute('data-muted');
-        // One band: owner and admin are joined at their shared side.
-        expect(w.getByRole('columnheader', { name: 'kbRoleOwner' })).toHaveAttribute('data-muted-join', 'start');
-        expect(w.getByRole('columnheader', { name: 'kbRoleAdmin' })).toHaveAttribute('data-muted-join', 'end');
+        expect(fixedIn(w, 'kbRoleAdmin', 'rrRightInvite')).toHaveTextContent('rrScopeAllRoles');
+        expect(w.getByRole('columnheader', { name: 'kbRoleAdmin' })).toHaveAttribute('data-muted');
+        expect(w.queryByRole('columnheader', { name: 'kbRoleOwner' })).toBeNull();
         expect(w.getByRole('columnheader', { name: 'kbRoleEdit' })).not.toHaveAttribute('data-muted');
     });
 
@@ -149,17 +147,16 @@ describe('KbRolesRightsTab — role headers', () => {
     it('describes each role on its header info button, fixed roles as not changeable', async () => {
         renderTab();
         const w = wide();
-        const owner = w.getByRole('button', { name: 'kbRoleOwner: rrRoleInfo' });
-        expect(owner).toHaveAccessibleDescription(
-            'rrRoleOwnerTipLead. rrTipAlwaysAll. rrTipOwnerInvite. rrTipOwnerGrant. rrTipNotChangeable');
-        expect(w.getByRole('button', { name: 'kbRoleAdmin: rrRoleInfo' })).toHaveAccessibleDescription(/rrTipAdminGrant\. rrTipNotChangeable$/);
+        const admin = w.getByRole('button', { name: 'kbRoleAdmin: rrRoleInfo' });
+        expect(admin).toHaveAccessibleDescription(
+            'rrRoleAdminTipLead. rrTipAlwaysAll. rrTipAdminInvite. rrTipAdminGrant. rrTipNotChangeable');
         expect(w.getByRole('button', { name: 'kbRoleEdit: rrRoleInfo' })).toHaveAccessibleDescription(
             'rrRoleEditTipLead. rrTipConfigurable. rrTipNoRoles');
         expect(w.getByRole('button', { name: 'kbRoleView: rrRoleInfo' })).toHaveAccessibleDescription(
             'rrRoleViewTipLead. rrTipConfigurable. rrTipNeverEdit. rrTipNoRoles');
         // Keyboard focus opens the rich tooltip.
-        owner.focus();
-        expect(await screen.findByRole('list')).toHaveTextContent('rrTipOwnerInvite');
+        admin.focus();
+        expect(await screen.findByRole('list')).toHaveTextContent('rrTipAdminInvite');
     });
 });
 
@@ -211,10 +208,10 @@ describe('KbRolesRightsTab — around the matrix', () => {
         expect(onAssignPeople).toHaveBeenCalledTimes(2);
     });
 
-    it('explains owner and admin in one hint box, names in bold', () => {
+    it('explains admin in one hint box, the name in bold', () => {
         renderTab();
         const hint = wide().getByText(/rrAlwaysAll/).closest('p') as HTMLElement;
-        expect([...hint.querySelectorAll('strong')].map(el => el.textContent)).toEqual(['kbRoleOwner', 'kbRoleAdmin']);
+        expect([...hint.querySelectorAll('strong')].map(el => el.textContent)).toEqual(['kbRoleAdmin']);
         expect(screen.queryByText('rrPyramidNote')).toBeNull();
     });
 });

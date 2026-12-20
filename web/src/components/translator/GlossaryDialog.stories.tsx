@@ -151,7 +151,7 @@ function TransferHarness() {
 }
 
 /**
- * After „Zum Besitzer machen" the sharing view shows the glossary as the list now has it: the
+ * After „Besitz übertragen" the sharing view shows the glossary as the list now has it: the
  * caller is an admin, so no second transfer is offered (the server would answer 403).
  */
 export const SharingFollowsOwnershipTransfer: Story = {
@@ -160,7 +160,7 @@ export const SharingFollowsOwnershipTransfer: Story = {
   play: async () => {
     await userEvent.click(await within(await screen.findByTestId('glossary-row-g-o')).findByRole('button', { name: /Freigabe/ }));
     await userEvent.click(await screen.findByRole('button', { name: 'Aktionen für alan' }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Zum Besitzer machen' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Besitz übertragen' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Übertragen' }));
     // The transfer went through and the list was read again.
     await waitFor(() =>
@@ -169,7 +169,7 @@ export const SharingFollowsOwnershipTransfer: Story = {
 
     await userEvent.click(await screen.findByRole('button', { name: 'Aktionen für alan' }));
     const menu = await screen.findByRole('menu');
-    await expect(within(menu).queryByRole('menuitem', { name: 'Zum Besitzer machen' })).toBeNull();
+    await expect(within(menu).queryByRole('menuitem', { name: 'Besitz übertragen' })).toBeNull();
     await expect(within(menu).getByRole('menuitem', { name: 'Aus Glossar entfernen' })).toBeInTheDocument();
   },
 };

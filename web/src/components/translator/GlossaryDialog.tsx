@@ -9,7 +9,7 @@ import { deleteGlossary, fetchGlossary, leaveGlossary } from './api';
 import { GlossaryForm } from './GlossaryForm';
 import { GlossaryImportForm } from './GlossaryImportForm';
 import { GlossarySharing } from './GlossarySharing';
-import { GLOSSARY_ROLE_LABEL_KEY } from './glossarySharingConfig';
+import { GLOSSARY_ROLE_ICON, GLOSSARY_ROLE_LABEL_KEY } from './glossarySharingConfig';
 import type { Glossary, GlossaryDetail, GlossaryList } from './types';
 
 const ICON = { 'aria-hidden': true, className: 'size-4' } as const;
@@ -241,6 +241,7 @@ function GlossaryRow({
   onLeave: () => void;
 }) {
   const { t } = useTheme();
+  const RoleIcon = GLOSSARY_ROLE_ICON[glossary.role];
   const terms = t(glossary.entryCount === 1 ? 'translatorGlossaryTermOne' : 'translatorGlossaryTerms').replace(
     '{count}',
     String(glossary.entryCount),
@@ -256,8 +257,10 @@ function GlossaryRow({
           <span className="line-clamp-2 break-words" title={glossary.name}>
             {glossary.name}
           </span>
-          <Badge tone="neutral" className="shrink-0">
+          <Badge tone="neutral" className="shrink-0" data-role={glossary.role}>
+            <RoleIcon size={10} aria-hidden="true" />
             {t(GLOSSARY_ROLE_LABEL_KEY[glossary.role])}
+            {glossary.role === 'owner' && <span className="sr-only">{t('kbRoleOwnerSr')}</span>}
           </Badge>
         </span>
       }

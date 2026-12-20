@@ -16,16 +16,16 @@ const remain = (text: string) => new RegExp(`${text}\\.`);
 describe('KbPreviewBanner', () => {
   it('names a plain held role', () => {
     render(<KbPreviewBanner preview={{ kbId: 'kb-1', role: 'view', ownRole: 'owner' }} />);
-    expect(screen.getByText(remain(`bleibst ${DE.kbRoleOwner}`))).toBeInTheDocument();
+    expect(screen.getByText(remain(`Rolle bleibt „${DE.kbRoleOwner}“`))).toBeInTheDocument();
   });
 
   it('keeps the Superadmin qualifier of an elevated superadmin', () => {
     render(<KbPreviewBanner preview={{ kbId: 'kb-1', role: 'edit', ownRole: 'view', superadmin: true }} />);
-    expect(screen.getByText(remain(`bleibst ${DE.kbRoleView} · ${DE.kbAccessQualifierSuperadmin}`))).toBeInTheDocument();
+    expect(screen.getByText(remain(`Rolle bleibt „${DE.kbRoleView} · ${DE.kbAccessQualifierSuperadmin}“`))).toBeInTheDocument();
   });
 
   it('names a superadmin holding no role „Superadmin"', () => {
     render(<KbPreviewBanner preview={{ kbId: 'kb-1', role: 'view', ownRole: null, superadmin: true }} />);
-    expect(screen.getByText(remain(`bleibst ${DE.kbRoleSuperadmin}`))).toBeInTheDocument();
+    expect(screen.getByText(remain(`Rolle bleibt „${DE.kbRoleSuperadmin}“`))).toBeInTheDocument();
   });
 });

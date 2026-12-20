@@ -111,6 +111,19 @@ describe('GlossaryDialog — the list', () => {
     expect(within(row('g-e')).getByRole('img', { name: 'translatorGlossaryVisibility_private' })).toBeInTheDocument();
   });
 
+  it('labels owner and admin alike, the crown tells the owner apart', () => {
+    renderDialog();
+    const badge = (id: string) => row(id).querySelector('[data-role]');
+    expect(badge('g-o')).toHaveTextContent('kbRoleOwner');
+    expect(badge('g-o')?.querySelector('svg.lucide-crown')).not.toBeNull();
+    expect(badge('g-a')).toHaveTextContent('kbRoleAdmin');
+    expect(badge('g-a')?.querySelector('svg.lucide-shield')).not.toBeNull();
+    expect(badge('g-a')?.querySelector('svg.lucide-crown')).toBeNull();
+    // The crown is decorative; a screen reader hears the ownership instead.
+    expect(badge('g-o')).toHaveTextContent('kbRoleOwnerSr');
+    expect(badge('g-a')).not.toHaveTextContent('kbRoleOwnerSr');
+  });
+
   it('offers a viewer to read, never to edit, share or delete', () => {
     renderDialog();
     const r = within(row('g-v'));

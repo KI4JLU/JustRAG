@@ -27,7 +27,7 @@ describe('notificationCopy', () => {
   it('feedback_resolved shows the owner\'s note', () => {
     const c = notificationCopy(n({ type: 'feedback_resolved', kbId: 'kb1', data: { kbTitle: 'Plone', note: 'Danke!' } }), t);
     expect(c.title).toBe('Deine Rückmeldung zu „Plone“ wurde bearbeitet');
-    expect(c.body).toBe('„Danke!"');
+    expect(c.body).toBe('„Danke!“');
   });
 
   // Oracle: the reminder leads to a rating form even when the chat's card
@@ -57,9 +57,9 @@ describe('notificationCopy', () => {
     expect(c.action?.target).toEqual({ kind: 'open-topic-settings', kbId: 'kb1', section: 'publication' });
   });
 
-  it('kb_updated: title, plural body, „Thema öffnen"', () => {
+  it('kb_updated: title, plural body, „Thema öffnen“', () => {
     const c = notificationCopy(n({ kbId: 'kb1', data: { kbTitle: 'Discovery Test', count: 2 } }), t);
-    expect(c.title).toBe('„Discovery Test" wurde aktualisiert');
+    expect(c.title).toBe('„Discovery Test“ wurde aktualisiert');
     expect(c.body).toBe('2 neue oder geänderte Dokumente in einem deiner Themen.');
     expect(c.action).toEqual({ label: 'Thema öffnen', target: { kind: 'open-topic', kbId: 'kb1' } });
   });
@@ -68,62 +68,95 @@ describe('notificationCopy', () => {
     const c = notificationCopy(n({
       type: 'source_updated', data: { kbTitle: 'HRZ', sourceName: 'HRZ-News', sourceType: 'rss', count: 4 },
     }), t);
-    expect(c.title).toBe('RSS-Feed „HRZ-News": 4 neue Einträge');
-    expect(c.body).toBe('Neu in der Quelle des Themas „HRZ".');
+    expect(c.title).toBe('RSS-Feed „HRZ-News“: 4 neue Einträge');
+    expect(c.body).toBe('Neu in der Quelle des Themas „HRZ“.');
   });
 
   it('kb_shared with and without an actor, body by role', () => {
     const withActor = notificationCopy(n({
       type: 'kb_shared', category: 'shares', actor: { id: 'u', name: 'M. Becker' }, data: { kbTitle: 'Zeiterfassung HRZ', role: 'view' },
     }), t);
-    expect(withActor.title).toBe('M. Becker hat das Thema „Zeiterfassung HRZ" mit dir geteilt');
+    expect(withActor.title).toBe('M. Becker hat das Thema „Zeiterfassung HRZ“ mit dir geteilt');
     expect(withActor.body).toBe(DE.notifKbSharedView);
     const system = notificationCopy(n({ type: 'kb_shared', category: 'shares', data: { kbTitle: 'X', role: 'admin' } }), t);
-    expect(system.title).toBe('Das Thema „X" wurde mit dir geteilt');
+    expect(system.title).toBe('Das Thema „X“ wurde mit dir geteilt');
     expect(system.body).toBe(DE.notifKbSharedAdmin);
   });
 
-  it('kb_role_changed: new role in the title, what it allows, „Thema öffnen"', () => {
+  it('kb_role_changed: new role in the title, what it allows, „Thema öffnen“', () => {
     const up = notificationCopy(n({
       type: 'kb_role_changed', category: 'shares', kbId: 'kb1', actor: { id: 'u', name: 'M. Becker' },
       data: { kbTitle: 'HRZ', role: 'admin', previousRole: 'view' },
     }), t);
-    expect(up.title).toBe('M. Becker hat deine Rolle in „HRZ" auf „Verwalten" geändert');
+    expect(up.title).toBe('M. Becker hat deine Rolle in „HRZ“ auf „Verwalten“ geändert');
     expect(up.body).toBe(DE.notifKbSharedAdmin);
     expect(up.action?.target).toEqual({ kind: 'open-topic', kbId: 'kb1' });
-    const owner = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'owner' } }), t);
-    expect(owner.title).toBe('Deine Rolle in „X" ist jetzt „Besitzer"');
-    expect(owner.body).toBe(DE.notifKbRoleOwnerBody);
+  });
+
+  it('kb_role_changed to or from owner: a handover, not „Verwalten“ again', () => {
+    const to = notificationCopy(n({
+      type: 'kb_role_changed', category: 'shares', kbId: 'kb1', actor: { id: 'u', name: 'M. Becker' },
+      data: { kbTitle: 'X', role: 'owner', previousRole: 'admin' },
+    }), t);
+    expect(to.title).toBe('M. Becker hat dir den Besitz von „X“ übertragen');
+    expect(to.body).toBeUndefined();
+    expect(to.action?.target).toEqual({ kind: 'open-topic', kbId: 'kb1' });
+    const toNoActor = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'owner' } }), t);
+    expect(toNoActor.title).toBe('Du besitzt jetzt „X“');
+    const away = notificationCopy(n({
+      type: 'kb_role_changed', category: 'shares', actor: { id: 'u', name: 'M. Becker' },
+      data: { kbTitle: 'X', role: 'admin', previousRole: 'owner' },
+    }), t);
+    expect(away.title).toBe('M. Becker hat den Besitz von „X“ einer anderen Person übertragen');
+    expect(away.body).toBe(DE.notifKbHandedAwayBody);
+    const awayNoActor = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'admin', previousRole: 'owner' } }), t);
+    expect(awayNoActor.title).toBe('Der Besitz von „X“ wurde einer anderen Person übertragen');
+    expect(awayNoActor.body).toBe(DE.notifKbHandedAwayBody);
+  });
+
+  it('kb_role_changed handover in English', () => {
+    const EN = Object.fromEntries(Object.entries(translations).map(([k, v]) => [k, (v as { en: string }).en]));
+    const en = (k: string) => EN[k] ?? k;
+    const to = notificationCopy(n({
+      type: 'kb_role_changed', category: 'shares', actor: { id: 'u', name: 'M. Becker' },
+      data: { kbTitle: 'X', role: 'owner', previousRole: 'admin' },
+    }), en);
+    expect(to.title).toBe('M. Becker transferred ownership of “X” to you');
+    const away = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'admin', previousRole: 'owner' } }), en);
+    expect(away.title).toBe('Ownership of “X” was transferred to someone else');
+    expect(away.body).toBe('You keep the “Manage” role.');
+    const note = notificationCopy(n({ type: 'feedback_resolved', kbId: 'kb1', data: { kbTitle: 'Plone', note: 'Thanks!' } }), en);
+    expect(note.body).toBe('“Thanks!”');
   });
 
   it('kb_removed: who removed you, no action (the topic is out of reach)', () => {
     const withActor = notificationCopy(n({
       type: 'kb_removed', category: 'shares', actor: { id: 'u', name: 'M. Becker' }, data: { kbTitle: 'Altdaten' },
     }), t);
-    expect(withActor.title).toBe('M. Becker hat dich aus dem Thema „Altdaten" entfernt');
+    expect(withActor.title).toBe('M. Becker hat dich aus dem Thema „Altdaten“ entfernt');
     expect(withActor.body).toBe(DE.notifKbRemovedBody);
     expect(withActor.action).toBeUndefined();
     const system = notificationCopy(n({ type: 'kb_removed', category: 'shares', data: { kbTitle: 'X' } }), t);
-    expect(system.title).toBe('Du wurdest aus dem Thema „X" entfernt');
+    expect(system.title).toBe('Du wurdest aus dem Thema „X“ entfernt');
   });
 
-  it('chat_shared renders although it has no producer yet, with „Chat öffnen"', () => {
+  it('chat_shared renders although it has no producer yet, with „Chat öffnen“', () => {
     const c = notificationCopy(n({
       type: 'chat_shared', category: 'shares', chatId: 'c1', actor: { id: 'u', name: 'J. Sommer' }, data: { chatTitle: 'Seriennummer' },
     }), t);
     expect(c.title).toBe('J. Sommer hat einen Chat mit dir geteilt');
-    expect(c.body).toBe('„Seriennummer"');
+    expect(c.body).toBe('„Seriennummer“');
     expect(c.action).toEqual({ label: 'Chat öffnen', target: { kind: 'open-chat', chatId: 'c1' } });
   });
 
   it('ingest_completed names the file only while count is 1', () => {
     expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { count: 1, fileName: 'a.pdf' } }), t).title)
-      .toBe('„a.pdf" verarbeitet');
+      .toBe('„a.pdf“ verarbeitet');
     expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { kbTitle: 'S', count: 12 } }), t).title)
-      .toBe('„S": 12 Dateien verarbeitet');
+      .toBe('„S“: 12 Dateien verarbeitet');
   });
 
-  it('ingest_failed: reason when given, „Datei ersetzen" with topic and file', () => {
+  it('ingest_failed: reason when given, „Datei ersetzen“ with topic and file', () => {
     const c = notificationCopy(n({
       type: 'ingest_failed', category: 'processing', kbId: 'kb1', fileId: 'f1', data: { kbTitle: 'S', fileName: 'TV-H.pdf', reason: 'encrypted' },
     }), t);
@@ -135,13 +168,13 @@ describe('notificationCopy', () => {
 
   it('renders generic text when file name, reason, file id or source name are left out', () => {
     const failed = notificationCopy(n({ type: 'ingest_failed', category: 'processing', kbId: 'kb1', data: { kbTitle: 'Secanda' } }), t);
-    expect(failed.title).toBe('Eine Datei in „Secanda" konnte nicht verarbeitet werden');
+    expect(failed.title).toBe('Eine Datei in „Secanda“ konnte nicht verarbeitet werden');
     expect(failed.body).toBe(DE.notifIngestFailedBody);
     expect(failed.action).toEqual({ label: 'Thema öffnen', target: { kind: 'open-topic', kbId: 'kb1' } });
     expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { kbTitle: 'Secanda', count: 3 } }), t).title)
-      .toBe('„Secanda": 3 Dateien verarbeitet');
+      .toBe('„Secanda“: 3 Dateien verarbeitet');
     expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { kbTitle: 'Secanda', count: 1 } }), t).title)
-      .toBe('„Secanda": 1 Datei verarbeitet');
+      .toBe('„Secanda“: 1 Datei verarbeitet');
     expect(notificationCopy(n({ type: 'source_updated', data: { kbTitle: 'HRZ', sourceType: 'git', count: 2 } }), t).title)
       .toBe('Git-Repository: 2 neue Einträge');
   });

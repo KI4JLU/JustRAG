@@ -41,7 +41,7 @@ describe('adjustCounts', () => {
     expect(adjustCounts(counts(), [n('a')], { kind: 'added', notification: n('a') }, 'all')).toEqual(counts());
   });
 
-  it('under „Ungelesen" a read entry leaves the counts, under „Alle" it stays', () => {
+  it('under „Ungelesen“ a read entry leaves the counts, under „Alle“ it stays', () => {
     expect(adjustCounts(counts(), [n('a')], { kind: 'read', id: 'a', readAt: 'T' }, 'unread')).toMatchObject({ all: 1, topics: 0 });
     expect(adjustCounts(counts(), [n('a')], { kind: 'read', id: 'a', readAt: 'T' }, 'all')).toMatchObject({ all: 2, topics: 1 });
     expect(adjustCounts(counts(), [], { kind: 'read-all', readAt: 'T' }, 'unread')).toMatchObject({ all: 0, topics: 0, shares: 0 });

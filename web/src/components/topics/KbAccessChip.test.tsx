@@ -33,7 +33,7 @@ describe('KbAccessChip for a superadmin', () => {
     const chip = screen.getByRole('button', { name: new RegExp(`${DE.kbRoleView} · ${DE.kbAccessQualifierSuperadmin}`) });
     expect(chip).not.toHaveTextContent(DE.kbRoleOwner);
     await userEvent.click(chip);
-    expect(screen.getByText(DE.rrTipAlwaysAll)).toBeInTheDocument();
+    expect(screen.getByText(DE.rrRoleAdminTipLead)).toBeInTheDocument();
     expect(screen.getByText(DE.kbPreviewAs)).toBeInTheDocument();
     expect(screen.getByText(new RegExp(DE.kbAccessOriginSuperadmin))).toBeInTheDocument();
     expect(screen.queryByText(new RegExp(DE.kbAccessAskForMore))).toBeNull();
@@ -53,9 +53,29 @@ describe('KbAccessChip for a superadmin', () => {
     expect(getKbPreview()).toEqual({ kbId: 'kb-1', role: 'view', ownRole: null, superadmin: true });
   });
 
-  it('shows an owned topic as Besitzer without a qualifier', () => {
+  it('shows an owned topic with the owner label, without a qualifier', () => {
     render(<KbAccessChip kb={kb({ myRole: 'owner', userId: 'me' })} />);
     const chip = screen.getByRole('button', { name: new RegExp(DE.kbRoleOwner) });
     expect(chip).not.toHaveTextContent(DE.kbAccessQualifierSuperadmin);
+  });
+});
+
+describe('KbAccessChip owner vs admin for screen readers', () => {
+  const member = (role: 'owner' | 'admin') => kb({ myRole: role, effectiveRole: role, roleOrigin: 'member', userId: role === 'owner' ? 'me' : 'other' });
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  it('names the owner with the ownership qualifier, in the chip and the popover', async () => {
+    render(<KbAccessChip kb={member('owner')} />);
+    const chip = screen.getByRole('button', { name: new RegExp(esc(`${DE.kbRoleOwner} ${DE.kbRoleOwnerSr}`)) });
+    await userEvent.click(chip);
+    expect(screen.getAllByText(DE.kbRoleOwnerSr, { exact: false }).some((el) => el.classList.contains('sr-only'))).toBe(true);
+  });
+
+  it('leaves the qualifier off for a non-owner admin', async () => {
+    render(<KbAccessChip kb={member('admin')} />);
+    const chip = screen.getByRole('button', { name: new RegExp(esc(DE.kbRoleAdmin)) });
+    expect(chip.getAttribute('aria-label')).not.toContain(DE.kbRoleOwnerSr);
+    await userEvent.click(chip);
+    expect(screen.queryByText(DE.kbRoleOwnerSr, { exact: false })).toBeNull();
   });
 });

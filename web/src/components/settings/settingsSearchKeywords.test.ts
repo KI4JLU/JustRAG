@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ADMIN_SEARCH_KEYS } from '../admin/adminSearchKeywords';
 import { KB_SETTINGS_SEARCH_KEYS } from '../kbSettings/kbSettingsSearchKeywords';
 import { RIGHT_LABEL_KEY } from '../../utils/kbRoleRights';
+import { GLOSSARY_RIGHT_GROUPS, GLOSSARY_RIGHT_LABEL_KEY } from '../../utils/glossaryRoleRights';
 import { USER_SETTINGS_SEARCH_KEYS } from './userSettingsSearchKeywords';
 
 /*
@@ -103,6 +104,14 @@ describe('settings search keywords', () => {
     it('lists every topic right in the admin roles section', () => {
         const missing = Object.values(RIGHT_LABEL_KEY).filter((k) => !ADMIN_SEARCH_KEYS.roles.includes(k));
         expect(missing).toEqual([]);
+    });
+
+    // The glossary table shows only the grouped rights; owner-only ones (delete, transfer) stay hidden.
+    it('lists every shown glossary right in the admin roles section, and no hidden one', () => {
+        const shown = GLOSSARY_RIGHT_GROUPS.flatMap((g) => g.rights.map((r) => GLOSSARY_RIGHT_LABEL_KEY[r]));
+        expect(shown.filter((k) => !ADMIN_SEARCH_KEYS.roles.includes(k))).toEqual([]);
+        const hidden = [GLOSSARY_RIGHT_LABEL_KEY.delete, GLOSSARY_RIGHT_LABEL_KEY.transferOwner];
+        expect(hidden.filter((k) => ADMIN_SEARCH_KEYS.roles.includes(k))).toEqual([]);
     });
 
     // A new admin tab or section file has to be listed above, or its rows escape the rule.

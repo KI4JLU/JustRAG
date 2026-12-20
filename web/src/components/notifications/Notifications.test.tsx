@@ -135,7 +135,7 @@ describe('NotificationBell', () => {
       stream.handlers!.onUnread({ count: 2, announcements: 0 });
     });
     expect(screen.getByRole('button', { name: 'Benachrichtigungen, 2 ungelesen' })).toBeInTheDocument();
-    expect(screen.getByTestId('notifications-live')).toHaveTextContent('Neue Benachrichtigung: „Neu" wurde aktualisiert');
+    expect(screen.getByTestId('notifications-live')).toHaveTextContent('Neue Benachrichtigung: „Neu“ wurde aktualisiert');
     expect(screen.getByTestId('notifications-live')).toHaveAttribute('aria-live', 'polite');
   });
 
@@ -168,7 +168,7 @@ describe('NotificationBell', () => {
     setup({ count: 1, announcements: 0 }, <NotificationBell onPage={false} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Benachrichtigungen, 1 ungelesen' }));
-    await user.click(await screen.findByRole('button', { name: /„Thema a" wurde aktualisiert/ }));
+    await user.click(await screen.findByRole('button', { name: /„Thema a“ wurde aktualisiert/ }));
     expect(nav.onOpenTopic).toHaveBeenCalledWith('kb1');
     expect(api.markNotificationRead).toHaveBeenCalledWith('a');
   });
@@ -291,7 +291,7 @@ describe('NotificationsView', () => {
     api.markNotificationRead.mockResolvedValue({ count: 0, announcements: 0 });
     setup({ count: 1, announcements: 1 }, <NotificationsView />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: '„Thema a" wurde aktualisiert' }));
+    await user.click(await screen.findByRole('button', { name: '„Thema a“ wurde aktualisiert' }));
     expect(nav.onOpenTopic).toHaveBeenCalledWith('kb1');
     expect(api.markNotificationRead).toHaveBeenCalledWith('a');
     await user.click(screen.getByRole('button', { name: new RegExp(`^[^:]*: Version ${CHANGELOG_ENTRIES[0].version.replace(/\./g, '\\.')}$`) }));
@@ -309,7 +309,7 @@ describe('NotificationsView', () => {
     expect(api.markNotificationRead).toHaveBeenCalledWith('a');
     expect(await screen.findByRole('button', { name: new RegExp(`^${DE.notifMarkUnread}: `) })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: `${DE.notifMore}: „Thema b" wurde aktualisiert` }));
+    await user.click(screen.getByRole('button', { name: `${DE.notifMore}: „Thema b“ wurde aktualisiert` }));
     await user.click(await screen.findByRole('menuitem', { name: DE.notifRemove }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifActionFailed));
   });
@@ -340,21 +340,21 @@ describe('NotificationsView', () => {
     api.deleteNotification.mockResolvedValue({ count: 1, announcements: 0 });
     setup({ count: 2, announcements: 0 }, <NotificationsView />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: `${DE.notifMore}: „Thema b" wurde aktualisiert` }));
+    await user.click(await screen.findByRole('button', { name: `${DE.notifMore}: „Thema b“ wurde aktualisiert` }));
     await user.click(await screen.findByRole('menuitem', { name: DE.notifRemove }));
     expect(api.deleteNotification).toHaveBeenCalledWith('b');
-    await waitFor(() => expect(screen.queryByText('„Thema b" wurde aktualisiert')).toBeNull());
-    expect(screen.getByText('„Thema a" wurde aktualisiert')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('„Thema b“ wurde aktualisiert')).toBeNull());
+    expect(screen.getByText('„Thema a“ wurde aktualisiert')).toBeInTheDocument();
   });
 
   it('names each row control after its entry and says an entry is unread', async () => {
     api.fetchNotifications.mockResolvedValue(page([item('a')]));
     setup({ count: 1, announcements: 0 }, <NotificationsView />);
-    expect(await screen.findByRole('button', { name: `${DE.notifMarkRead}: „Thema a" wurde aktualisiert` })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 3, name: `${DE.notifUnread}: „Thema a" wurde aktualisiert` })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: `${DE.notifMarkRead}: „Thema a“ wurde aktualisiert` })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 3, name: `${DE.notifUnread}: „Thema a“ wurde aktualisiert` })).toBeInTheDocument();
   });
 
-  it('says when „load more" failed and retries from the same place', async () => {
+  it('says when "load more" failed and retries from the same place', async () => {
     api.fetchNotifications.mockImplementation((q: { before?: string; limit: number }) => (q.before
       ? Promise.reject(new Error('offline'))
       : Promise.resolve(page([item('a')], q.limit === 1 ? {} : { nextCursor: 'c1' }))));
@@ -365,7 +365,7 @@ describe('NotificationsView', () => {
     api.fetchNotifications.mockImplementation((q: { before?: string }) => Promise.resolve(q.before ? page([item('z')]) : page([item('a')], { nextCursor: 'c1' })));
     await user.click(screen.getByRole('button', { name: DE.notifRetry }));
     expect(api.fetchNotifications.mock.calls.filter((c) => c[0].before === 'c1')).toHaveLength(2);
-    expect(await screen.findByText('„Thema z" wurde aktualisiert')).toBeInTheDocument();
+    expect(await screen.findByText('„Thema z“ wurde aktualisiert')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -410,7 +410,7 @@ describe('NotificationsView', () => {
     act(() => stream.handlers!.onNotification(item('live')));
     await act(async () => answer(page([item('old')])));
     const rows = await screen.findAllByRole('listitem');
-    expect(rows[0]).toHaveTextContent('„Thema live" wurde aktualisiert');
+    expect(rows[0]).toHaveTextContent('„Thema live“ wurde aktualisiert');
     expect(rows).toHaveLength(2);
   });
 
@@ -473,7 +473,7 @@ describe('NotificationPreferencesSection', () => {
     preferences: [{ type: 'kb_shared', delivery: 'email' }, { type: 'kb_updated', delivery: 'off' }],
   });
 
-  it('hides E-Mail without e-mail on the server and shows a stored „email" as In-App', async () => {
+  it('hides E-Mail without e-mail on the server and shows a stored "email" as In-App', async () => {
     api.fetchNotificationPreferences.mockResolvedValue(prefs(false));
     render(<NotificationPreferencesSection />);
     expect(await screen.findByText(DE.notifPrefsEmailUnavailable)).toBeInTheDocument();

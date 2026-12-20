@@ -62,6 +62,9 @@ export function KbAccessChip({ kb }: KbAccessChipProps) {
   const preview = kb.previewRole ?? null;
   const RoleIcon = role ? KB_ROLE_ICON[role] : SUPERADMIN_ICON;
   const label = kbHeldRoleLabel(t, role);
+  // The crown alone tells the owner's „Verwalten“ apart; screen readers get it in words.
+  const ownerSr = role === 'owner' && !preview ? t('kbRoleOwnerSr') : null;
+  const spokenLabel = ownerSr ? `${label} ${ownerSr}` : label;
   const elevated = kbSuperadminElevated(kb);
   // Where the role they hold comes from: their kb_members row, else a
   // published public topic; a superadmin with neither acts on the system
@@ -87,7 +90,7 @@ export function KbAccessChip({ kb }: KbAccessChipProps) {
           className={preview ? 'gap-1.5 border-primary px-3 text-primary' : 'gap-1.5 px-3'}
           aria-label={preview
             ? `${t('kbPreviewBannerTitle').replace('{role}', label)}. ${t('kbAccessShowDetails')}`
-            : t('kbAccessChipLabel').replace('{role}', qualifier ? `${label} · ${qualifier}` : label)}
+            : t('kbAccessChipLabel').replace('{role}', qualifier ? `${spokenLabel} · ${qualifier}` : spokenLabel)}
         >
           {preview ? <SquareDashedMousePointer className="size-4" aria-hidden="true" /> : <RoleIcon className="size-4" aria-hidden="true" />}
           <span>
@@ -112,6 +115,7 @@ export function KbAccessChip({ kb }: KbAccessChipProps) {
               </p>
               <p className="m-0 text-base font-semibold text-on-surface">
                 {label}
+                {ownerSr && <span className="sr-only"> {ownerSr}</span>}
                 {qualifier && <Badge tone="neutral" className="ml-2 align-middle">{qualifier}</Badge>}
               </p>
             </div>
@@ -119,7 +123,7 @@ export function KbAccessChip({ kb }: KbAccessChipProps) {
           {fullRights ? (
             <p className="m-0 flex items-start gap-2 text-sm text-on-surface">
               <Check className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
-              {t('rrTipAlwaysAll')}
+              {t('rrRoleAdminTipLead')}
             </p>
           ) : kb.capabilities && <RightsList caps={kb.capabilities} />}
           <p className="m-0 text-xs text-on-surface-variant">

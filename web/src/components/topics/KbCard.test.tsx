@@ -264,7 +264,7 @@ describe('KbRoleBadge for a superadmin', () => {
   const t = tFor('de');
   const superadmin = { effectiveRole: 'owner', roleOrigin: 'superadmin' } as const;
 
-  it('names the held viewer role, not Besitzer', () => {
+  it('names the held viewer role, not the owner label', () => {
     render(<KbRoleBadge kb={kb({ ...superadmin, myRole: 'view', userId: 'other' })} t={t} />);
     expect(screen.getByText(t('kbRoleView'))).toBeInTheDocument();
     expect(screen.queryByText(t('kbRoleOwner'))).toBeNull();
@@ -302,7 +302,7 @@ describe('PrivateKbCard role meta line', () => {
   it.each([
     ['holding the viewer role', { myRole: 'view' as const }, 'kbRoleView'],
     ['holding no role', { myRole: undefined }, 'kbRoleSuperadmin'],
-  ])('names a superadmin %s by that role, never Besitzer', (_name, extra, key) => {
+  ])('names a superadmin %s by that role, never the owner label', (_name, extra, key) => {
     const t = tFor('de');
     render(
       <PrivateKbCard

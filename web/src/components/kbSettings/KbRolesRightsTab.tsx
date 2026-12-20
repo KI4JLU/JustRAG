@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type React from 'react';
-import { Check, Crown, Eye, Info, Lock, Pencil, Shield, TriangleAlert, UserPlus } from 'lucide-react';
+import { Check, Eye, Info, Lock, Pencil, Shield, TriangleAlert, UserPlus } from 'lucide-react';
 import {
     Button, Checkbox, HoverCard, HoverCardContent, HoverCardTrigger, Alert, AlertDescription, AlertTitle, PanelSection, SegmentedControl, SettingsRow, Switch,
     Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -9,36 +9,32 @@ import { useTheme } from '../../contexts/ThemeContext';
 import type { KbPreviewRole, KbRole, KbSourceFlag, KbSourceFlags } from '../../types';
 import {
     KB_ALWAYS_ALL_ROLES, KB_CONFIGURABLE_ROLES, KB_RIGHT_GROUPS, KB_ROLE_COLUMNS, previewOnlyRoles, resolveRightCell,
-    type KbRight, type KbRightState,
+    type KbMatrixRole, type KbRight, type KbRightState,
     RIGHT_LABEL_KEY,
 } from '../../utils/kbRoleRights';
 
-const ROLE_ICON: Record<KbRole, typeof Eye> = { owner: Crown, admin: Shield, edit: Pencil, view: Eye };
-const ROLE_LABEL_KEY: Record<KbRole, string> = {
-    owner: 'kbRoleOwner', admin: 'kbRoleAdmin', edit: 'kbRoleEdit', view: 'kbRoleView',
+const ROLE_ICON: Record<KbMatrixRole, typeof Eye> = { admin: Shield, edit: Pencil, view: Eye };
+const ROLE_LABEL_KEY: Record<KbMatrixRole, string> = {
+    admin: 'kbRoleAdmin', edit: 'kbRoleEdit', view: 'kbRoleView',
 };
 /** The role header's rich tooltip: one sentence, a bullet list, "Nicht änderbar" for fixed roles. */
-const ROLE_TIP: Record<KbRole, { lead: string; bullets: string[] }> = {
-    owner: { lead: 'rrRoleOwnerTipLead', bullets: ['rrTipAlwaysAll', 'rrTipOwnerInvite', 'rrTipOwnerGrant'] },
+const ROLE_TIP: Record<KbMatrixRole, { lead: string; bullets: string[] }> = {
     admin: { lead: 'rrRoleAdminTipLead', bullets: ['rrTipAlwaysAll', 'rrTipAdminInvite', 'rrTipAdminGrant'] },
     edit: { lead: 'rrRoleEditTipLead', bullets: ['rrTipConfigurable', 'rrTipNoRoles'] },
     view: { lead: 'rrRoleViewTipLead', bullets: ['rrTipConfigurable', 'rrTipNeverEdit', 'rrTipNoRoles'] },
 };
 /** One-line description under the narrow layout's role switcher. */
-const ROLE_DESC_KEY: Partial<Record<KbRole, string>> = { edit: 'rrRoleEditDesc', view: 'rrRoleViewDesc' };
+const ROLE_DESC_KEY: Partial<Record<KbMatrixRole, string>> = { edit: 'rrRoleEditDesc', view: 'rrRoleViewDesc' };
 const RIGHT_HINT_KEY: Record<KbRight, string> = {
     invite: 'rrRightInviteHint', seeSources: 'rrRightSeeSourcesHint', addSources: 'rrRightAddSourcesHint',
     previewSources: 'rrRightPreviewSourcesHint', downloadSources: 'rrRightDownloadSourcesHint', editSources: 'rrRightEditSourcesHint', seeCitations: 'rrRightSeeCitationsHint',
 };
 const GROUP_LABEL_KEY = { topic: 'rrGroupTopic', sidebar: 'rrGroupSidebar', answers: 'rrGroupAnswers' } as const;
-const ROLE_PLURAL_KEY: Partial<Record<KbRole, string>> = { edit: 'rrRolePluralEdit', view: 'rrRolePluralView' };
+const ROLE_PLURAL_KEY: Partial<Record<KbMatrixRole, string>> = { edit: 'rrRolePluralEdit', view: 'rrRolePluralView' };
 
 /** The last right of the last group: where the muted column bands end. */
 const LAST_RIGHT = KB_RIGHT_GROUPS[KB_RIGHT_GROUPS.length - 1].rights.at(-1);
-const isAlwaysAll = (role: KbRole) => KB_ALWAYS_ALL_ROLES.includes(role);
-/** Owner + admin read as ONE muted band: joined at their shared side. */
-const mutedJoin = (role: KbRole): 'start' | 'end' | undefined =>
-    role === 'owner' ? 'start' : role === 'admin' ? 'end' : undefined;
+const isAlwaysAll = (role: KbMatrixRole) => KB_ALWAYS_ALL_ROLES.includes(role);
 
 type T = (key: string) => string;
 type SetFlag = (flag: KbSourceFlag, value: boolean) => void;
@@ -89,19 +85,18 @@ const isPreviewable = (role: KbRole): role is KbPreviewRole => role === 'view' |
  */
 export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPreview }: KbRolesRightsTabProps) {
     const { t } = useTheme();
-    const [narrowRole, setNarrowRole] = useState<KbRole>('edit');
+    const [narrowRole, setNarrowRole] = useState<KbMatrixRole>('edit');
 
-    const roleLabel = (role: KbRole) => t(ROLE_LABEL_KEY[role]);
+    const roleLabel = (role: KbMatrixRole) => t(ROLE_LABEL_KEY[role]);
     const rightLabel = (right: KbRight) => t(RIGHT_LABEL_KEY[right]);
     const setFlag: SetFlag = (flag, value) => onFlagsChange({ ...flags, [flag]: value });
 
-    const [before, middle, after] = splitTemplate(t('rrAlwaysAll'));
+    const [before, after = ''] = t('rrAlwaysAll').split('{admin}');
     const alwaysAllHint = (
         <Alert icon={<Lock />}>
             <AlertDescription>
                 <p>
-                    {before}<strong>{roleLabel('owner')}</strong>
-                    {middle}<strong>{roleLabel('admin')}</strong>
+                    {before}<strong>{roleLabel('admin')}</strong>
                     {after}
                 </p>
             </AlertDescription>
@@ -115,7 +110,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPrevi
         <Alert tone="warning" icon={<TriangleAlert />} data-testid="rr-preview-only">
             <AlertTitle>{t('rrPreviewOnlyTitle')}</AlertTitle>
             <AlertDescription>
-                {t('rrPreviewOnlyWarning').replace('{roles}', previewOnly.map(r => t(ROLE_PLURAL_KEY[r] ?? '')).join(t('rrRolesAnd')))}
+                {t(previewOnly.length === 1 ? 'rrPreviewOnlyWarningOne' : 'rrPreviewOnlyWarning').replace('{roles}', previewOnly.map(r => t(ROLE_PLURAL_KEY[r] ?? '')).join(t('rrRolesAnd')))}
             </AlertDescription>
         </Alert>
     );
@@ -143,7 +138,6 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPrevi
                                         wrap="words"
                                         muted={muted}
                                         mutedEdge={muted ? 'top' : undefined}
-                                        mutedJoin={mutedJoin(role)}
                                         className="h-auto py-2 text-center align-top"
                                         aria-label={roleLabel(role)}
                                     >
@@ -167,7 +161,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPrevi
                                 {/* Only the first column: a heading spanning the muted columns would cover their band. */}
                                 <TableHead section="band" count={g.rights.length}>{t(GROUP_LABEL_KEY[g.id])}</TableHead>
                                 {KB_ROLE_COLUMNS.map(role => (
-                                    <TableCell key={role} aria-hidden="true" muted={isAlwaysAll(role)} mutedJoin={mutedJoin(role)} />
+                                    <TableCell key={role} aria-hidden="true" muted={isAlwaysAll(role)} />
                                 ))}
                             </TableRow>
                             {g.rights.map(right => (
@@ -183,7 +177,6 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPrevi
                                                 wrap="words"
                                                 muted={muted}
                                                 mutedEdge={muted && right === LAST_RIGHT ? 'bottom' : undefined}
-                                                mutedJoin={mutedJoin(role)}
                                                 className="text-center"
                                             >
                                                 <WideCell
@@ -215,7 +208,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPrevi
                 <SegmentedControl
                     aria-label={t('rrRoleSwitcher')}
                     value={narrowRole}
-                    onValueChange={(v) => setNarrowRole(v as KbRole)}
+                    onValueChange={(v) => setNarrowRole(v as KbMatrixRole)}
                     options={KB_CONFIGURABLE_ROLES.map(role => {
                         const Icon = ROLE_ICON[role];
                         return { value: role, label: roleLabel(role), icon: <Icon size={16} aria-hidden="true" />, showLabel: true };
@@ -258,7 +251,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPrevi
  * not announced by screen readers, so the same text is the button's
  * description. (The whole cell highlighting on hover waits for a DS option.)
  */
-function RoleHeader({ role, label, t, action }: { role: KbRole; label: string; t: T; action?: React.ReactNode }) {
+function RoleHeader({ role, label, t, action }: { role: KbMatrixRole; label: string; t: T; action?: React.ReactNode }) {
     const Icon = ROLE_ICON[role];
     const tip = ROLE_TIP[role];
     const locked = isAlwaysAll(role);
@@ -309,13 +302,6 @@ function RoleHeader({ role, label, t, action }: { role: KbRole; label: string; t
             {action}
         </span>
     );
-}
-
-/** Splits "{owner} … {admin} …" into the three text parts around the two names. */
-function splitTemplate(s: string): [string, string, string] {
-    const [a, rest = ''] = s.split('{owner}');
-    const [b, c = ''] = rest.split('{admin}');
-    return [a, b, c];
 }
 
 /** Accessible name of a read-only cell: "Rolle: Recht — ja/nein[, scope][, why] (fest durch die Rolle)". */
