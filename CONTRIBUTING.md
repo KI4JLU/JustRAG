@@ -283,7 +283,9 @@ Actions workflow.
 
 ### Every PR names its planning issue
 
-Work is planned as issues in the private repo `KI4JLU/Atlas` and tracked on the
+Issues are off on this repo: file bugs and feature requests in
+[`KI4JLU/Atlas`](https://github.com/KI4JLU/Atlas/issues/new/choose).
+Work is planned as issues there and tracked on the
 org project board. So that the board shows every change, each PR into
 `development` or `main` carries one of these lines in its description (the PR
 template has the section):

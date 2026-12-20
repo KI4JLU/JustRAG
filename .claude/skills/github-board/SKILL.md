@@ -9,6 +9,13 @@ All work is tracked as **issues in `KI4JLU/Atlas`** (private, planning only — 
 org project **1** (`gh project … 1 --owner KI4JLU`, https://github.com/orgs/KI4JLU/projects/1).
 Code PRs live in the code repos of `KI4JLU`.
 
+**Everything starts in Atlas — point every team member there.** Issues are turned off on
+`KI4JLU/JustRAG`; file bugs, features and tasks at
+https://github.com/KI4JLU/Atlas/issues/new/choose (bug and feature templates set the issue type)
+and follow the work on the board https://github.com/orgs/KI4JLU/projects/1. When a user reports
+a bug or asks for a feature, send them there or create the Atlas issue for them; never suggest
+opening an issue in a code repo.
+
 Use `gh`, logged in as a member of the `KI4JLU` org (the token needs the `project` scope, and
 `read:project` for `gh project` commands: `gh auth refresh -s project -s read:project`).
 Issue tools of your editor or agent harness can create and read issues too, but they don't set
