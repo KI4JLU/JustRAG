@@ -44,7 +44,8 @@ func CheckFacts(ctx context.Context, resolver *ConfigResolver, question, answer,
 
 	result, err := GenerateCompletionCapped(ctx, resolver, userPrompt, systemPrompt, kbID, model, factcheckMaxTokens, "factcheck")
 	if err != nil {
-		logctx.From(ctx).Warn("fact check failed", "error", err)
+		class, status := FailureClass(err)
+		logctx.From(ctx).Warn("fact check failed", "failure", class, "upstream_status", status)
 		fc := &FactCheckResult{Verified: false, Score: 0, Issues: []string{"Fact check failed due to system error."}}
 		logctx.From(ctx).Info("rag.factcheck",
 			"stage", "factcheck",

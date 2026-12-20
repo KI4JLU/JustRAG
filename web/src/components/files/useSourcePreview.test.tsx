@@ -146,8 +146,8 @@ describe('useSourcePreview', () => {
                 let status = 'active';
                 mockedAxios.get.mockImplementation(async (url: string) => {
                     if (url.endsWith('/api/kb/kb-b')) return { data: { id: 'kb-b', capabilities: { manageSources: true } } };
-                    if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'w1', kbId: 'kb-b', kind: 'crawl', url: 'https://hrz', syncSchedule: 'manual', status, lastSyncedAt: '2026-12-01T09:00:00Z', nextSyncAt: null, createdAt: '2026-11-01T09:00:00Z', pageCount: 1 }] };
-                    if (url.includes('/api/kb/kb-b/files')) return { data: [{ id: 'p1', name: 'Start.md', type: 'text/markdown', status: 'completed', webSourceId: 'w1', createdAt: '2026-12-01T09:00:00Z' }] };
+                    if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'w1', kbId: 'kb-b', kind: 'crawl', url: 'https://hrz', syncSchedule: 'manual', status, lastSyncedAt: '2026-12-01T09:00:00Z', nextSyncAt: null, createdAt: '2026-11-01T09:00:00Z', pageCount: 2 }] };
+                    if (url.includes('/api/kb/kb-b/files')) return { data: [{ id: 'p1', name: 'Start.md', type: 'text/markdown', status: 'completed', webSourceId: 'w1', createdAt: '2026-12-01T09:00:00Z' }, { id: 'p2', name: 'Kontakt.md', type: 'text/markdown', status: 'completed', webSourceId: 'w1', createdAt: '2026-12-01T09:00:00Z' }] };
                     throw new Error(`unexpected GET ${url}`);
                 });
                 mockedAxios.post.mockResolvedValue({ data: {} });
