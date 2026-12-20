@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// ErrStreamSilent is in the error of a stream that a limit of
+// WithStreamIdleLimit ended. It is a context.DeadlineExceeded.
+var ErrStreamSilent = fmt.Errorf("%w", context.DeadlineExceeded)
+
 type streamIdleKey struct{}
 
 type streamIdle struct{ first, idle time.Duration }
@@ -15,7 +19,7 @@ type streamIdle struct{ first, idle time.Duration }
 // WithStreamIdleLimit bounds the silence of every completion stream opened
 // with the returned context: one that gets no first byte of its response
 // within first, or then no byte from the provider for idle, ends with an error
-// wrapping context.DeadlineExceeded. The wait for the first byte has its own
+// wrapping ErrStreamSilent. The wait for the first byte has its own
 // limit because a busy server queues requests and reads long prompts in
 // silence. The client has no limit of its own, because a long answer is
 // legitimate; without an idle limit it stays that way.
@@ -68,7 +72,7 @@ func (w *idleWatch) wait(fn func() error) error {
 	err := fn()
 	w.waited += time.Since(start)
 	if !t.Stop() {
-		return fmt.Errorf("ai: the provider sent %s for %s: %w", what, limit, context.DeadlineExceeded)
+		return fmt.Errorf("ai: the provider sent %s for %s: %w", what, limit, ErrStreamSilent)
 	}
 	return err
 }

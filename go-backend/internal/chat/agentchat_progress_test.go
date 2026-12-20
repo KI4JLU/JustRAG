@@ -85,13 +85,13 @@ func TestLoopingAgentEnds(t *testing.T) {
 // result, or the same call again much later.
 func TestRepeatGuardLeavesWorkAlone(t *testing.T) {
 	same := map[string]any{"result": "x"}
-	run := func(g *repeatGuard, name string, args, result map[string]any) int {
+	run := func(g *toolRepeatGuard, name string, args, result map[string]any) int {
 		if g.refuse(name, args) {
 			return -1
 		}
 		return g.ran(name, args, result, nil)
 	}
-	var g repeatGuard
+	var g toolRepeatGuard
 	for i := range 40 {
 		require.Equal(t, 1, run(&g, "Read", map[string]any{"file_path": i}, same), "other input")
 		require.Equal(t, 1, run(&g, "poll", nil, map[string]any{"result": i}), "other result")
@@ -234,7 +234,7 @@ func TestSilentModelIsAskedOnceMore(t *testing.T) {
 // Oracle: a repeat counts with up to repeatWindow other calls in between.
 func TestRepeatWindow(t *testing.T) {
 	for between, want := range map[int]int{repeatWindow: 2, repeatWindow + 1: 1} {
-		var g repeatGuard
+		var g toolRepeatGuard
 		g.ran("a", nil, nil, nil)
 		for i := range between {
 			g.ran("b", map[string]any{"i": i}, nil, nil)

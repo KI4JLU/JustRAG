@@ -213,47 +213,53 @@ func (h *UpdateHandler) UpdateKB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	kb, err := h.Update(ctx, kbaccess.AccessFromContext(ctx), id, user, body)
+	if err != nil {
+		httputil.WriteServiceErrorCtx(ctx, w, err)
+		return
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, kb)
+}
+
+// Update is UpdateKB without HTTP: it validates and applies body to the KB id
+// and returns the caller's view of it. access is the caller's resolved access
+// to that KB. Only renaming is checked here; the caller must have established
+// KB role admin for the rest. A refusal is a *httputil.PublicError.
+func (h *UpdateHandler) Update(ctx context.Context, access *kbaccess.KBAccessResult, id string, user *auth.Claims, body KBUpdate) (*KBRow, error) {
 	// Renaming is stricter than the route's kbAdminChain: only the owner of a
 	// private KB, or a system admin on a public (ownerless) KB, may change the
 	// name (kbaccess.CanRename). Every other PATCH field stays at KB role admin.
 	if body.Name != nil {
-		if !kbaccess.CanRename(kbaccess.AccessFromContext(ctx), user.Role) {
-			httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "only the owner may rename a knowledge base")
-			return
+		if !kbaccess.CanRename(access, user.Role) {
+			return nil, &httputil.PublicError{Status: http.StatusForbidden, Msg: "only the owner may rename a knowledge base"}
 		}
 		trimmed := strings.TrimSpace(*body.Name)
 		if trimmed == "" {
-			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "name must not be empty")
-			return
+			return nil, &httputil.PublicError{Status: http.StatusBadRequest, Msg: "name must not be empty"}
 		}
 		body.Name = &trimmed
 	}
 
 	// Validate fields that have constraints.
 	if body.Name != nil && utf8.RuneCountInString(*body.Name) > 255 {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "name must not exceed 255 characters")
-		return
+		return nil, &httputil.PublicError{Status: http.StatusBadRequest, Msg: "name must not exceed 255 characters"}
 	}
 	if body.Description != nil && utf8.RuneCountInString(*body.Description) > 2000 {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "description must not exceed 2000 characters")
-		return
+		return nil, &httputil.PublicError{Status: http.StatusBadRequest, Msg: "description must not exceed 2000 characters"}
 	}
 	if body.SystemPrompt != nil && utf8.RuneCountInString(*body.SystemPrompt) > 8000 {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "systemPrompt must not exceed 8000 characters")
-		return
+		return nil, &httputil.PublicError{Status: http.StatusBadRequest, Msg: "systemPrompt must not exceed 8000 characters"}
 	}
 	if body.ChunkSize != nil {
 		cs := *body.ChunkSize
 		if cs < 128 || cs > 4096 {
-			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "chunkSize must be between 128 and 4096")
-			return
+			return nil, &httputil.PublicError{Status: http.StatusBadRequest, Msg: "chunkSize must be between 128 and 4096"}
 		}
 	}
 	if body.ChunkOverlap != nil {
 		co := *body.ChunkOverlap
 		if co < 0 || co > 512 {
-			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "chunkOverlap must be between 0 and 512")
-			return
+			return nil, &httputil.PublicError{Status: http.StatusBadRequest, Msg: "chunkOverlap must be between 0 and 512"}
 		}
 		// Determine the effective chunkSize: use the incoming value if provided,
 		// otherwise fetch the current value from the DB.
@@ -263,24 +269,20 @@ func (h *UpdateHandler) UpdateKB(w http.ResponseWriter, r *http.Request) {
 		} else {
 			existingCS, _, csErr := h.store.GetKBChunkConfig(ctx, id)
 			if csErr != nil {
-				httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to validate chunk configuration")
-				return
+				return nil, &httputil.PublicError{Status: http.StatusInternalServerError, Msg: "failed to validate chunk configuration", Err: csErr}
 			}
 			effectiveChunkSize = existingCS
 		}
 		if effectiveChunkSize > 0 && co >= effectiveChunkSize {
-			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "chunkOverlap must be less than chunkSize")
-			return
+			return nil, &httputil.PublicError{Status: http.StatusBadRequest, Msg: "chunkOverlap must be less than chunkSize"}
 		}
 	}
 
 	if _, err := h.store.UpdateKnowledgeBase(ctx, id, body); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "knowledge base not found")
-			return
+			return nil, &httputil.PublicError{Status: http.StatusNotFound, Msg: "knowledge base not found"}
 		}
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to update knowledge base")
-		return
+		return nil, &httputil.PublicError{Status: http.StatusInternalServerError, Msg: "failed to update knowledge base", Err: err}
 	}
 
 	// The write has committed by now; a failed re-read is reported as a 500
@@ -289,18 +291,16 @@ func (h *UpdateHandler) UpdateKB(w http.ResponseWriter, r *http.Request) {
 	// so the client may simply retry.
 	kb, err := h.store.GetKnowledgeBase(ctx, id, user.ID)
 	if err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("re-read knowledge base after update: %w", err))
-		return
+		return nil, fmt.Errorf("re-read knowledge base after update: %w", err)
 	}
 	if kb == nil {
 		// Deleted between the update and the re-read.
-		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "knowledge base not found")
-		return
+		return nil, &httputil.PublicError{Status: http.StatusNotFound, Msg: "knowledge base not found"}
 	}
 	// Resolved from the re-read row, not from the request's KBAccessResult:
 	// this PATCH may just have changed the flags that result was built from.
 	kb.ResolveCapabilities(user.Role)
-	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, kb)
+	return kb, nil
 }
 
 // ---------------------------------------------------------------------------

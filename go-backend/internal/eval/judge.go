@@ -74,7 +74,7 @@ func (j *Judge) Evaluate(ctx context.Context, q Question, answer string, chunks 
 	if len(q.ExpectedPoints) == 0 {
 		// skip coverage — no ground-truth points authored for this row (W4-R5)
 	} else {
-		c, warnings, err := j.coverage(ctx, q, answer)
+		c, warnings, err := j.Coverage(ctx, q, answer)
 		out.JudgeWarnings = append(out.JudgeWarnings, warnings...)
 		if err != nil {
 			out.JudgeErrors = append(out.JudgeErrors, fmt.Sprintf("coverage: %v", err))
@@ -220,7 +220,7 @@ func (j *Judge) contextPrecision(ctx context.Context, q Question, contents []str
 	return float64(relevantCount) / float64(len(contents)), warnings, nil
 }
 
-// coverage returns the W4-R5 coverage score (covered points / total points)
+// Coverage returns the W4-R5 coverage score (covered points / total points)
 // plus any tolerance warnings, mirroring contextPrecision's shape. An error
 // is returned only when the judge's response is not valid JSON at all; a
 // boolean-count mismatch is tolerated via alignBooleans, same as
@@ -229,7 +229,7 @@ func (j *Judge) contextPrecision(ctx context.Context, q Question, contents []str
 // covered/len(points) would otherwise be 0/0 = NaN, and returning an error
 // rather than a 0.0 keeps such a misuse out of mean_coverage instead of
 // recording "the answer covered nothing".
-func (j *Judge) coverage(ctx context.Context, q Question, answer string) (float64, []string, error) {
+func (j *Judge) Coverage(ctx context.Context, q Question, answer string) (float64, []string, error) {
 	points := q.ExpectedPoints
 	if len(points) == 0 {
 		return 0, nil, fmt.Errorf("no expected points for question %q", q.ID)

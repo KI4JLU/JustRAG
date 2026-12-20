@@ -85,15 +85,27 @@ func NewWebSourceSyncer(pool *pgxpool.Pool, files WebSyncFiles, library WebSyncL
 		finalizer: finalizer, storage: stor, enq: enq, unused: unused,
 		// The same SSRF check and fetcher as adding a page.
 		fetch: func(ctx context.Context, addr string) (*WebPage, error) {
-			if err := validateURL(ctx, addr); err != nil {
-				return nil, fmt.Errorf("address: %w", err)
-			}
-			fc, err := fetchPageForIngest(ctx, f, fetchURLRequest{URL: addr})
-			if err != nil {
-				return nil, err
-			}
-			return &WebPage{Title: fc.Title, Body: fc.Body, MimeType: fc.MimeType, Status: fc.Status}, nil
+			return fetchSyncPage(ctx, f, addr)
 		}}
+}
+
+// fetchSyncPage fetches a stored page again. An error page or a binary file
+// now served at its address is refused as when adding it: a PDF's bytes can
+// pass for extracted text and would replace the page. A page without
+// extractable text is not: one stored as HTML before that was refused keeps
+// syncing, and syncPage never lets HTML replace stored text.
+func fetchSyncPage(ctx context.Context, f *fetcher.Fetcher, addr string) (*WebPage, error) {
+	if err := validateURL(ctx, addr); err != nil {
+		return nil, fmt.Errorf("address: %w", err)
+	}
+	fc, err := fetchPage(ctx, f, fetchURLRequest{URL: addr})
+	if err != nil {
+		return nil, err
+	}
+	if refusal := pageRefusal(fc); refusal != nil && refusal.Code != uploadcheck.CodeNoText {
+		return nil, refusal
+	}
+	return &WebPage{Title: fc.Title, Body: fc.Body, MimeType: fc.MimeType, Status: fc.Status}, nil
 }
 
 // webSyncPage is one topic copy of a source's page.
