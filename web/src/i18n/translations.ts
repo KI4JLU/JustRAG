@@ -6,6 +6,7 @@ import { workflowTranslations } from './translations.workflow';
 import { translatorTranslations } from './translations.translator';
 import { localAccountsTranslations } from './translations.localAccounts';
 import { notificationsTranslations } from './translations.notifications';
+import { transcriptionTranslations } from './translations.transcription';
 import { filesTranslations } from './translations.files';
 
 export type Language = 'en' | 'de';
@@ -3334,6 +3335,8 @@ export const translations = {
     // In-app notifications: bell, page, preferences, copy (translations.notifications.ts)
     ...notificationsTranslations,
 
+    // Transcription view: queue, settings, statuses (translations.transcription.ts)
+    ...transcriptionTranslations,
     // Group feedback and publication: rating, feedback, Veröffentlichung, Freigaben (translations.publication.ts)
     ...publicationTranslations,
     feedbackReason_technical: { de: 'Technisches Problem', en: 'Technical problem' },

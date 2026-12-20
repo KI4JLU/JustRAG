@@ -40,6 +40,7 @@ e2e/.auth/
 !/docs/api-contracts/agent-chat.md
 !/docs/api-contracts/chat-sse-early-open.md
 !/docs/api-contracts/owui-compat.md
+!/docs/api-contracts/transcription.md
 !/docs/api-contracts/translator.md
 !/docs/api-contracts/notifications.md
 !/docs/api-contracts/code-exec.md
