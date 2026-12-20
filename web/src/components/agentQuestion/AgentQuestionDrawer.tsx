@@ -10,7 +10,7 @@ import {
 import { useTheme } from '../../contexts/ThemeContext';
 import { IS_APPLE } from '../../utils/searchShortcut';
 import { readQuestionState, useQuestionState } from './questionDrafts';
-import { isOptionSelected, questionProgress, type FormQuestion } from './questionForm';
+import { isOptionSelected, questionAnnouncementId, questionProgress, type FormQuestion } from './questionForm';
 import type { QuestionAnswering } from './useQuestionAnswering';
 
 const REMARK = [remarkGfm];
@@ -167,6 +167,10 @@ function QuestionCard({ answering, questions }: { answering: QuestionAnswering; 
         </PromptInputDrawerTrigger>
         <PromptInputDrawerDismiss label={t('agentQuestionSkip')} disabled={disabled} onClick={pause.onSkip} />
       </PromptInputDrawerHeader>
+      {/* Read with the answer field, which keeps the focus while the questions change. */}
+      <span id={questionAnnouncementId(pause.id)} className="sr-only" aria-live="polite">
+        {questions.length > 1 ? `${progress.index + 1}/${questions.length}: ${active.question}` : active.question}
+      </span>
       {/* A new question starts at the top, not at the previous one's scroll offset. */}
       <PromptInputDrawerContent key={active.id}>
         <PromptInputDrawerText id={textId} className="[&_p]:m-0 [&_p+p]:mt-2">

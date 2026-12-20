@@ -281,6 +281,8 @@ describe('SourcesSection web source rows', () => {
     expect(screen.getByText('example.org/a')).toBeInTheDocument();
     expect(screen.queryByText('A_9e33e985.md')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'sourceActions example.org/a' }));
+    // One page: the row opens it, there are no details to list.
+    expect(screen.queryByRole('menuitem', { name: 'sourceDetails' })).toBeNull();
     await userEvent.click(screen.getByRole('menuitem', { name: 'webSourceSyncNow' }));
     expect(onSyncWebSourceNow).toHaveBeenCalledWith('web-1');
     await userEvent.click(screen.getByRole('button', { name: 'sourceActions example.org/a' }));

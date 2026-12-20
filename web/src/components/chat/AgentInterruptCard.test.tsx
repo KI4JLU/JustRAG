@@ -9,8 +9,10 @@ const en = (key: string) => translations[key as keyof typeof translations]?.en ?
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: en, language: 'en' }) }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ error: vi.fn() }) }));
 const resume = vi.fn(() => Promise.resolve());
+const pending = { value: false };
 vi.mock('../../chatTurns/context', () => ({
     useChatTurns: () => ({ resume, open: vi.fn(), updateAgentActivity: vi.fn(),
+        subscribeAnswers: () => () => {}, resumePending: () => pending.value, resumed: () => new Promise(() => {}),
         chatAnswers: () => new Map([['turn', { questionId: 'q', runId: 'run' }]]) }),
 }));
 
@@ -26,7 +28,14 @@ const choices = () => (resume.mock.calls[0] as unknown[])[3];
 
 // Oracle: a pause goes on once every request of it is decided; each decision shows on its card at once.
 describe('AgentInterruptCard with several approvals', () => {
-    beforeEach(() => resume.mockClear());
+    beforeEach(() => { resume.mockClear(); pending.value = false; });
+
+    it('takes no decision while a resume sent before this view mounted is pending', () => {
+        pending.value = true;
+        card();
+        fireEvent.click(screen.getAllByRole('button', { name: en('agentAllowChat') })[0]);
+        expect(resume).not.toHaveBeenCalled();
+    });
 
     it('allowing a tool in this chat decides its other open calls too, and goes on', () => {
         card();

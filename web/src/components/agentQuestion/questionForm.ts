@@ -158,3 +158,6 @@ export function carryIntoDraft(draft: string, displaced: string) {
   if (!trimText(draft)) return textToCarry;
   return `${draft.trimEnd()}${DISPLACED_SEPARATOR}${textToCarry}`;
 }
+
+/** The element that names the active question for the answer field (aria-describedby) and announces each new one. */
+export const questionAnnouncementId = (pauseId: string) => `agent-question-${encodeURIComponent(pauseId)}`;

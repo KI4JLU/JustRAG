@@ -1,5 +1,5 @@
 import { Info } from 'lucide-react';
-import { Notice } from '@ki4jlu/design-system';
+import { Alert, AlertDescription } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { KnowledgeBase, Message } from '../../types';
 import { topicReleasedSince } from '../../utils/kbAccess';
@@ -11,5 +11,5 @@ import { topicReleasedSince } from '../../utils/kbAccess';
 export function TopicReleasedNotice({ kb, messages }: { kb: KnowledgeBase | null | undefined; messages: readonly Message[] }) {
   const { t } = useTheme();
   if (!topicReleasedSince(kb, messages.at(-1))) return null;
-  return <Notice tone="info" icon={<Info />} role="status" className="mb-3">{t('topicReleasedAgain')}</Notice>;
+  return <Alert tone="info" icon={<Info />} role="status" className="mb-3"><AlertDescription>{t('topicReleasedAgain')}</AlertDescription></Alert>;
 }
