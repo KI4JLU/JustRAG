@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Info, Sparkles } from 'lucide-react';
-import { Button, Input, Notice, Shimmer } from '@ki4jlu/design-system';
+import { Button, Input, Shimmer, Alert, AlertDescription } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { DEFAULT_NAMES } from '../../../utils/systemNames';
 import {
@@ -134,17 +134,17 @@ function PromptEditor<T extends RoleDraft>({ kbId, topic, language, names, edito
                 </div>
             )}
             {ai.undo !== undefined && (
-                <Notice tone="info" icon={<Check />}>
+                <Alert tone="info" icon={<Check />}><AlertDescription>
                     {t('asstRevised')}{' '}
                     <Button variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={() => setEditor({ ...editor, prompt: ai.undo ?? editor.prompt, ai: idleAi })}>
                         {t('asstUndo')}
                     </Button>
-                </Notice>
+                </AlertDescription></Alert>
             )}
             {(ai.phase === 'unavailable' || ai.phase === 'error') && (
-                <Notice tone="warning" icon={<Info />}>
+                <Alert tone="warning" icon={<Info />}><AlertDescription>
                     {ai.phase === 'unavailable' ? t('asstGenUnavailable') : empty ? t('asstGenFailed') : t('asstReviseFailed')}
-                </Notice>
+                </AlertDescription></Alert>
             )}
             <RolePromptField
                 textareaRef={promptRef}

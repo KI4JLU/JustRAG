@@ -780,6 +780,14 @@ func ChatTopicAgentEnabled(ctx context.Context, r SiteConfigReader) bool {
 	return readBool(ctx, r, "chat_topic_agent_enabled", false)
 }
 
+// ChatTopicAgentQuestionsEnabled switches the topic agent for questions
+// without an attached document ("chat_topic_agent_questions_enabled", global
+// with a per-KB override, default off). Independent of ChatTopicAgentEnabled,
+// which decides alone about turns with a document.
+func ChatTopicAgentQuestionsEnabled(ctx context.Context, r SiteConfigReader) bool {
+	return readBool(ctx, r, "chat_topic_agent_questions_enabled", false)
+}
+
 // ChatTopicAgentInlineKBTokens is the token limit up to which a topic's
 // ready files are inlined whole as the agent's rules ("chat_topic_agent_
 // inline_kb_tokens", global-only). Default 24000, clamped to [0, 200000];

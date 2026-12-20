@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,8 @@ type Model struct {
 	// firstByte and idle bound the silence of a stream (StreamIdleLimit);
 	// idle 0 = no limit.
 	firstByte, idle time.Duration
+	// watch, when set, observes the streams (WatchStreams).
+	watch *StreamWatch
 }
 
 // Option configures a Model.
@@ -113,8 +116,10 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 
 func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*model.LLMResponse, error) bool) {
 	// Stopping early (yield false) must release the producer goroutine.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	watched := m.watch.watch(len(chatReq.Tools) > 0, cancel)
+	defer watched.end()
 	if m.idle > 0 {
 		ctx = ai.WithStreamIdleLimit(ctx, m.firstByte, m.idle)
 	}
@@ -126,7 +131,7 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 		ch, err = m.client.StreamChatCompletion(ctx, chatReq)
 	}
 	if err != nil {
-		yield(nil, err)
+		yield(nil, watched.failure(ctx, err))
 		return
 	}
 	var (
@@ -138,7 +143,7 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 	)
 	for chunk := range ch {
 		if chunk.Err != nil {
-			yield(nil, fmt.Errorf("adkbridge: stream aborted: %w", chunk.Err))
+			yield(nil, fmt.Errorf("adkbridge: stream aborted: %w", watched.failure(ctx, chunk.Err)))
 			return
 		}
 		if chunk.Usage != nil {
@@ -146,6 +151,7 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 		}
 		if r := firstNonEmpty(chunk.ReasoningContent, chunk.Reasoning); r != "" {
 			thought.WriteString(r)
+			watched.addThought(r)
 			if !yield(partial(&genai.Part{Text: r, Thought: true}), nil) {
 				return
 			}
@@ -154,12 +160,17 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 			for _, seg := range filter.Process(chunk.Content) {
 				if seg.Reasoning != "" {
 					thought.WriteString(seg.Reasoning)
+					watched.addThought(seg.Reasoning)
 					if !yield(partial(&genai.Part{Text: seg.Reasoning, Thought: true}), nil) {
 						return
 					}
 				}
 				if seg.Content != "" {
 					text.WriteString(seg.Content)
+					if !watched.addText(seg.Content) {
+						yield(nil, fmt.Errorf("adkbridge: stream aborted: %w", watched.failure(ctx, nil)))
+						return
+					}
 					if !yield(partial(&genai.Part{Text: seg.Content}), nil) {
 						return
 					}
@@ -179,20 +190,32 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 				c.Function.Name = d.Name
 			}
 			c.Function.Arguments += d.Arguments
+			watched.addToolDelta(d)
 		}
 		if chunk.FinishReason != "" {
 			finish = chunk.FinishReason
+			watched.stats.FinishReason = finish
 		}
+	}
+	// A stream that was cut can also just end.
+	if err := watched.failure(ctx, nil); err != nil {
+		yield(nil, fmt.Errorf("adkbridge: stream aborted: %w", err))
+		return
 	}
 	// A tail the filter held back (e.g. a trailing "<") is streamed too:
 	// AG-UI shows only partials once any were streamed.
 	if seg := filter.Flush(); seg.Reasoning != "" {
 		thought.WriteString(seg.Reasoning)
+		watched.addThought(seg.Reasoning)
 		if !yield(partial(&genai.Part{Text: seg.Reasoning, Thought: true}), nil) {
 			return
 		}
 	} else if seg.Content != "" {
 		text.WriteString(seg.Content)
+		if !watched.addText(seg.Content) {
+			yield(nil, fmt.Errorf("adkbridge: stream aborted: %w", watched.failure(ctx, nil)))
+			return
+		}
 		if !yield(partial(&genai.Part{Text: seg.Content}), nil) {
 			return
 		}
@@ -337,7 +360,8 @@ func (m *Model) buildRequest(req *model.LLMRequest) (ai.ChatRequest, error) {
 			}
 		}
 		if cfg.Temperature != nil {
-			t := float64(*cfg.Temperature)
+			// The shortest decimal: 0.3, not 0.30000001192092896.
+			t, _ := strconv.ParseFloat(strconv.FormatFloat(float64(*cfg.Temperature), 'g', -1, 32), 64)
 			out.Temperature = &t
 		}
 		if cfg.MaxOutputTokens > 0 {
