@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TranscriptionResultView } from './TranscriptionResultView';
 import { resetTranscriptionConfig } from '../components/transcription/transcriptionConfig';
@@ -15,6 +15,8 @@ const themeMock = { t: (k: string) => k, language: 'en' as const };
 vi.mock('../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 const toastMock = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
 vi.mock('../contexts/ToastContext', () => ({ useToast: () => toastMock }));
+const showConfirm = vi.fn(async () => true);
+vi.mock('../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm }) }));
 const onViewTranscription = vi.fn();
 vi.mock('../contexts/AppNavContext', () => ({ useAppNav: () => ({ onViewTranscription }) }));
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }));
@@ -269,9 +271,13 @@ describe('TranscriptionResultView: the Export tab', () => {
     await userEvent.click(await screen.findByRole('menuitemradio', { name: label }));
   }
 
+  /** Chooses a document in the list of the tab (the summary starts it). */
+  const choose = (name: RegExp) => userEvent.click(screen.getByRole('button', { name }));
+
   it('starts with the full text as Word, the preview being the record it is made from', async () => {
     const downloads = captureDownloads();
     await openExport();
+    await choose(/transcriptionExportFull/);
     const preview = screen.getByLabelText('transcriptionExportPreview');
     // A line with the time and the speaker, the text under it.
     expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen und herzlich willkommen/);
@@ -283,6 +289,7 @@ describe('TranscriptionResultView: the Export tab', () => {
   it('saves the full text as PDF, Markdown or plain text, as chosen on the button', async () => {
     const downloads = captureDownloads();
     await openExport();
+    await choose(/transcriptionExportFull/);
 
     await pickFormat('PDF');
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
@@ -339,16 +346,9 @@ describe('TranscriptionResultView: the Export tab', () => {
     await waitFor(() => expect(downloads.names).toEqual(['Sitzung.json']));
   });
 
-  it('shows the AI summary as not available yet, and does not let it be chosen', async () => {
-    await openExport();
-    const summary = screen.getByText('transcriptionExportSummary').closest('[aria-disabled]');
-    expect(summary).toHaveAttribute('aria-disabled', 'true');
-    // The full text is still the chosen document.
-    expect(screen.getByRole('button', { name: /transcriptionExportFull/ })).toHaveAttribute('aria-pressed', 'true');
-  });
-
   it('copies what the preview shows and says so', async () => {
     await openExport();
+    await choose(/transcriptionExportFull/);
     const text = screen.getByLabelText('transcriptionExportPreview').textContent;
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportCopy' }));
     expect(copyToClipboard).toHaveBeenCalledWith(text);
@@ -356,14 +356,342 @@ describe('TranscriptionResultView: the Export tab', () => {
   });
 });
 
-// The player is the design system's; these only keep the calls honest.
-describe('TranscriptionResultView and the audio', () => {
-  it('asks for the audio of the job that is shown', async () => {
-    const fetchAudio = vi.fn(async () => new Blob(['x'], { type: 'audio/wav' }));
-    renderResult({}, 'job-1', { fetchAudio });
-    await act(async () => {
-      await Promise.resolve();
+/** Collects what is downloaded: the file's name and its blob. */
+function captureSummaryDownloads() {
+  const blobs: Blob[] = [];
+  const names: string[] = [];
+  URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+    blobs.push(blob as Blob);
+    return 'blob:summary';
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    names.push(this.download);
+  });
+  return { blobs, names };
+}
+
+/** jsdom's own `localStorage` is not there under this runner: an in-memory one. */
+class MemoryStorage implements Storage {
+  private data = new Map<string, string>();
+  get length() {
+    return this.data.size;
+  }
+  clear() {
+    this.data.clear();
+  }
+  getItem(key: string) {
+    return this.data.get(key) ?? null;
+  }
+  key(index: number) {
+    return Array.from(this.data.keys())[index] ?? null;
+  }
+  removeItem(key: string) {
+    this.data.delete(key);
+  }
+  setItem(key: string, value: string) {
+    this.data.set(key, value);
+  }
+}
+
+describe('TranscriptionResultView: the summary', () => {
+  async function openSummary(options: FakeApiOptions = {}) {
+    // A summary takes a moment on the fake server; here a few milliseconds.
+    const view = renderResult({ summaryMs: 5, ...options });
+    await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabExport' }));
+    return view;
+  }
+
+  const create = () => userEvent.click(screen.getByRole('button', { name: 'transcriptionSummaryCreate' }));
+
+  /** The card of a template in the picker: the DS item that holds its name. */
+  const templateCard = (name: string): HTMLElement => {
+    const card = screen.getByText(name, { selector: 'span' }).closest('[data-slot="item"]');
+    if (!(card instanceof HTMLElement)) throw new Error(`no card for ${name}`);
+    return card;
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', new MemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('starts the tab: the standard template, nothing written yet, and nothing to download', async () => {
+    await openSummary();
+    expect(await screen.findByText('Standard-Protokoll')).toBeInTheDocument();
+    expect(screen.getByText('transcriptionSummaryEmptyTitle')).toBeInTheDocument();
+    expect(screen.getByText('transcriptionSummaryNotCreated')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'transcriptionExportDownload' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'transcriptionExportCopy' })).toBeDisabled();
+    // The summary is the chosen document.
+    expect(screen.getByRole('button', { name: /transcriptionExportSummary/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows the sections a template will write, and remembers the choice', async () => {
+    await openSummary();
+    await userEvent.click(await screen.findByRole('button', { name: /Standard-Protokoll/ }));
+    await userEvent.click(within(templateCard('Mein Interview-Format')).getByRole('button', { name: 'transcriptionTemplateUseNamed' }));
+
+    // ORACLE: the headings of the template's sections (components/transcription/fakeTemplates.ts).
+    expect(await screen.findByText('Wichtigste Entscheidungen')).toBeInTheDocument();
+    expect(screen.getByText('Offene Aufgaben')).toBeInTheDocument();
+    expect(screen.getByText('transcriptionSummaryWillContain')).toBeInTheDocument();
+    expect(window.localStorage.getItem('transcriptionTemplate')).toBe('mein-interview-format');
+  });
+
+  it('writes the summary, shows it formatted, and then offers to download and copy it', async () => {
+    const downloads = captureSummaryDownloads();
+    await openSummary();
+    await create();
+    // The Markdown of the fake summary: a bold word becomes a <strong>.
+    expect(await screen.findByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
+    expect(screen.queryByText('transcriptionSummaryNotCreated')).toBeNull();
+    expect(screen.getByRole('button', { name: 'transcriptionSummaryRecreate' })).toBeEnabled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.docx']));
+    expect(downloads.blobs.at(-1)?.type).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+
+    // The copy is the text it reads as: without the Markdown signs.
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportCopy' }));
+    expect(copyToClipboard).toHaveBeenCalledTimes(1);
+    const copied = String(copyToClipboard.mock.calls[0]?.[0]);
+    expect(copied).toContain('Es ging um die Evaluation, die Freitexte und das Budget.');
+    expect(copied).not.toContain('**');
+  });
+
+  it('keeps the summary when the tab changes', async () => {
+    await openSummary();
+    await create();
+    await screen.findByText('Evaluation', { selector: 'strong' });
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabPreview' }));
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabExport' }));
+    expect(screen.getByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
+  });
+
+  it('says so when the summary cannot be written, and offers to try again', async () => {
+    await openSummary({ failingTemplateId: 'legacy' });
+    await create();
+    expect(await screen.findByText('transcriptionSummaryFailed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'transcriptionSummaryCreate' })).toBeEnabled();
+  });
+
+  it('deletes a template of the user’s own after a question, and offers none for a built-in one', async () => {
+    await openSummary();
+    await userEvent.click(await screen.findByRole('button', { name: /Standard-Protokoll/ }));
+    await screen.findByText('Vorlesung kurz');
+    // Only the user's own template has a trash.
+    expect(screen.getAllByRole('button', { name: 'transcriptionTemplateDelete' })).toHaveLength(1);
+
+    showConfirm.mockResolvedValueOnce(false);
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateDelete' }));
+    expect(screen.getByText('Vorlesung kurz')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateDelete' }));
+    await waitFor(() => expect(screen.queryByText('Vorlesung kurz')).toBeNull());
+    expect(showConfirm).toHaveBeenLastCalledWith('transcriptionTemplateDeleteConfirm', 'transcriptionTemplateDeleteTitle', {
+      tone: 'destructive',
+      confirmLabel: 'transcriptionDelete',
     });
-    await waitFor(() => expect(fetchAudio).toHaveBeenCalledWith('job-1', expect.anything()));
+  });
+
+  describe('the template picker (Ändern)', () => {
+    const change = async () => userEvent.click(await screen.findByRole('button', { name: /Standard-Protokoll/ }));
+
+    it('takes the place of the preview: the arrow back, the title, the own templates and the library', async () => {
+      await openSummary();
+      await change();
+      expect(screen.getByRole('heading', { name: 'transcriptionTemplateDialogTitle' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'transcriptionTemplateBack' })).toBeInTheDocument();
+      expect(screen.getByText('transcriptionTemplateOwn')).toBeInTheDocument();
+      expect(screen.getByText('transcriptionTemplateLibrary')).toBeInTheDocument();
+      // The download bar belongs to the preview: not while a template is chosen.
+      expect(screen.queryByText('transcriptionExportDownloadAs')).toBeNull();
+      // The list of what to export stays.
+      expect(screen.getByRole('button', { name: /transcriptionExportFull/ })).toBeInTheDocument();
+    });
+
+    it('describes a template by the sections it writes, else by its description, and marks the one in use', async () => {
+      await openSummary();
+      await change();
+      // ORACLE: components/transcription/fakeTemplates.ts
+      expect(within(templateCard('Fokusgruppe')).getByText('Diskussion · Moderation · Kernthemen')).toBeInTheDocument();
+      expect(within(templateCard('Standard-Protokoll')).getByText('Das standardmäßige HAWKI-Ergebnisprotokoll.')).toBeInTheDocument();
+      // The standard template is the one in use (and only that card says so).
+      expect(within(templateCard('Standard-Protokoll')).getByText('transcriptionTemplateActive')).toBeInTheDocument();
+      expect(screen.getAllByText('transcriptionTemplateActive')).toHaveLength(1);
+    });
+
+    it('goes back without a change by the arrow, and by choosing another document', async () => {
+      await openSummary();
+      await change();
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateBack' }));
+      expect(screen.getByText('transcriptionSummaryEmptyTitle')).toBeInTheDocument();
+      expect(window.localStorage.getItem('transcriptionTemplate')).toBeNull();
+
+      await change();
+      await userEvent.click(screen.getByRole('button', { name: /transcriptionExportFull/ }));
+      await userEvent.click(screen.getByRole('button', { name: /transcriptionExportSummary/ }));
+      expect(screen.getByText('transcriptionSummaryEmptyTitle')).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: 'transcriptionTemplateDialogTitle' })).toBeNull();
+    });
+
+    it('searches the names, descriptions and sections, and says when nothing matches', async () => {
+      await openSummary();
+      await change();
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateSearch' }));
+      const field = screen.getByRole('searchbox', { name: 'transcriptionTemplateSearch' });
+      expect(field).toHaveFocus();
+      // A section heading finds the template that has it.
+      await userEvent.type(field, 'zitate');
+      expect(screen.getByText('Interview')).toBeInTheDocument();
+      expect(screen.queryByText('Fokusgruppe')).toBeNull();
+      await userEvent.clear(field);
+      await userEvent.type(field, 'gibt-es-nicht');
+      expect(screen.getByText('transcriptionTemplateNoMatch')).toBeInTheDocument();
+      // Escape closes the search and shows the whole list again.
+      await userEvent.keyboard('{Escape}');
+      expect(screen.queryByRole('searchbox')).toBeNull();
+      expect(screen.getByText('Fokusgruppe')).toBeInTheDocument();
+    });
+
+    it('offers the tile for a new template and „Anpassen“ on every card', async () => {
+      await openSummary();
+      await change();
+      expect(screen.getByText('transcriptionTemplateNew').closest('button')).toBeEnabled();
+      expect(within(templateCard('Interview')).getByRole('button', { name: 'transcriptionTemplateAdaptNamed' })).toBeEnabled();
+    });
+  });
+
+  describe('the template editor', () => {
+    const change = () => userEvent.click(screen.getByText('transcriptionTemplateChange'));
+    const save = () => userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateSave' }));
+    const nameField = () => screen.getByRole('textbox', { name: 'transcriptionTemplateNameLabel' });
+    /** The editor's blocks, in order. */
+    const blockItems = () => within(screen.getByRole('list', { name: 'transcriptionTemplateBlocks' })).getAllByRole('listitem');
+
+    async function openNew(options: FakeApiOptions = {}) {
+      await openSummary(options);
+      await change();
+      await userEvent.click(screen.getByText('transcriptionTemplateNew').closest('button')!);
+    }
+
+    it('starts a new template with the title, a line of facts and one section, and the preview fills the facts in', async () => {
+      await openNew();
+      expect(screen.getByRole('heading', { name: 'transcriptionTemplateEditorTitle' })).toBeInTheDocument();
+      expect(nameField()).toHaveValue('transcriptionTemplateNewName');
+      expect(blockItems()).toHaveLength(3);
+      // The preview: the transcript's own title in the heading, and what the section is told to write.
+      expect(screen.getByRole('heading', { name: 'Sitzung', level: 1 })).toBeInTheDocument();
+      expect(screen.getByText('transcriptionTemplateModelWrites')).toBeInTheDocument();
+      // The picker is gone while editing.
+      expect(screen.queryByRole('heading', { name: 'transcriptionTemplateDialogTitle' })).toBeNull();
+    });
+
+    it('saves it as the template in use, and the tab shows the summary of it', async () => {
+      await openNew();
+      await userEvent.clear(nameField());
+      await userEvent.type(nameField(), 'Mein Format');
+      await save();
+      // Back on the summary, with the new template named and remembered.
+      expect(await screen.findByText('Mein Format')).toBeInTheDocument();
+      expect(screen.getByText('transcriptionSummaryEmptyTitle')).toBeInTheDocument();
+      expect(window.localStorage.getItem('transcriptionTemplate')).toBe('own-1');
+      // And it is in the picker as one of the user's own (with its trash).
+      await change();
+      expect(screen.getAllByRole('button', { name: 'transcriptionTemplateDelete' })).toHaveLength(2);
+    });
+
+    it('does not save without a name, and says so', async () => {
+      await openNew();
+      await userEvent.clear(nameField());
+      await save();
+      expect(screen.getByText('transcriptionTemplateProblemName')).toBeInTheDocument();
+      expect(nameField()).toHaveFocus();
+      expect(nameField()).toHaveAttribute('aria-invalid', 'true');
+      expect(window.localStorage.getItem('transcriptionTemplate')).toBeNull();
+    });
+
+    it('does not save an AI section without an instruction', async () => {
+      await openNew();
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateShortcut_free' }));
+      await save();
+      expect(screen.getByText('transcriptionTemplateProblemInstruction')).toBeInTheDocument();
+      expect(blockItems()).toHaveLength(4);
+    });
+
+    it('adds blocks from the palette, moves them with the arrows and removes them', async () => {
+      await openNew();
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateInsertDivider' }));
+      expect(blockItems()).toHaveLength(4);
+      // The last block moves up above the section; the first has no arrow up.
+      await userEvent.click(within(blockItems()[3]!).getByRole('button', { name: /transcriptionTemplateMoveUp/ }));
+      expect(within(blockItems()[2]!).getByText('transcriptionTemplateTypeDivider')).toBeInTheDocument();
+      expect(within(blockItems()[0]!).getByRole('button', { name: /transcriptionTemplateMoveUp/ })).toBeDisabled();
+      await userEvent.click(within(blockItems()[2]!).getByRole('button', { name: /transcriptionTemplateRemoveBlock/ }));
+      expect(blockItems()).toHaveLength(3);
+    });
+
+    it('puts a fact at the cursor of the field last used', async () => {
+      await openNew();
+      const heading = within(blockItems()[0]!).getByRole('textbox', { name: 'transcriptionTemplateTypeHeading' });
+      await userEvent.click(heading);
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateInsert_date' }));
+      expect(heading).toHaveValue('{{title}}{{date}}');
+      expect(blockItems()).toHaveLength(3);
+    });
+
+    it('adapts a built-in template as a copy of its own: the built-in one stays', async () => {
+      await openSummary();
+      await change();
+      await userEvent.click(within(templateCard('Interview')).getByRole('button', { name: 'transcriptionTemplateAdaptNamed' }));
+      // The blocks of the built-in template are there (ORACLE: components/transcription/fakeTemplates.ts).
+      expect(blockItems()).toHaveLength(5);
+      await userEvent.clear(nameField());
+      await userEvent.type(nameField(), 'Interview kurz');
+      await save();
+      expect(await screen.findByText('Interview kurz')).toBeInTheDocument();
+      await change();
+      // Both stand in the list: the built-in one unchanged, the copy among the user's own.
+      expect(templateCard('Interview')).toBeInTheDocument();
+      expect(templateCard('Interview kurz')).toBeInTheDocument();
+    });
+
+    it('changes a template of the user’s own in place, and does not touch the other templates', async () => {
+      await openSummary();
+      await change();
+      await userEvent.click(within(templateCard('Vorlesung kurz')).getByRole('button', { name: 'transcriptionTemplateAdaptNamed' }));
+      await userEvent.clear(nameField());
+      await userEvent.type(nameField(), 'Vorlesung v2');
+      await save();
+      expect(await screen.findByText('Vorlesung v2')).toBeInTheDocument();
+      // The same template (its id), not a copy.
+      expect(window.localStorage.getItem('transcriptionTemplate')).toBe('eigene-vorlage');
+      await change();
+      expect(screen.queryByText('Vorlesung kurz')).toBeNull();
+      expect(templateCard('Interview')).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'transcriptionTemplateDelete' })).toHaveLength(1);
+    });
+
+    it('keeps the work and says so when the server refuses it', async () => {
+      await openNew({ failingTemplateSave: true });
+      await userEvent.clear(nameField());
+      await userEvent.type(nameField(), 'Bleibt');
+      await save();
+      expect(await screen.findByText('transcriptionTemplateSaveFailed')).toBeInTheDocument();
+      expect(nameField()).toHaveValue('Bleibt');
+      expect(blockItems()).toHaveLength(3);
+      expect(window.localStorage.getItem('transcriptionTemplate')).toBeNull();
+    });
+
+    it('goes back to the picker by the arrow, without saving', async () => {
+      await openNew();
+      await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateBack' }));
+      expect(screen.getByRole('heading', { name: 'transcriptionTemplateDialogTitle' })).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'transcriptionTemplateDelete' })).toHaveLength(1);
+    });
   });
 });

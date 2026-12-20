@@ -95,6 +95,37 @@ export interface TranscriptionConfig {
   };
 }
 
+/** A block of a summary template, in order: what stands in the summary, or what the model writes. */
+export type TemplateBlock =
+  | { type: 'heading'; level: 1 | 2 | 3; text: string }
+  | { type: 'text'; text: string }
+  | { type: 'divider' }
+  | { type: 'section'; id?: string; heading: string; instruction: string };
+
+/** A summary template: built in (read only) or one of the user's own. */
+export interface Template {
+  id: string;
+  name: string;
+  description: string;
+  builtIn: boolean;
+  structure: TemplateBlock[];
+}
+
+/** What the user sends to make or change a template of their own. */
+export interface TemplateInput {
+  name: string;
+  description: string;
+  structure: TemplateBlock[];
+}
+
+/** What the model wrote for a transcript by a template. */
+export interface Summary {
+  /** The finished summary as Markdown. */
+  markdown: string;
+  templateId: string;
+  generatedAt: string;
+}
+
 export interface JobCreate extends JobSettings {
   /** The group (one transcript) the file belongs to, and its place in it, from 0. */
   groupId: string;
@@ -131,6 +162,16 @@ export interface TranscriptionApi {
     signal?: AbortSignal,
   ): Promise<void>;
   fetchJob(id: string, signal?: AbortSignal): Promise<Job>;
+  /** The summary templates: the built-in ones, then the user's own. */
+  listTemplates(signal?: AbortSignal): Promise<Template[]>;
+  /** One of the user's own; a built-in cannot be deleted. */
+  deleteTemplate(id: string): Promise<void>;
+  /** Makes a template of the user's own; answers with it, id included. */
+  createTemplate(input: TemplateInput, signal?: AbortSignal): Promise<Template>;
+  /** Changes one of the user's own templates (`403` for a built-in one, `404` when gone). */
+  updateTemplate(id: string, input: TemplateInput, signal?: AbortSignal): Promise<Template>;
+  /** Writes a summary of a completed job's transcript by a template; takes a while. */
+  createSummary(jobId: string, templateId: string, signal?: AbortSignal): Promise<Summary>;
   /** The job's audio, for the player; the session's header goes with the request. */
   fetchAudio(id: string, signal?: AbortSignal): Promise<Blob>;
   /** Also answers when the job is gone already. */

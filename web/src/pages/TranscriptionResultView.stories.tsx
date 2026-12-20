@@ -97,6 +97,8 @@ const meta = {
   beforeEach: async () => {
     resetTranscriptionConfig();
     localStorage.setItem('language', 'de');
+    // The chosen summary template is remembered in the browser: each story starts without one.
+    localStorage.removeItem('transcriptionTemplate');
     return () => resetTranscriptionConfig();
   },
   args: { onBack: fn() },
@@ -169,7 +171,8 @@ export const ExportTab: Story = {
   play: async ({ canvas }) => {
     await canvas.findByRole('list', { name: 'Transkript' });
     await userEvent.click(canvas.getByRole('button', { name: 'Export' }));
-    // The full text first, as Word: its preview is the record it is made from.
+    // The summary starts the tab; the full text next, as Word: its preview is the record it is made from.
+    await userEvent.click(canvas.getByRole('button', { name: /Volltext-Transkript/ }));
     const preview = await canvas.findByLabelText('Vorschau', { selector: 'pre' });
     await expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen/);
     await expect(canvas.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeEnabled();
@@ -189,7 +192,28 @@ export const ExportTab: Story = {
     await waitFor(() => expect(preview.textContent).toMatch(/^WEBVTT\n\n00:00:00\.000 --> 00:00:07\.500/));
     await expect(canvas.getByRole('button', { name: 'Als WebVTT herunterladen' })).toBeInTheDocument();
 
-    // The summary is shown, not offered.
-    await expect(canvas.getByText('Zusammenfassung').closest('[aria-disabled]')).toHaveAttribute('aria-disabled', 'true');
+  },
+};
+
+/** The summary: a template, what it will write, then the summary formatted, to download and copy. */
+export const Summary: Story = {
+  play: async ({ canvas }) => {
+    await canvas.findByRole('list', { name: 'Transkript' });
+    await userEvent.click(canvas.getByRole('button', { name: 'Export' }));
+    await expect(await canvas.findByText('Noch keine Zusammenfassung')).toBeInTheDocument();
+    await expect(canvas.getByText('Zusammenfassung noch nicht erstellt')).toBeInTheDocument();
+    await expect(canvas.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeDisabled();
+
+    // Another template: its sections are what will be written.
+    await userEvent.click(await canvas.findByRole('button', { name: /Standard-Protokoll/ }));
+    // „Ändern“ opens the templates in the place of the preview: the card of one and its „Verwenden“.
+    await expect(await canvas.findByRole('heading', { name: 'Vorlage wählen' })).toBeInTheDocument();
+    await userEvent.click(canvas.getByRole('button', { name: 'Vorlage Mein Interview-Format verwenden' }));
+    await expect(await canvas.findByText('Wichtigste Entscheidungen')).toBeInTheDocument();
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Zusammenfassung erstellen' }));
+    // One bold word per section of the template (three sections).
+    await expect(await canvas.findAllByText('Evaluation', { selector: 'strong' }, { timeout: 5000 })).toHaveLength(3);
+    await expect(canvas.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeEnabled();
   },
 };
