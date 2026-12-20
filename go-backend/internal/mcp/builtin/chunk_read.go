@@ -89,6 +89,10 @@ func chunkReadHandler(svc ChunkReader) mcp.ToolHandlerFunc {
 				FileID:   r.FileID,
 				FileName: r.FileName,
 				Content:  r.Content,
+
+				Pages:     vector.PagesFromMetadata(r.Metadata),
+				NodeKind:  r.NodeKind,
+				TreeLevel: r.TreeLevel,
 			})
 		}
 		return out, nil

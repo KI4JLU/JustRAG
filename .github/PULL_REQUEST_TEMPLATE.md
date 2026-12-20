@@ -4,9 +4,12 @@ Brief description of the changes and their purpose.
 
 ## Planning issue
 
-<!-- One line per issue in KI4JLU/Atlas. "Closes" on the last PR of an issue
-closes it once the PR reaches the default branch, also from a stacked PR.
-"Refs" for partial work only moves the board status. Leave out if none. -->
+<!-- Required: the check "Atlas issue link" blocks the merge without it.
+One line per issue in KI4JLU/Atlas: "Closes" on the last PR of an issue (it
+closes the issue once the PR reaches `development`, also from a stacked PR),
+"Refs" for partial work (moves the board status only).
+No issue for this change? Replace the line with: No planning issue: <reason>
+The PR then gets its own card on the board. -->
 
 Closes KI4JLU/Atlas#
 

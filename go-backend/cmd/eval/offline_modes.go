@@ -33,6 +33,11 @@ type offlineFlags struct {
 	pairwiseB   string
 	pairwiseOut string
 	judgeModel  string
+
+	judgeReport    string
+	judgeReportOut string
+	// goldenPath backs --golden, which --judge-report must not be combined with.
+	goldenPath string
 }
 
 // runOfflineMode runs the first requested offline mode and reports whether it
@@ -71,6 +76,18 @@ func runOfflineMode(f offlineFlags) (handled bool, exitCode int) {
 		}
 		if err := runPairwisePoolMode(poolPaths, f.pairwiseOut, os.Stdout); err != nil {
 			slog.Error("--pairwise-pool failed", "error", err)
+			return true, 1
+		}
+		return true, 0
+
+	// Coverage judge over a stored report: reads one report, writes another.
+	case f.judgeReport != "" || f.judgeReportOut != "":
+		if err := validateJudgeReportFlags(f.judgeReport, f.judgeReportOut, f.goldenPath, f.pairwiseA); err != nil {
+			slog.Error("invalid --judge-report invocation", "error", err)
+			return true, 2
+		}
+		if err := runJudgeReportMode(f.judgeReport, f.judgeReportOut, f.judgeModel, os.Stdout); err != nil {
+			slog.Error("--judge-report failed", "error", err)
 			return true, 1
 		}
 		return true, 0

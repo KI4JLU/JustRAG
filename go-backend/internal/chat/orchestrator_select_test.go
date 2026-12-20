@@ -540,3 +540,36 @@ func TestChatPolicyOrchestratorNamesMatchChatConstants(t *testing.T) {
 		t.Errorf("names without a chat.Orchestrator twin = %v, want exactly [plan_execute_dag]", seenWithoutTwin)
 	}
 }
+
+// The topic agent takes what the special routes leave: below corpus table,
+// an applied rule, DRIFT and long-context, above Supervisor, Plan-and-Execute
+// and Agentic, for every query type.
+func TestSelectOrchestratorTopicAgentQuestions(t *testing.T) {
+	plain := func(in *OrchestratorInputs) { in.ComparisonReady, in.IsCorpusQuery = false, false }
+	narrow := func(in *OrchestratorInputs) { plain(in); in.IsGlobalSynthesis = false }
+	for _, tt := range []struct {
+		name   string
+		mutate func(*OrchestratorInputs)
+		policy chatpolicy.OrchestratorPolicy
+		want   Orchestrator
+	}{
+		{name: "comparison first", mutate: func(*OrchestratorInputs) {}, want: OrchComparison},
+		{name: "corpus table first", mutate: func(in *OrchestratorInputs) { in.ComparisonReady = false }, want: OrchCorpusTable},
+		{name: "drift", mutate: plain, want: OrchDrift},
+		{name: "long-context", mutate: func(in *OrchestratorInputs) { plain(in); in.DriftEnabled = false }, want: OrchLongContext},
+		{name: "above supervisor", mutate: narrow, want: OrchTopicAgent},
+		{name: "lookup", mutate: func(in *OrchestratorInputs) { plain(in); in.QueryType = vector.QueryTypeLookup }, want: OrchTopicAgent},
+		{name: "enhance", mutate: func(in *OrchestratorInputs) { plain(in); in.EnhanceRequested = true }, want: OrchTopicAgent},
+		{name: "rule supervisor", mutate: narrow, policy: policyRule(chatpolicy.When{}, "supervisor", chatpolicy.ModeForce), want: OrchSupervisor},
+		{name: "rule standard", mutate: narrow, policy: policyRule(chatpolicy.When{}, "standard", chatpolicy.ModeForce), want: OrchStandard},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := complexBase()
+			in.TopicAgentQuestions = true
+			tt.mutate(&in)
+			if got, _ := SelectOrchestratorWithPolicy(in, tt.policy, chatpolicy.Signals{}, alwaysConfirm); got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

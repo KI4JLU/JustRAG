@@ -331,10 +331,7 @@ func (h *Handler) classifyQuery(ctx context.Context, searchQuery, enhance, kbID,
 // session memory, then the KB prompt body, so the LLM reads identity
 // facts before transient state.
 func (h *Handler) assembleSystemPrompt(ctx context.Context, chatID, kbID, userID, lang, searchQuery string) (context.Context, string) {
-	var kbSystemPrompt string
-	if sp, err := h.store.GetChatSystemPrompt(ctx, kbID, chatID); err == nil && sp != nil {
-		kbSystemPrompt = *sp
-	}
+	kbSystemPrompt := h.rolePrompt(ctx, kbID, chatID)
 
 	if h.sessionMemory != nil && ChatSessionMemoryEnabled(ctx, h.siteConfigReader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
@@ -369,6 +366,15 @@ func (h *Handler) assembleSystemPrompt(ctx context.Context, chatID, kbID, userID
 	}
 
 	return ctx, kbSystemPrompt
+}
+
+// rolePrompt is the KB's system prompt in the role of the chat; "" when there
+// is none or it cannot be read.
+func (h *Handler) rolePrompt(ctx context.Context, kbID, chatID string) string {
+	if sp, err := h.store.GetChatSystemPrompt(ctx, kbID, chatID); err == nil && sp != nil {
+		return *sp
+	}
+	return ""
 }
 
 // recallUserMemory picks between ANN-based RecallSemantic (T1-2) and
@@ -683,6 +689,12 @@ type chatResponseParams struct {
 	topicInline int
 	// topicAgentOut receives the agent's result for the turn log; may be nil.
 	topicAgentOut *topicAgentTurn
+	// normalCtx is the search result as the normal answer reads it, for a
+	// question turn whose agent got no answer (withNormalAnswer); nil elsewhere.
+	normalCtx *ChatContext
+	// checks is what the post-response tasks of a topic-agent question turn
+	// judge and judge by; nil elsewhere.
+	checks *answerChecks
 }
 
 // handleTransformFollowUp answers a transform follow-up ("kannst du das als
@@ -842,12 +854,39 @@ func (h *Handler) runResponsePostTasks(ctx context.Context, p chatResponseParams
 		followUps, verification := h.runLibraryPostResponseTasks(ctx, p.userMessage, answer, p.lang, aiMsgID, p.chatCtx.Sources)
 		return followUps, verification, ""
 	}
-	return h.runPostResponseTasks(ctx, p.userMessage, answer, p.chatCtx.Context, p.kbID, p.lang, aiMsgID, p.chatCtx.Sources, emit, p.chatCtx.TabularTrace)
+	contextText := p.chatCtx.Context
+	if p.checks != nil {
+		answer, contextText = p.checks.answer, p.checks.evidence
+		// For the refine gate; runPostResponseTasks keeps the values of ctx,
+		// sync and async.
+		ctx = context.WithValue(ctx, answerChecksKey{}, p.checks)
+	}
+	return h.runPostResponseTasks(ctx, p.userMessage, answer, contextText, p.kbID, p.lang, aiMsgID, p.chatCtx.Sources, emit, p.chatCtx.TabularTrace)
 }
 
 // writeStreamingResponse attaches a request-bound HTTP stream for library chat.
 func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWriter, p chatResponseParams) {
 	_ = h.executeStreamingAnswer(ctx, &chatStream{w: w}, p)
+}
+
+// withNormalAnswer is the topic-agent question turn p as a normal turn: the
+// same first search, without the agent.
+func (p chatResponseParams) withNormalAnswer() chatResponseParams {
+	p.topicAgentOut.answeredNormally = true
+	cc := *p.normalCtx
+	cc.Sources = p.chatCtx.Sources // the same ones, with their dates
+	p.chatCtx, p.normalCtx = &cc, nil
+	p.agentMode, p.topicAgent, p.topicAgentOut = "", nil, nil
+	return p
+}
+
+// sourceNumbers is the set of the sources' citation numbers.
+func sourceNumbers(sources []ChatSource) map[int]bool {
+	out := make(map[int]bool, len(sources))
+	for _, s := range sources {
+		out[s.Index] = true
+	}
+	return out
 }
 
 // executeStreamingAnswer shares answer generation, the guard, persistence
@@ -856,7 +895,10 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 // A topic-agent turn (p.topicAgent) whose agent cannot be built returns an
 // error wrapping errTopicAgentNotStarted having written nothing (no frame,
 // no [DONE]), so the caller can answer on the standard path. Once the agent
-// started, every failure ends the turn like a failed stream.
+// started, every failure ends the turn like a failed stream, except on a
+// question turn without an answer (errTopicAgentEmpty: the model stayed empty
+// or a call failed before its text was shown): that one gets the normal answer
+// from the first search.
 func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream, p chatResponseParams) (err error) {
 	stream.start(ctx)
 	defer func() {
@@ -930,6 +972,69 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		func(s string) { ttft.mark(); stream.emit(ctx, map[string]string{"content": s}) },
 		func(s string) { ttft.mark(); stream.emit(ctx, map[string]string{"reasoning": s}) },
 	)
+	answerModel := h.answerModel(ctx, p.kbID)
+	var agentRes topicAgentResult
+	fellBack := false // the normal answer takes the place of the agent's
+	answerAt := 0     // where that answer begins in responseBuf, after a preamble
+	if p.topicAgent != nil {
+		// The time limit of an async turn is the runner's. A normal answer in
+		// place of the agent's gets what is left.
+		if stream.async == nil {
+			var cancel context.CancelFunc
+			genCtx, cancel = context.WithTimeout(genCtx, h.topicAgentTimeLimit(ctx))
+			defer cancel()
+		}
+		var aerr error
+		agentRes, aerr = h.streamTopicAgentAnswer(ctx, genCtx, stream, p, systemPrompt, openTurn, streamEmit)
+		if aerr != nil && !guard.tripped() {
+			if cerr := ctx.Err(); cerr != nil {
+				// The turn was cancelled (client gone, async cancel): end
+				// it, do not answer it again on the standard path.
+				return stream.fail(ctx, "AI stream interrupted", cerr)
+			}
+			if errors.Is(aerr, errTopicAgentNotStarted) {
+				return aerr // nothing written yet
+			}
+			if !errors.Is(aerr, errTopicAgentEmpty) || p.normalCtx == nil {
+				logctx.From(ctx).Error("chat.send: run topic agent", "error", aerr, "chat_id", p.chatID, "kb_id", p.kbID)
+				return stream.fail(ctx, "failed to run AI stream", aerr)
+			}
+			logctx.From(ctx).Warn("chat.topic_agent.normal_answer", "error", aerr, "chat_id", p.chatID, "kb_id", p.kbID)
+			p, fellBack = p.withNormalAnswer(), true
+			systemPrompt = p.chatCtx.SystemPrompt
+			first, idle := h.topicAgent.silenceLimits()
+			genCtx = ai.WithStreamIdleLimit(genCtx, first, idle)
+			if len(agentRes.Sources) > 0 {
+				// The client has the agent's sources, too; this answer cites
+				// only the first search's.
+				stream.emit(ctx, map[string]any{"sources": sources})
+				agentRes = topicAgentResult{}
+			}
+			if preamble := responseBuf.String(); preamble != "" {
+				// It stays, a blank line before the answer, but cites no
+				// source that this answer does not have.
+				kept := stripCitationMarkersExcept(preamble, sourceNumbers(p.chatCtx.Sources))
+				if kept != preamble {
+					responseBuf.Reset()
+					responseBuf.WriteString(kept)
+					guard.sentBytes = len(kept)
+					stream.emit(ctx, map[string]string{"replaceText": kept})
+				}
+				if strings.TrimSpace(kept) != "" {
+					streamEmit(ai.StreamEvent{Content: "\n\n"})
+				}
+				answerAt = responseBuf.Len()
+			}
+		}
+		// Retrieved chunks the agent cited from join the sources after the
+		// turn's own (topicAgentRun.numberChunks numbered them so).
+		if len(agentRes.Sources) > 0 {
+			enrichSourceDates(ctx, h.fileDates, agentRes.Sources)
+			p.chatCtx.Sources = append(p.chatCtx.Sources, agentRes.Sources...)
+			sources = p.wireSources()
+			stream.emit(ctx, map[string]any{"sources": sources})
+		}
+	}
 	// A library turn never gets answer-time tools (P3-R5): every catalog tool
 	// is KB-scoped, and kbID is "" there; answerToolsForTurn enforces it.
 	// answerToolsForTurn resolves the base catalog (admin flag and/or the
@@ -954,32 +1059,9 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	// tool loop with zero tools would be pointless scaffolding, so that case
 	// falls through to the plain streaming answer below instead.
 	runAnswerTools := shouldRunAnswerToolsLoop(useAnswerTools, catalog)
-	answerModel := h.answerModel(ctx, p.kbID)
-	var agentRes topicAgentResult
-	if p.topicAgent != nil {
-		var aerr error
-		agentRes, aerr = h.streamTopicAgentAnswer(ctx, genCtx, stream, p, systemPrompt, openTurn, streamEmit)
-		if aerr != nil && !guard.tripped() {
-			if cerr := ctx.Err(); cerr != nil {
-				// The turn was cancelled (client gone, async cancel): end
-				// it, do not answer it again on the standard path.
-				return stream.fail(ctx, "AI stream interrupted", cerr)
-			}
-			if errors.Is(aerr, errTopicAgentNotStarted) {
-				return aerr // nothing written yet
-			}
-			logctx.From(ctx).Error("chat.send: run topic agent", "error", aerr, "chat_id", p.chatID, "kb_id", p.kbID)
-			return stream.fail(ctx, "failed to run AI stream", aerr)
-		}
-		// Retrieved chunks the agent cited from join the sources after the
-		// turn's own (topicAgentRun.numberChunks numbered them so).
-		if len(agentRes.Sources) > 0 {
-			enrichSourceDates(ctx, h.fileDates, agentRes.Sources)
-			p.chatCtx.Sources = append(p.chatCtx.Sources, agentRes.Sources...)
-			sources = p.wireSources()
-			stream.emit(ctx, map[string]any{"sources": sources})
-		}
-	} else if runAnswerTools {
+	switch {
+	case p.topicAgent != nil: // answered above
+	case runAnswerTools:
 		answerTrace := answerToolSteps(func(pl map[string]any) { stream.emit(ctx, pl) })
 		shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, answerTools.systemPrompt(systemPrompt), p.history, p.userMessage)
 		err := RunAnswerWithTools(genCtx, AnswerToolsParams{
@@ -1002,7 +1084,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 			logctx.From(ctx).Error("chat.send: run answer-tools", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
 			return stream.fail(ctx, "failed to run AI stream", err)
 		}
-	} else {
+	default:
 		shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, systemPrompt, p.history, p.userMessage)
 		events, err := ai.StreamCompletionWithHistory(genCtx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel, ChatAnswerTemperature(ctx, h.siteConfigReader))
 		if err != nil {
@@ -1031,6 +1113,18 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 			return stream.fail(ctx, "AI stream interrupted", streamErr)
 		}
 	}
+	// The event that reports an expired context can get lost with it, and the
+	// fallback has a deadline that ctx does not have: half an answer must not
+	// pass for a whole one.
+	if fellBack && !guard.tripped() && genCtx.Err() != nil {
+		logctx.From(ctx).Error("chat.send: normal answer out of time", "chat_id", p.chatID, "kb_id", p.kbID)
+		return stream.fail(ctx, "AI stream interrupted", genCtx.Err())
+	}
+	// A preamble alone, or nothing at all, is no answer.
+	if fellBack && !guard.tripped() && strings.TrimSpace(responseBuf.String()[answerAt:]) == "" {
+		logctx.From(ctx).Error("chat.send: normal answer is empty, too", "chat_id", p.chatID, "kb_id", p.kbID)
+		return stream.fail(ctx, "failed to run AI stream", errors.New("empty answer"))
+	}
 
 	fullResponse := responseBuf.String()
 	if guard.tripped() {
@@ -1051,7 +1145,11 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	}
 	var answerFiles []string // written by the topic agent's code
 	if p.topicAgent != nil {
-		fullResponse, answerFiles = h.finishTopicAgentAnswer(ctx, stream, p, fullResponse, agentRes)
+		answer := fullResponse
+		fullResponse, answerFiles = h.finishTopicAgentAnswer(ctx, stream, p, answer, agentRes)
+		if p.topicAgent.Questions {
+			p.checks = newAnswerChecks(ctx, p, answer, agentRes, fullResponse != answer)
+		}
 	}
 
 	toolCallsThisTurn := 0
