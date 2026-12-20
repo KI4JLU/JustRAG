@@ -113,7 +113,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const index = useMemo(() => topicIndex(kbs, user?.role, user?.id), [kbs, user?.role, user?.id]);
     const canPreviewIn = useCallback((kbId: string) => index.get(kbId)?.canPreview === true, [index]);
     const library = useLibraryPreview({ canPreviewIn });
-    const synced = useSourcePreview({ files, openPreview: library.openPreview, openKbFile: library.openKbFile });
+    const synced = useSourcePreview({ files, openPreview: library.openPreview, openKbFile: library.openKbFile, websitePreview: library.website });
     // One preview at a time: opening one drops the other and its load in flight.
     const { cancel: cancelLibrary, openPreview: openLibrary } = library;
     const { cancel: cancelSource, openSource: openSynced } = synced;

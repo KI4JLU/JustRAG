@@ -69,6 +69,9 @@ const (
 	CodeNoText = "no_text"
 	// CodeParseTimeout: reading the file took longer than the server allows.
 	CodeParseTimeout = "parse_timeout"
+	// CodePageUnreachable: a web page could not be loaded (bad address, no
+	// answer, or an error status).
+	CodePageUnreachable = "page_unreachable"
 )
 
 // Error is a validation failure carrying the exact HTTP status + message the

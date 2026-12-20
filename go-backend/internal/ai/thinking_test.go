@@ -115,6 +115,18 @@ func TestFastTierTasksTurnThinkingOff(t *testing.T) {
 		{"conversation condense (capped helper)", func(r *ConfigResolver) {
 			_, _ = GenerateCompletionCapped(ctx, r, "u", "s", "", "", 64, "condense")
 		}, true},
+		{"hypothetical answer for the search", func(r *ConfigResolver) {
+			_, _ = GenerateHypotheticalAnswer(ctx, r, "q", "", "de")
+		}, true},
+		{"alternative wordings for the search", func(r *ConfigResolver) {
+			_, _ = GenerateMultiQueries(ctx, r, "q", "", "de")
+		}, true},
+		{"step-back query for the search", func(r *ConfigResolver) {
+			_, _ = GenerateStepBackQuery(ctx, r, "q", "", "de")
+		}, true},
+		{"correction of flagged claims", func(r *ConfigResolver) {
+			_, _ = RefineFlaggedClaims(ctx, r, "q", "answer", "src", []FlaggedClaim{{ClaimText: "c", Reason: "r"}}, prompts.RefineModeSurgical, "", "de", "")
+		}, true},
 		{"query rewriting is left to think", func(r *ConfigResolver) {
 			_, _ = RewriteQuery(ctx, r, "q", "", "de")
 		}, false},
