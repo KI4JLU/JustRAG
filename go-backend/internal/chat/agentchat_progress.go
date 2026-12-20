@@ -46,9 +46,9 @@ const (
 	continueInstruction   = " Tell the user that they can ask you to go on from here."
 )
 
-// repeatGuard notices a call that is made again and again with the same input
+// toolRepeatGuard notices a call that is made again and again with the same input
 // and the same result. The zero value is ready; it is safe for concurrent use.
-type repeatGuard struct {
+type toolRepeatGuard struct {
 	mu    sync.Mutex
 	seq   int
 	calls map[string]*repeatedCall
@@ -73,7 +73,7 @@ func repeatKey(name string, args map[string]any) string {
 }
 
 // refuse reports whether the call must not run.
-func (g *repeatGuard) refuse(name string, args map[string]any) bool {
+func (g *toolRepeatGuard) refuse(name string, args map[string]any) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	c := g.calls[repeatKey(name, args)]
@@ -89,7 +89,7 @@ func (g *repeatGuard) refuse(name string, args map[string]any) bool {
 
 // ran records a call that ran and returns how often in a row it has now
 // returned this result.
-func (g *repeatGuard) ran(name string, args, result map[string]any, err error) int {
+func (g *toolRepeatGuard) ran(name string, args, result map[string]any, err error) int {
 	raw, _ := json.Marshal(result)
 	if err != nil {
 		raw = []byte(err.Error())
@@ -113,14 +113,14 @@ func (g *repeatGuard) ran(name string, args, result map[string]any, err error) i
 
 // capped records a round in which the model asked for tools past their cap; a
 // model that does so again and again gets no further either.
-func (g *repeatGuard) capped() {
+func (g *toolRepeatGuard) capped() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.capRounds++
 	g.stop = g.stop || g.capRounds >= repeatStop
 }
 
-func (g *repeatGuard) stopped() bool {
+func (g *toolRepeatGuard) stopped() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.stop

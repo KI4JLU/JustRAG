@@ -633,78 +633,81 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, err := h.store.GetFileByID(r.Context(), fileID)
-	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Internal Server Error")
+	if err := h.DeleteSource(r.Context(), user, fileID); err != nil {
+		httputil.WriteServiceErrorCtx(r.Context(), w, err)
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// DeleteSource is Delete without HTTP: it checks that user may manage the
+// sources of the file's KB and deletes the file. It does not know about a role
+// preview, which must be refused before the call. A refusal is a
+// *httputil.PublicError.
+func (h *Handler) DeleteSource(ctx context.Context, user *auth.Claims, fileID string) error {
+	file, err := h.store.GetFileByID(ctx, fileID)
+	if err != nil {
+		return &httputil.PublicError{Status: http.StatusInternalServerError, Msg: "Internal Server Error", Err: err}
 	}
 	if file == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "File not found")
-		return
+		return &httputil.PublicError{Status: http.StatusNotFound, Msg: "File not found"}
 	}
 
-	kb, err := h.store.GetKBByID(r.Context(), file.KbID)
+	kb, err := h.store.GetKBByID(ctx, file.KbID)
 	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Internal Server Error")
-		return
+		return &httputil.PublicError{Status: http.StatusInternalServerError, Msg: "Internal Server Error", Err: err}
 	}
 	if kb == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "Knowledge base not found")
-		return
+		return &httputil.PublicError{Status: http.StatusNotFound, Msg: "Knowledge base not found"}
 	}
 
-	ok, err := h.canManage(r.Context(), kb, user)
+	ok, err := h.canManage(ctx, kb, user)
 	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Internal Server Error")
-		return
+		return &httputil.PublicError{Status: http.StatusInternalServerError, Msg: "Internal Server Error", Err: err}
 	}
 	if !ok {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusForbidden, "Access denied")
-		return
+		return &httputil.PublicError{Status: http.StatusForbidden, Msg: "Access denied"}
 	}
 
 	// Production path: the shared cascade cleanup (chunks, parents, HyPE,
 	// tabular, guarded blob delete, row, KG hook, query cache).
 	if h.fileDeleter != nil {
-		if err := h.fileDeleter.DeleteFiles(r.Context(), []string{fileID}); err != nil {
-			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Failed to delete file record")
-			return
+		if err := h.fileDeleter.DeleteFiles(ctx, []string{fileID}); err != nil {
+			return &httputil.PublicError{Status: http.StatusInternalServerError, Msg: "Failed to delete file record", Err: err}
 		}
-		w.WriteHeader(http.StatusNoContent)
-		return
+		return nil
 	}
 
 	// Delete vector chunks across every existing chunk table (best effort).
-	_ = h.chunkService.DeleteChunksByFileIDAllDims(r.Context(), fileID)
+	_ = h.chunkService.DeleteChunksByFileIDAllDims(ctx, fileID)
 
 	// Delete from storage (best effort — file may already be absent).
 	if file.StoragePath != nil && *file.StoragePath != "" {
-		_ = h.storage.DeleteFile(r.Context(), *file.StoragePath)
+		_ = h.storage.DeleteFile(ctx, *file.StoragePath)
 	}
 
 	// Drop the file's materialised spreadsheet tables BEFORE the files row
 	// goes: the tabular_catalog row keyed on this file id is the only way
 	// to find them again (C1/R20).
-	h.dropTabularTables(r.Context(), fileID)
+	h.dropTabularTables(ctx, fileID)
 
 	// Delete the DB record.
-	if err := h.store.DeleteFileRecord(r.Context(), fileID); err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Failed to delete file record")
-		return
+	if err := h.store.DeleteFileRecord(ctx, fileID); err != nil {
+		return &httputil.PublicError{Status: http.StatusInternalServerError, Msg: "Failed to delete file record", Err: err}
 	}
 
 	// Nuke any cached SearchResults that may reference this file's chunks.
 	// Fire-and-forget — the cache is best-effort and the TTL fallback
 	// corrects any missed invalidation within ~24h.
-	h.invalidateQueryCache(r.Context(), file.KbID, "file_deleted")
+	h.invalidateQueryCache(ctx, file.KbID, "file_deleted")
 
 	// Remove this file's KG contribution (precise per-file GC) and push a
 	// graph_changed event so any open mindmap re-fetches. Best-effort.
 	if h.kgEvents != nil {
-		h.kgEvents.OnFileDeleted(r.Context(), file.KbID, fileID)
+		h.kgEvents.OnFileDeleted(ctx, file.KbID, fileID)
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // Upload handles POST /api/kb/{id}/files.
