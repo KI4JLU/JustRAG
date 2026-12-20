@@ -119,6 +119,9 @@ describe('GlossaryDialog — the list', () => {
     expect(badge('g-a')).toHaveTextContent('kbRoleAdmin');
     expect(badge('g-a')?.querySelector('svg.lucide-shield')).not.toBeNull();
     expect(badge('g-a')?.querySelector('svg.lucide-crown')).toBeNull();
+    // The crown is decorative; a screen reader hears the ownership instead.
+    expect(badge('g-o')).toHaveTextContent('kbRoleOwnerSr');
+    expect(badge('g-a')).not.toHaveTextContent('kbRoleOwnerSr');
   });
 
   it('offers a viewer to read, never to edit, share or delete', () => {

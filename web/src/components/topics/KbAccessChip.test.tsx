@@ -33,7 +33,7 @@ describe('KbAccessChip for a superadmin', () => {
     const chip = screen.getByRole('button', { name: new RegExp(`${DE.kbRoleView} · ${DE.kbAccessQualifierSuperadmin}`) });
     expect(chip).not.toHaveTextContent(DE.kbRoleOwner);
     await userEvent.click(chip);
-    expect(screen.getByText(DE.rrTipAlwaysAll)).toBeInTheDocument();
+    expect(screen.getByText(DE.rrRoleAdminTipLead)).toBeInTheDocument();
     expect(screen.getByText(DE.kbPreviewAs)).toBeInTheDocument();
     expect(screen.getByText(new RegExp(DE.kbAccessOriginSuperadmin))).toBeInTheDocument();
     expect(screen.queryByText(new RegExp(DE.kbAccessAskForMore))).toBeNull();

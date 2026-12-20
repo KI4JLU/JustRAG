@@ -125,6 +125,8 @@ describe('notificationCopy', () => {
     const away = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'admin', previousRole: 'owner' } }), en);
     expect(away.title).toBe('Ownership of "X" was transferred to someone else');
     expect(away.body).toBe('You keep the “Manage” role.');
+    const note = notificationCopy(n({ type: 'feedback_resolved', kbId: 'kb1', data: { kbTitle: 'Plone', note: 'Thanks!' } }), en);
+    expect(note.body).toBe('“Thanks!”');
   });
 
   it('kb_removed: who removed you, no action (the topic is out of reach)', () => {

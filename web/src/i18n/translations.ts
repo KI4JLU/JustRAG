@@ -1275,6 +1275,8 @@ export const translations = {
     kbRoleEdit: { de: 'Bearbeiten', en: 'Edit' },
     kbRoleAdmin: { de: 'Verwalten', en: 'Manage' },
     kbRoleOwner: { de: 'Verwalten', en: 'Manage' },
+    // Read by screen readers after the owner's „Verwalten“, which the crown icon alone tells apart.
+    kbRoleOwnerSr: { de: '(hat den Besitz)', en: '(holds ownership)' },
     // A superadmin on a topic they hold no role in: the label instead of a role name.
     kbRoleSuperadmin: { de: 'Superadmin', en: 'Superadmin' },
     // The caller's own Berechtigung on a topic (chip in the topic bar) and
@@ -1299,7 +1301,7 @@ export const translations = {
     kbAccessAskForMore: { de: 'Für mehr Rechte wende dich an diese Person.', en: 'For more rights, contact this person.' },
     kbAccessOriginCreated: { de: 'Du hast dieses Thema erstellt.', en: 'You created this topic.' },
     kbAccessOriginPublic: { de: 'Öffentliches Thema: Alle Angemeldeten haben hier die Rolle „Lesen“. Niemand hat dich eigens eingeladen.', en: 'Public topic: everyone signed in has the “Read” role here. Nobody invited you in particular.' },
-    kbAccessOriginSystemAdmin: { de: 'Mit der Systemrolle Admin hast du in öffentlichen Themen die Rolle „Verwalten“, ohne Mitglied zu sein.', en: 'With the Admin system role you have the “Manage” role in public topics without being a member.' },
+    kbAccessOriginSystemAdmin: { de: 'Mit der Systemrolle Admin hast du in öffentlichen und geteilten Themen die Rolle „Verwalten“ – eine Mitgliedschaft brauchst du dafür nicht.', en: 'With the Admin system role you have the “Manage” role in public and shared topics – no membership needed.' },
     kbAccessOriginSuperadmin: { de: 'Als Superadmin hast du in jedem Thema alle Rechte.', en: 'As a superadmin you have every right in every topic.' },
     kbAccessOriginPreview: { de: 'Die Rechte stammen aus den Berechtigungen des Themas.', en: 'The rights come from the topic’s access settings.' },
     kbAccessQualifierPublic: { de: 'öffentlich', en: 'public' },
@@ -1800,7 +1802,7 @@ export const translations = {
     colSize: { de: 'Größe', en: 'Size' },
     kbActionPublishLive: { de: 'Veröffentlichen', en: 'Publish' },
     kbStagedBadge: { de: 'Nicht live', en: 'Not live' },
-    kbStagedHint: { de: 'Öffentlich, aber noch nicht freigeschaltet: sichtbar nur für Personen mit der Rolle „Verwalten“ und Systemadmins.', en: 'Public, but not live yet: visible only to people with the “Manage” role and system admins.' },
+    kbStagedHint: { de: 'Öffentlich, aber noch nicht freigeschaltet: sichtbar nur für Mitglieder des Themas und Systemadmins.', en: 'Public, but not live yet: visible only to the topic’s members and system admins.' },
     colChats: { de: 'Chats', en: 'Chats' },
     colCreated: { de: 'Erstellt', en: 'Created' },
     colOldestContent: { de: 'Ältester Inhalt', en: 'Oldest content' },
@@ -1860,8 +1862,8 @@ export const translations = {
         en: 'Once it is published, EVERY authenticated user will be able to read this topic.',
     },
     kbPublishStagedNote: {
-        de: 'Es geht dabei noch nicht live: bis du es im Tab „Globale Themen“ veröffentlichst, sehen es nur Personen mit der Rolle „Verwalten“ und Systemadmins.',
-        en: 'It does not go live yet: until you publish it in the “Global Topics” tab, only people with the “Manage” role and system admins can see it.',
+        de: 'Es geht dabei noch nicht live: bis du es im Tab „Globale Themen“ veröffentlichst, sehen es nur Mitglieder des Themas und Systemadmins.',
+        en: 'It does not go live yet: until you publish it in the “Global Topics” tab, only the topic’s members and system admins can see it.',
     },
     kbPublishOwnerNote: {
         de: 'Öffentliche Themen besitzt niemand – wer das Thema bisher besaß, behält die Rolle „Verwalten“.',

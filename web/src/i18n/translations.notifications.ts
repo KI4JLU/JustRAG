@@ -239,6 +239,8 @@ export const notificationsTranslations = {
     notifFeedbackReceivedBody: { de: 'Sieh sie dir in den Thema-Einstellungen unter „Feedback“ an.', en: 'See it in the topic settings under “Feedback”.' },
     notifActionOpenFeedback: { de: 'Feedback ansehen', en: 'View feedback' },
     notifFeedbackResolvedTitle: { de: 'Deine Rückmeldung zu „{kb}“ wurde bearbeitet', en: 'Your feedback on “{kb}” was handled' },
+    // A quoted text (a chat title, an owner's note) as the body.
+    notifQuoted: { de: '„{text}“', en: '“{text}”' },
     notifFeedbackResolvedBody: { de: 'Danke für den Hinweis.', en: 'Thank you for pointing it out.' },
     notifRatingRequestedTitle: { de: 'Wie hilfreich ist „{kb}“?', en: 'How helpful is “{kb}”?' },
     notifRatingRequestedBody: { de: 'Die Verantwortlichen bitten dich um eine Bewertung. Sie bleibt anonym.', en: 'The topic’s owners ask you to rate it. Your rating stays anonymous.' },

@@ -260,6 +260,7 @@ function GlossaryRow({
           <Badge tone="neutral" className="shrink-0" data-role={glossary.role}>
             <RoleIcon size={10} aria-hidden="true" />
             {t(GLOSSARY_ROLE_LABEL_KEY[glossary.role])}
+            {glossary.role === 'owner' && <span className="sr-only">{t('kbRoleOwnerSr')}</span>}
           </Badge>
         </span>
       }

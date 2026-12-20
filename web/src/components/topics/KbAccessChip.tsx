@@ -119,7 +119,7 @@ export function KbAccessChip({ kb }: KbAccessChipProps) {
           {fullRights ? (
             <p className="m-0 flex items-start gap-2 text-sm text-on-surface">
               <Check className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
-              {t('rrTipAlwaysAll')}
+              {t('rrRoleAdminTipLead')}
             </p>
           ) : kb.capabilities && <RightsList caps={kb.capabilities} />}
           <p className="m-0 text-xs text-on-surface-variant">

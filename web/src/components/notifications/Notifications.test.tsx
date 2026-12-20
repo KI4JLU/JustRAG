@@ -354,7 +354,7 @@ describe('NotificationsView', () => {
     expect(screen.getByRole('heading', { level: 3, name: `${DE.notifUnread}: „Thema a“ wurde aktualisiert` })).toBeInTheDocument();
   });
 
-  it('says when „load more“ failed and retries from the same place', async () => {
+  it('says when "load more" failed and retries from the same place', async () => {
     api.fetchNotifications.mockImplementation((q: { before?: string; limit: number }) => (q.before
       ? Promise.reject(new Error('offline'))
       : Promise.resolve(page([item('a')], q.limit === 1 ? {} : { nextCursor: 'c1' }))));
@@ -473,7 +473,7 @@ describe('NotificationPreferencesSection', () => {
     preferences: [{ type: 'kb_shared', delivery: 'email' }, { type: 'kb_updated', delivery: 'off' }],
   });
 
-  it('hides E-Mail without e-mail on the server and shows a stored „email“ as In-App', async () => {
+  it('hides E-Mail without e-mail on the server and shows a stored "email" as In-App', async () => {
     api.fetchNotificationPreferences.mockResolvedValue(prefs(false));
     render(<NotificationPreferencesSection />);
     expect(await screen.findByText(DE.notifPrefsEmailUnavailable)).toBeInTheDocument();
