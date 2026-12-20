@@ -3,7 +3,7 @@ import { PromptInputAdaptiveTextarea, PromptInputButton, PromptInputSubmit } fro
 import { ChevronLeft } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useQuestionCustomText, useQuestionIndex, useQuestionState } from './questionDrafts';
-import { questionProgress } from './questionForm';
+import { questionAnnouncementId, questionProgress } from './questionForm';
 import { ANSWER_FIELD_ATTR } from './AgentQuestionDrawer';
 import type { QuestionAnswering } from './useQuestionAnswering';
 
@@ -21,6 +21,7 @@ export function QuestionAnswerTextarea({ answering, ...props }: { answering: Que
   const value = useQuestionCustomText(question.id, active?.id);
   return <PromptInputAdaptiveTextarea {...props} {...{ [ANSWER_FIELD_ATTR]: '' }} value={value}
     disabled={props.disabled || question.busy || !active} placeholder={t('agentQuestionOwnAnswer')} aria-label={t('agentQuestionOwnAnswer')}
+    aria-describedby={active ? questionAnnouncementId(question.id) : undefined}
     onChange={event => { if (active) setCustom(active.id, event.target.value); }}
     // The chat draft's files are not the answer's: Backspace in an empty answer removes none, a pasted file is not attached.
     onKeyDown={event => { if (event.key === 'Backspace' && !event.currentTarget.value) event.preventDefault(); }}

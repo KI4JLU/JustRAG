@@ -349,3 +349,51 @@ it('keeps output aliases through terminal reconciliation with deduplicated messa
   }));
   unsubscribe();
 });
+
+// The oracle is the view that came back: it shares the pending resume's outcome, never posts a second one.
+describe('agent resume', () => {
+  const choices = [{ interruptId: 'i', status: 'resolved' as const }];
+  const resume = (admitted: () => void) => store.resume('chat', 'agent', 'key', choices, 'de', undefined, [], undefined, admitted);
+
+  it('lets a second resume share the pending one\'s failure', async () => {
+    const post = deferred<Response>();
+    fetch.mockReturnValueOnce(post.promise);
+    const first = vi.fn();
+    const second = vi.fn();
+    const left = resume(first);
+    const back = resume(second);
+    post.resolve(Response.json({ code: 'chat_send_failed' }, { status: 500 }));
+    await expect(left).rejects.toThrow();
+    await expect(back).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it('refuses other decisions while a resume is pending and reports it pending', async () => {
+    const post = deferred<Response>();
+    fetch.mockReturnValueOnce(post.promise);
+    const left = resume(() => {});
+    expect(store.resumePending('chat')).toBe(true);
+    const other = store.resume('chat', 'agent', 'key2', [{ interruptId: 'j', status: 'resolved' }], 'de', undefined, [], undefined, () => {});
+    await expect(other).rejects.toThrow('resume_pending');
+    post.resolve(Response.json({ code: 'chat_send_failed' }, { status: 500 }));
+    await expect(left).rejects.toThrow();
+    expect(store.resumePending('chat')).toBe(false);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('selects the resumed answer for the second caller too once admitted', async () => {
+    const post = deferred<Response>();
+    fetch.mockReturnValueOnce(post.promise).mockResolvedValue(liveStream());
+    const first = vi.fn();
+    const second = vi.fn();
+    const left = resume(first);
+    const back = resume(second);
+    post.resolve(new Response(new ReadableStream(), { headers: { 'X-Chat-Turn-Id': 'resumed', 'X-Chat-Id': 'chat' } }));
+    await Promise.all([left, back]);
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).toHaveBeenCalledOnce();
+    expect(store.chatAnswers('chat')?.get('resumed')).toBeDefined();
+  });
+});

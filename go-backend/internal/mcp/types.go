@@ -124,6 +124,13 @@ type ResultChunk struct {
 	FileName string  `json:"file_name"`
 	Content  string  `json:"content"`
 	Score    float64 `json:"score"`
+
+	// Pages, NodeKind and TreeLevel are for the source a chat makes of the
+	// chunk, as in vector.SearchChunk. They stay in this process: neither
+	// the model nor a client reads them.
+	Pages     []int  `json:"-"`
+	NodeKind  string `json:"-"`
+	TreeLevel int    `json:"-"`
 }
 
 // ServerSpec is one entry of the per-KB `mcp_servers` site-config JSON.

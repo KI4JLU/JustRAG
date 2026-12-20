@@ -24,6 +24,7 @@ import (
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/storage"
+	"github.com/justrag/go-backend/internal/uploadcheck"
 )
 
 // ---------------------------------------------------------------------------
@@ -113,14 +114,24 @@ func checkFetchURL(ctx context.Context, rawURL string) error {
 	return fetcher.ValidateURL(ctx, rawURL)
 }
 
+// hasUserinfo reports whether rawURL carries a user name or password. Such a
+// page is not added: its address is stored with the source and shown to every
+// member of the topic.
+func hasUserinfo(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && u.User != nil
+}
+
 // validateURL (production value: checkFetchURL) and fetchURL (production
-// value: fetchSafeURL, the SSRF-safe fetch) are package-level indirections
-// so export_test.go can stub them: the SSRF check and the SSRF-safe dialer both reject the
+// value: fetchSafeURL, the SSRF-safe fetch) are package-level indirections,
+// like fetchPage (FetchURL's whole fetch, extraction included), so
+// export_test.go can stub them: the SSRF check and the SSRF-safe dialer both reject the
 // loopback httptest servers a unit test has to use. Production never
 // reassigns them.
 var (
 	validateURL = checkFetchURL
 	fetchURL    = fetchSafeURL
+	fetchPage   = fetchPageForIngest
 )
 
 // ---------------------------------------------------------------------------
@@ -394,9 +405,44 @@ type fetchedContent struct {
 	Body     []byte // raw bytes to store / return
 	MimeType string // e.g. "text/markdown", "text/html"
 	Ext      string // filename extension including leading dot, e.g. ".md"
-	// Status is the page's final HTTP status (0 when unknown); a re-fetch
-	// replaces a page only on a success.
+	// Status is the page's final HTTP status (0 when unknown); only a
+	// success is stored or replaces a stored page.
 	Status int
+	// Served is the response's media type as the site sent it ("" when
+	// unknown) and NoText is true when no text could be extracted: Body is
+	// then the raw response.
+	Served string
+	NoText bool
+}
+
+// pageRefusal is why a fetched page is not added as a source, nil when it
+// is: an error page, a binary file served at the address, or an HTML page
+// without text. Nobody looks at a page before it is added, so these would
+// otherwise end up in the index unnoticed.
+func pageRefusal(fc *fetchedContent) *uploadcheck.Error {
+	if fc.Status != 0 && (fc.Status < 200 || fc.Status >= 300) {
+		return &uploadcheck.Error{
+			Status: http.StatusBadGateway, Code: uploadcheck.CodePageUnreachable,
+			Message: fmt.Sprintf("The page answered with status %d", fc.Status),
+		}
+	}
+	isHTML := fc.Served == "" || fc.Served == "text/html" || fc.Served == "application/xhtml+xml"
+	isText := isHTML || strings.HasPrefix(fc.Served, "text/") ||
+		fc.Served == "application/json" || fc.Served == "application/xml" ||
+		strings.HasSuffix(fc.Served, "+json") || strings.HasSuffix(fc.Served, "+xml")
+	if !isText {
+		return &uploadcheck.Error{
+			Status: http.StatusUnsupportedMediaType, Code: uploadcheck.CodeUnsupportedFileType,
+			Message: "The address is not a web page",
+		}
+	}
+	if isHTML && fc.NoText {
+		return &uploadcheck.Error{
+			Status: http.StatusUnprocessableEntity, Code: uploadcheck.CodeNoText,
+			Message: "The page contains no text",
+		}
+	}
+	return nil
 }
 
 // fetchContentForIngest resolves req.URL into a fetchedContent. When a
@@ -407,7 +453,7 @@ type fetchedContent struct {
 // Fetcher is injected (tests, lightweight wiring) it uses the basic
 // streaming fetch helper and reports the server's Content-Type.
 func (h *Handler) fetchContentForIngest(ctx context.Context, req fetchURLRequest) (*fetchedContent, error) {
-	return fetchPageForIngest(ctx, h.fetcher, req)
+	return fetchPage(ctx, h.fetcher, req)
 }
 
 // fetchPageForIngest is fetchContentForIngest with the fetcher passed in
@@ -428,6 +474,8 @@ func fetchPageForIngest(ctx context.Context, f *fetcher.Fetcher, req fetchURLReq
 			"html_len", len(res.HTML),
 			"markdown_len", len(res.Markdown),
 			"title", res.Title)
+		// Malformed parameters still leave a usable media type.
+		served, _, _ := mime.ParseMediaType(res.Headers["content-type"])
 		title := strings.TrimSpace(res.Title)
 		if title == "" {
 			title = strings.TrimSpace(req.Title)
@@ -442,6 +490,7 @@ func fetchPageForIngest(ctx context.Context, f *fetcher.Fetcher, req fetchURLReq
 				MimeType: "text/markdown",
 				Ext:      ".md",
 				Status:   res.StatusCode,
+				Served:   served,
 			}, nil
 		}
 		// Readability returned nothing — store the raw HTML as HTML so
@@ -453,6 +502,8 @@ func fetchPageForIngest(ctx context.Context, f *fetcher.Fetcher, req fetchURLReq
 			MimeType: "text/html",
 			Ext:      ".html",
 			Status:   res.StatusCode,
+			Served:   served,
+			NoText:   true,
 		}, nil
 	}
 
@@ -496,7 +547,8 @@ func fetchPageForIngest(ctx context.Context, f *fetcher.Fetcher, req fetchURLReq
 // Accepts {"url": "https://...", "previewOnly": bool, "title": "..."}.
 // When previewOnly is true it returns the extracted content as JSON
 // without storing a file. Otherwise it stores the fetched content and
-// enqueues a URL-processing job.
+// enqueues a URL-processing job. A page that cannot be loaded, answers with an
+// error, is no web page or has no text is refused with a code (pageRefusal).
 func (h *Handler) FetchURL(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -516,8 +568,15 @@ func (h *Handler) FetchURL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Validate URL (scheme + SSRF check).
-	if err := validateURL(r.Context(), req.URL); err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, httputil.SanitizeError(err))
+	err := validateURL(r.Context(), req.URL)
+	if err == nil && hasUserinfo(req.URL) {
+		err = errors.New("URL carries credentials")
+	}
+	if err != nil {
+		// The reason can name an internal host's IP or the resolver: it is
+		// logged, not answered.
+		logctx.From(r.Context()).Warn("fetch-url: address refused", "kbID", r.PathValue("id"), "err", err)
+		httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusBadRequest, uploadcheck.CodePageUnreachable, "This address cannot be loaded")
 		return
 	}
 
@@ -556,7 +615,11 @@ func (h *Handler) FetchURL(w http.ResponseWriter, r *http.Request) {
 			"previewOnly", req.PreviewOnly,
 			"kbID", kbID,
 			"err", err)
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadGateway, "Failed to fetch URL")
+		httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusBadGateway, uploadcheck.CodePageUnreachable, "Failed to fetch URL")
+		return
+	}
+	if refusal := pageRefusal(fetched); refusal != nil {
+		refusal.Write(r.Context(), w)
 		return
 	}
 	// A text page keeps its address („Source:" under its title, as

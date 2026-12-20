@@ -1,4 +1,4 @@
-import type { ConfluenceSource, GitRepoSource, RssFeed, WebSource } from '../../types';
+import type { ConfluenceSource, FileEntry, GitRepoSource, RssFeed, WebSource } from '../../types';
 
 /** A synced source (feed, space, repository, web source): it has an id, a schedule and a sync state. */
 export type SyncedSourceTarget =
@@ -88,6 +88,39 @@ export function displayedWebSource(source: WebSource, syncing: boolean): WebSour
  */
 export function crawledPageTitle(name: string): string {
     return name.replace(/\.(md|txt)$/i, '').replace(/_[0-9a-f]{8}$/i, '') || name;
+}
+
+/** The sync side of a single-page website, shown in the page's own preview (it has no entry list to show it in). */
+export interface WebsiteSync {
+    /** When the page was last fetched. */
+    lastSyncedAt: string;
+    /** The last fetch failed: the preview shows the older copy. */
+    failed: boolean;
+    /** The page is being fetched. */
+    syncing: boolean;
+    /** Fetches the page again; absent when the caller may not, or while it is paused. */
+    onSync?: () => void | Promise<void>;
+}
+
+/**
+ * A website that is one page: it opens as that page. Only a crawl of several
+ * pages has entries to list. While a changed page is indexed again, its new
+ * copy is a second file beside the one in use (`pageCount` leaves it out); the
+ * older of the two is the page.
+ */
+export function singlePageOf(target: SyncedSourceTarget, files: FileEntry[]): FileEntry | null {
+    if (target.kind !== 'web' || target.source.pageCount !== 1 || files.length === 0) return null;
+    return files.reduce((a, b) => (Date.parse(b.createdAt) < Date.parse(a.createdAt) ? b : a));
+}
+
+/** `started`: a sync the client asked for has not landed yet. */
+export function websiteSync(source: WebSource, started: boolean, sync: (() => void | Promise<void>) | undefined): WebsiteSync {
+    return {
+        lastSyncedAt: source.lastSyncedAt ?? source.createdAt,
+        failed: source.status === 'error',
+        syncing: started || source.status === 'syncing',
+        onSync: source.status === 'paused' ? undefined : sync,
+    };
 }
 
 /** A web source's name: its address without the scheme and a trailing slash, as the library lists it. */

@@ -36,7 +36,7 @@ import { useQuestionAnswering, type OpenQuestion } from '../agentQuestion/useQue
 import { parseQuestionForm } from '../agentQuestion/questionForm';
 import { usePendingInterrupts } from './usePendingInterrupts';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, Notice, PromptInputActionMenuItem, PromptInputSubmit,
+import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, PromptInputActionMenuItem, PromptInputSubmit,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerButton, Skeleton, cn } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -341,7 +341,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
         canPreviewIn={id => id !== kbId || (!!kb && rights.previewSources)} />}>
       <ChatStage className="relative isolate" width={width} empty={!entry && !chat.messages.length} footer={context.compacting ? t(warningLevel ? 'contextCompactingFull' : 'contextCompactingFooter') : t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
-          resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
+          resolved === null ? <Alert tone="neutral" icon={null}><AlertDescription>{t('agentBoundTopicGone')}</AlertDescription></Alert> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
           // A topic picked in the + menu, before the first message binds it.
           !readOnly && kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> : undefined}
         composer={readOnly && !limited ? <Alert id="chat-message-input" tabIndex={-1} live="off" tone={agentUnavailable ? 'neutral' : 'warning'}>
@@ -364,7 +364,7 @@ export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, 
           {!entry?.kbId && <AgentTopicPicker topics={topics} status={topicsStatus === 'loaded' ? pickerStatus : topicsStatus}
             open={topicOpen} onOpenChange={setTopicOpen} onSelect={setPicked} retry={readPickerTopics} />}
         </>}>
-        {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
+        {chat.chatLoadFailed ? <ChatStageColumn><Alert tone="neutral" icon={null}><AlertDescription>{t('chatMessagesUnavailable')}</AlertDescription></Alert>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
           !entry && !chat.messages.length ? <>
             {/* The start page of a topic chat: its glow and title block, for the agent. */}

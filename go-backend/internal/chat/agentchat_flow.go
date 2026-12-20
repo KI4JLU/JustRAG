@@ -431,7 +431,7 @@ type toolCallBudget struct {
 	noAnswer string
 	// refusedByCap: a call of this round was past its cap.
 	refusedByCap bool
-	repeats      repeatGuard
+	repeats      toolRepeatGuard
 	ending       wrapUp
 }
 

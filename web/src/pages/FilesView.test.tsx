@@ -430,8 +430,9 @@ describe('FilesView', () => {
         mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => {
             if (url.endsWith('/api/library/sources')) return { data: { items: SOURCES } };
             // A crawl reads as a feed does: the topic's web source and its pages.
-            if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'c1', kbId: 'kb-b', kind: 'crawl', url: 'https://www.uni-giessen.de/', syncSchedule: 'weekly', status: 'active', lastSyncedAt: null, nextSyncAt: null, createdAt: '2026-11-02T09:00:00Z', pageCount: 1 }] };
-            if (url.includes('/api/kb/kb-b/files')) return { data: [{ id: 'k2', name: 'Notizen_9e33e985.md', type: 'text/markdown', status: 'completed', origin: 'crawl', webSourceId: 'c1', createdAt: '2026-11-02T09:00:00Z' }] };
+            if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'c1', kbId: 'kb-b', kind: 'crawl', url: 'https://www.uni-giessen.de/', syncSchedule: 'weekly', status: 'active', lastSyncedAt: null, nextSyncAt: null, createdAt: '2026-11-02T09:00:00Z', pageCount: 2 }] };
+            if (url.includes('/api/kb/kb-b/files')) return { data: [{ id: 'k2', name: 'Notizen_9e33e985.md', type: 'text/markdown', status: 'completed', origin: 'crawl', webSourceId: 'c1', createdAt: '2026-11-02T09:00:00Z' },
+                { id: 'k3', name: 'Kontakt_1e33e985.md', type: 'text/markdown', status: 'completed', origin: 'crawl', webSourceId: 'c1', createdAt: '2026-11-02T09:00:00Z' }] };
             if (url.endsWith('/api/files/k2/preview')) return { data: 'Hallo' };
             return base(url, ...rest as []);
         });
@@ -439,13 +440,119 @@ describe('FilesView', () => {
         await userEvent.click(await screen.findByRole('button', { name: 'Actions for www.uni-giessen.de' }));
         await userEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
         // A crawl opens as a feed does: the details dialog with its schedule, its pages by title.
-        expect(await screen.findByTestId('source-details-summary')).toHaveTextContent('Web crawl');
+        expect(await screen.findByTestId('source-details-summary')).toHaveTextContent('Website');
         expect(screen.getByTestId('source-details-sync')).toHaveTextContent('(weekly)');
         await userEvent.click(await screen.findByRole('button', { name: 'Notizen' }));
         expect(await screen.findByText('Hallo')).toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: /www\.uni-giessen\.de/ }));
         expect(await screen.findByRole('button', { name: 'Notizen' })).toBeInTheDocument();
         expect(screen.queryByText('Hallo')).toBeNull();
+    });
+
+    // Oracle: the decision that a single website has no list: it opens as its
+    // page, which carries the last sync and fetches it again.
+    it('opens a one-page website as its page, with its sync', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url.endsWith('/api/library/sources')) return { data: { items: SOURCES } };
+            if (url.endsWith('/api/kb/kb-b')) return { data: { id: 'kb-b', capabilities: { manageSources: true } } };
+            if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'c1', kbId: 'kb-b', kind: 'page', url: 'https://www.uni-giessen.de/', syncSchedule: 'manual', status: 'active', lastSyncedAt: null, nextSyncAt: null, createdAt: '2026-11-02T09:00:00Z', pageCount: 1 }] };
+            if (url.includes('/api/kb/kb-b/files')) return { data: [{ id: 'k2', name: 'Notizen_9e33e985.md', type: 'text/markdown', status: 'completed', origin: 'url', webSourceId: 'c1', createdAt: '2026-11-02T09:00:00Z' }] };
+            if (url.endsWith('/api/files/k2/preview')) return { data: 'Hallo' };
+            return base(url, ...rest as []);
+        });
+        mockedAxios.post.mockResolvedValue({ data: {} });
+        renderView();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for www.uni-giessen.de' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
+        expect(await screen.findByText('Hallo')).toBeInTheDocument();
+        expect(screen.queryByTestId('source-details-summary')).toBeNull();
+        expect(screen.getByText(/Last synced 2 Nov 2026/)).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: 'Fetch again now' }));
+        expect(mockedAxios.post).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-b\/web-sources\/c1\/sync$/));
+    });
+
+    // Oracle: the review's finding — the open page follows its source: locked
+    // while it is fetched, the new stamp once it landed, and the new copy's
+    // text once that is indexed (until then the old copy is the page).
+    it('keeps an open website up to date while it is fetched again', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            const base = mockedAxios.get.getMockImplementation()!;
+            const old = { id: 'k2', name: 'Alt_9e33e985.md', type: 'text/markdown', status: 'completed', origin: 'url', webSourceId: 'c1', createdAt: '2026-11-02T09:00:00Z' };
+            const fresh = { ...old, id: 'k9', createdAt: '2026-12-17T09:00:00Z' };
+            let status = 'active'; let lastSyncedAt: string | null = null; let files = [old]; let unreadable = true; let filesDown = false;
+            mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => {
+                if (url.endsWith('/api/library/sources')) return { data: { items: SOURCES } };
+                if (url.endsWith('/api/kb/kb-b')) return { data: { id: 'kb-b', capabilities: { manageSources: true } } };
+                if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'c1', kbId: 'kb-b', kind: 'page', url: 'https://www.uni-giessen.de/', syncSchedule: 'manual', status, lastSyncedAt, nextSyncAt: null, createdAt: '2026-11-02T09:00:00Z', pageCount: 1 }] };
+                if (url.includes('/api/kb/kb-b/files')) { if (filesDown) { filesDown = false; throw new Error('503'); } return { data: files }; }
+                if (url.endsWith('/api/files/k2/preview')) return { data: 'Hallo' };
+                if (url.endsWith('/api/files/k9/preview')) { if (unreadable) throw new Error('503'); return { data: 'Moin!' }; }
+                return base(url, ...rest as []);
+            });
+            mockedAxios.post.mockResolvedValue({ data: {} });
+            const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+            renderView();
+            await user.click(await screen.findByRole('button', { name: 'Actions for www.uni-giessen.de' }));
+            await user.click(await screen.findByRole('menuitem', { name: 'Preview' }));
+            await user.click(await screen.findByRole('button', { name: 'Fetch again now' }));
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch again now' })).toBeDisabled());
+            status = 'syncing';
+            await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+            expect(screen.getByRole('button', { name: 'Fetch again now' })).toBeDisabled();
+
+            status = 'active'; lastSyncedAt = '2026-12-17T09:00:00Z'; files = [{ ...fresh, status: 'processing' }, old];
+            // The first read of the topic's files after the sync fails: it is asked for again.
+            filesDown = true;
+            await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+            expect(await screen.findByText(/Last synced 17 Dec 2026/)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Fetch again now' })).toBeEnabled();
+            expect(screen.getByText('Hallo')).toBeInTheDocument();
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+
+            // "completed" comes before the copy takes over.
+            files = [fresh, old];
+            await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+            expect(screen.getByText('Hallo')).toBeInTheDocument();
+            // The new copy cannot be read at first: the old text stays, with its controls.
+            files = [fresh];
+            await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+            expect(screen.getByText('Hallo')).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Fetch again now' })).toBeEnabled();
+            unreadable = false;
+            await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+            // As long as the old text: told apart by the file, not the length.
+            expect(await screen.findByText('Moin!')).toBeInTheDocument();
+            expect(screen.queryByText('Hallo')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Fetch again now' })).toBeEnabled();
+
+            // The next fetch fails: the page stays, and says so.
+            await user.click(screen.getByRole('button', { name: 'Fetch again now' }));
+            status = 'error';
+            await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+            expect(await screen.findByText(/Last sync failed/)).toBeInTheDocument();
+            expect(screen.getByText('Moin!')).toBeInTheDocument();
+
+            // Closed while another new copy is indexed: nothing reads the topic's files any more.
+            files = [{ ...fresh, id: 'k10', status: 'processing', createdAt: '2026-12-18T09:00:00Z' }, fresh];
+            status = 'active'; lastSyncedAt = '2026-12-18T09:00:00Z';
+            await user.click(screen.getByRole('button', { name: 'Fetch again now' }));
+            lastSyncedAt = '2026-12-18T10:00:00Z';
+            await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+            const fileReads = () => mockedAxios.get.mock.calls.filter(([u]) => String(u).includes('/api/kb/kb-b/files')).length;
+            const open = fileReads();
+            await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+            expect(fileReads()).toBe(open + 1);
+            await user.keyboard('{Escape}');
+            await waitFor(() => expect(screen.queryByText('Moin!')).toBeNull());
+            const closed = fileReads();
+            await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+            expect(fileReads()).toBe(closed);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('moves a selected source into a folder', async () => {

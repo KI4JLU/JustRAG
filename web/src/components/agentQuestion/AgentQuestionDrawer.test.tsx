@@ -73,7 +73,7 @@ describe('AgentQuestionDrawer', () => {
     expect(option(/q1 Option 2/)).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByTitle(de('agentQuestionCollapse')));
     expect(screen.queryByRole('button', { name: /q1 Option 1/ })).toBeNull();
-    expect(screen.getByText('Frage q1?')).toBeVisible();
+    expect(screen.getByText('Frage q1?', { selector: ':not(.sr-only)' })).toBeVisible();
     fireEvent.keyDown(elsewhere, { key: '1', code: 'Digit1' });
     fireEvent.click(screen.getByTitle(de('agentQuestionExpand')));
     expect(option(/q1 Option 1/)).toHaveAttribute('aria-pressed', 'false');
@@ -145,6 +145,16 @@ describe('AgentQuestionDrawer', () => {
     expect(fireEvent.paste(field(), { clipboardData: { items: [{ kind: 'file', getAsFile: () => file }] } })).toBe(false);
     fireEvent.change(field(), { target: { value: 'a' } });
     expect(fireEvent.keyDown(field(), { key: 'Backspace' })).toBe(true);
+  });
+
+  it('the answer field is described by the active question, which is announced as it changes', async () => {
+    render(<Harness questions={[question('q1'), question('q2')]} onAnswer={onAnswer} onSkip={onSkip} />);
+    const described = () => document.getElementById(field().getAttribute('aria-describedby')!);
+    expect(described()).toHaveTextContent('1/2: Frage q1?');
+    expect(described()).toHaveAttribute('aria-live', 'polite');
+    fireEvent.change(field(), { target: { value: 'eigene' } });
+    await act(async () => fireEvent.submit(field().form!));
+    expect(described()).toHaveTextContent('2/2: Frage q2?');
   });
 
   it('dismiss skips', () => {
