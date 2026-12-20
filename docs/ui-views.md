@@ -271,15 +271,15 @@ The negative answer feedback popover offers reason chips, „Kopie dieses Chats 
 | Dialog | Component | Opened from |
 |---|---|---|
 | Topic settings | `components/topics/KbSettingsDialog.tsx` | The gear, the first-source prompt, a topic card; `?topic=` |
-| Add source | `TextSourceModal`, `CrawlModal`, `RssModal`, `ConfluenceModal` (connection, space, scope, options, confirmation), `GitRepoModal` | The sources column, with `addSources`. Confluence, git and web search need their site flags. Upload opens the system file picker or takes a drop. |
+| Add source | `TextSourceModal`, `WebsiteModal` (links become chips as they are entered, invalid ones red; each is its own source; failed links stay as red chips with their reason), `RssModal`, `ConfluenceModal` (connection, space, scope, options, confirmation), `GitRepoModal` | The sources column, with `addSources`. Confluence, git and web search need their site flags. Upload opens the system file picker or takes a drop. |
 | Existing text | `TextSourceModal` | Adding text already listed in Files shows its name, date and linked topics. Use the existing file or add a new file, or cancel to return to the draft. If the file disappears, the form keeps the draft and explains how to add it again. If another tab already added the source, the dialog closes and Sources reloads. |
-| Source details | `SourceDetailsModal` | An RSS, Confluence or git source row |
+| Source details | `SourceDetailsModal` | An RSS, Confluence or git source row, or a crawl of several pages. A website of one page opens as that page in the text viewer, with its last sync and „Jetzt neu abrufen“ |
 | Hover preview | `sidebar/SourceHoverPreview` | A file or synced-source row |
 | Text viewer | `TextSourceViewer` (`sidebar/TextSourceModal.tsx`) | See file previews; also shows a document's extracted text |
 | PDF preview | `PdfPreviewModal` | See file previews |
 | Media preview | `MediaPreviewModal` | See file previews |
 | Table preview | `tablePreview/TablePreviewDialog` (sheet tabs, row details) | A spreadsheet source |
-| Web results | `WebResultsEditor` (full screen) | Opens when a crawl or a fast source search finishes; reopened from the crawl dialog or the sources search box. On a phone, choosing a result switches from the list to the editor. Deep research shows its progress in the sources column instead: the run is the server's, so the line comes back after a reload and only „Abbrechen" stops it; its report lands in the library and the topic's sources. |
+| Web results | `WebResultsEditor` (full screen) | Opens when a fast source search finishes; reopened from the sources search box. Added websites skip it. On a phone, choosing a result switches from the list to the editor. Deep research shows its progress in the sources column instead: the run is the server's, so the line comes back after a reload and only „Abbrechen" stops it; its report lands in the library and the topic's sources. |
 
 **File previews** open from: a file row, an entry in a synced source's details, a search hit
 (global or topic), a cited source's full view, a citation in the comparison view, a finished
