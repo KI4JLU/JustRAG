@@ -1,3 +1,5 @@
+import { fakeAudio } from './fakeAudio';
+import { FAKE_DURATION_SECONDS, FAKE_RESULT } from './fakeResult';
 import {
   DEFAULT_MAX_FILE_BYTES,
   type Job,
@@ -124,6 +126,8 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
     async fetchJob(id) {
       const job = jobs.get(id);
       if (!job) throw new FakeHttpError(404, 'not_found');
+      // A job's own answer carries its result once it is completed; the list leaves it out.
+      if (job.status === 'completed') return { ...job, result: job.result ?? FAKE_RESULT };
       if (job.status !== 'queued' && job.status !== 'transcribing') return job;
       const seen = (answers.get(id) ?? 0) + 1;
       answers.set(id, seen);
@@ -135,7 +139,13 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       if (job.filename.includes('kaputt')) {
         return touch(job, { status: 'failed', error: { code: 'transcription_failed', message: 'engine error' } });
       }
-      return touch(job, { status: 'completed', progress: { percent: 100 }, duration: 94 });
+      return touch(job, { status: 'completed', progress: { percent: 100 }, duration: FAKE_DURATION_SECONDS });
+    },
+
+    async fetchAudio(id) {
+      const job = jobs.get(id);
+      if (!job) throw new FakeHttpError(404, 'not_found');
+      return fakeAudio(job.duration ?? FAKE_DURATION_SECONDS);
     },
 
     async deleteJob(id) {

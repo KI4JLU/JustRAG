@@ -40,6 +40,8 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const notifications = createRoute({ getParentRoute: () => rootRoute, path: '/notifications' });
   // „Transkription": audio files to text (only while the extension is switched on).
   const transcription = createRoute({ getParentRoute: () => rootRoute, path: '/transcription' });
+  // One completed transcription: its text and audio.
+  const transcriptionResult = createRoute({ getParentRoute: () => rootRoute, path: '/transcription/$jobId' });
   const files = createRoute({ getParentRoute: () => rootRoute, path: '/files' });
   const terms = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.terms });
   const privacy = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.privacy });
@@ -56,7 +58,7 @@ function buildRouteTree(rootComponent: RouteComponent) {
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
-    changelog, kb, chat, notifications, transcription, feedbackCopy, techReportCopy,
+    changelog, kb, chat, notifications, transcription, transcriptionResult, feedbackCopy, techReportCopy,
   ]);
 }
 

@@ -23,7 +23,8 @@ over `maxFileBytes` is refused in the browser before it is sent; the server chec
 | `GET /jobs` | the user's jobs not saved, deleted or expired | `{ jobs: Job[] }` |
 | `POST /jobs` | create a job per file: `{ groupId, groupOrder, filename, size, mimeType, language, speakerCount, llmCorrection }` | `201 { job, upload: { url, method: "PUT", headers } }` |
 | `PUT <upload.url>` | the file's bytes in one request, `Content-Length` exactly `size` | `204`; `409` unless the job is `uploading`; `400` on a size mismatch |
-| `GET /jobs/{id}` | one job | `Job` |
+| `GET /jobs/{id}` | one job; a completed one carries its `result` | `Job` |
+| `GET /jobs/{id}/audio/file` | the job's audio, for the player; the UI fetches it as a `Blob` with the session's header | bytes |
 | `DELETE /jobs/{id}` | remove | `204`, also when gone |
 
 `groupId`: a uuid the UI makes for each transcript of its queue (files it puts together), `groupOrder`: the file's place in it from 0; a job answers with its `groupId` (`null` when the server does not group). Today every job is still a result of its own.
@@ -40,6 +41,10 @@ over `maxFileBytes` is refused in the browser before it is sent; the server chec
   createdAt, updatedAt, expiresAt | null }
 ```
 
+`result` (only in `GET /jobs/{id}`, lists leave it out): `{ segments: Segment[], language | null }`, with
+`Segment = { id, start, end, text, speaker | null }` (seconds from the start of the audio; `speaker` is a
+name, `null` when no voice could be assigned).
+
 The queue polls `GET /jobs/{id}` every 3 seconds for a job that is `queued` or `transcribing`. A `404`
 there means the job is gone.
 
@@ -53,7 +58,8 @@ were on their way (`uploading` after a reload) shows „Der Upload wurde unterbr
 ## Open (the backend decides)
 
 1. The engine and how segments with timestamps come out (today's STT returns only text).
-2. The audio with `Range` for the player (the next slice).
+2. The audio with `Range` for the player. Today the UI loads the whole file as a `Blob` (decoded for the
+   waveform up to 100 MB); a signed URL or a token in the query would stream it instead.
 3. Peaks for long audio.
 4. A transcription-specific size limit (audio uploads are capped at 25 MB, `STT_MAX_FILE_MB`).
 5. SSE instead of polling.
@@ -61,3 +67,4 @@ were on their way (`uploading` after a reload) shows „Der Upload wurde unterbr
    text and the speaker assignment; in Campus a capability next to diarization), and will `/config` say
    whether it is available?
 7. Groups: several files in one transcript, as in HAWKI (a group such as „Transcript 1“ with a name and an order of its files, the results joined in that order with later timestamps shifted). The queue makes one job and one transcript per file. Will #266 have groups (`groupId`, `groupOrder` on the job, one result per group), or is one transcript per file the plan?
+8. Saved transcripts: in HAWKI a result is a saved transcript that lives in a history with a title, an AI subtitle and the user's corrections, while the jobs here expire (`expiresAt`). Will #266 have saved transcripts (title, subtitle, edited segments, history, `PATCH`), or only jobs with a lifetime? Editing, history and the subtitle depend on it.
