@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchMatches, useSearchReveal } from '../../../hooks/useSearchReveal';
 import { Check, Info, Pencil } from 'lucide-react';
-import { Button, ChatStage, ChatStageColumn, Notice } from '@ki4jlu/design-system';
+import { Button, ChatStage, ChatStageColumn, Alert, AlertDescription } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
 import type { RoleEntry } from './api';
 import { ChatStartEditor } from './ChatStartEditor';
@@ -97,12 +97,12 @@ export function StartPageSection() {
 
     return (
         <div className="@container flex flex-col gap-4 pt-6">
-            <Notice tone="info" icon={<Info />}>{t('asstStartNotice')}</Notice>
+            <Alert tone="info" icon={<Info />}><AlertDescription>{t('asstStartNotice')}</AlertDescription></Alert>
             {store.showErrors && chatStartIncomplete(page, activeRoleId, roles) && !editing.start && (
-                <Notice tone="warning" icon={<Info />}>
+                <Alert tone="warning" icon={<Info />}><AlertDescription>
                     {t('asstStartIncomplete')}{' '}
                     <Button variant="link" size="sm" className="h-auto p-0 align-baseline" onClick={() => open('start')}>{t('asstEditChatStart')}</Button>
-                </Notice>
+                </AlertDescription></Alert>
             )}
             <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface shadow-card">
                 <div className="relative isolate flex min-h-[30rem] flex-col">

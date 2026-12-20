@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { Copy, Info } from 'lucide-react';
-import { BreadcrumbBack, Button, Notice } from '@ki4jlu/design-system';
+import { BreadcrumbBack, Button, Alert, AlertDescription } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { RoleEditorBody } from './RoleEditorBody';
 import { editTarget, type RoleEditor } from './roleEditor';
@@ -62,14 +62,14 @@ export function RoleEditorView({
             </div>
 
             {template && onCopyTemplate && (
-                <Notice icon={<Info />}>
+                <Alert icon={<Info />}><AlertDescription>
                     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         {t('asstTemplateFixedNotice')}
                         <Button variant="link" size="sm" className="h-auto p-0" onClick={onCopyTemplate}>
                             <Copy className="size-4" aria-hidden="true" /> {t('asstCopyTemplate')}
                         </Button>
                     </span>
-                </Notice>
+                </AlertDescription></Alert>
             )}
 
             {catalog && (

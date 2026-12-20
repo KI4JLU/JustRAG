@@ -110,7 +110,7 @@ func TestExpandNeighbors_WithNeighbors(t *testing.T) {
 
 	// The citable pages stay those of the matched chunk: the neighbours are
 	// reading context, not the passage that answered the query.
-	pages := extractPages(result[0].Metadata)
+	pages := PagesFromMetadata(result[0].Metadata)
 	if len(pages) != 1 || pages[0] != 2 {
 		t.Fatalf("citable pages: want [2] (the matched chunk's own page), got %v", pages)
 	}
@@ -146,7 +146,7 @@ func TestExpandNeighbors_WideWindowKeepsSingleCitedPage(t *testing.T) {
 
 	result := ExpandNeighbors(context.Background(), chunks, 3, fetcher, "test_table", "kb1")
 
-	pages := extractPages(result[0].Metadata)
+	pages := PagesFromMetadata(result[0].Metadata)
 	if len(pages) != 1 || pages[0] != 8 {
 		t.Fatalf("citable pages: want [8], got %v", pages)
 	}

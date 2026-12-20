@@ -1,6 +1,6 @@
 import { useState, lazy, Suspense, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
-import { BreadcrumbBack, Button, Notice } from '@ki4jlu/design-system';
+import { Alert, AlertDescription, BreadcrumbBack, Button } from '@ki4jlu/design-system';
 import type { ChatEntry, KnowledgeBase } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -694,7 +694,7 @@ function AuthenticatedAppInner() {
           setAdmittedDraft({ chatId: entry.id, key: agentDraftKey });
           navigateTo({ view: 'chat', chatId: entry.id }, { replace: true, keepSearch: true });
         }
-      }} /> : discoveryFailed ? <Notice>{t('agentDiscoveryFailed')} <Button onClick={retryDiscovery}>{t('agentLogRetry')}</Button></Notice>
+      }} /> : discoveryFailed ? <Alert tone="neutral" icon={null}><AlertDescription>{t('agentDiscoveryFailed')} <Button onClick={retryDiscovery}>{t('agentLogRetry')}</Button></AlertDescription></Alert>
         : <ChatLoadingStage />;
   } else if (view === 'notifications') {
     active = 'notifications';

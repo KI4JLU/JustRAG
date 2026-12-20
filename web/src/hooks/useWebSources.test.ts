@@ -62,4 +62,51 @@ describe('useWebSources', () => {
     expect(axios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/web-sources\/web-1$/));
     expect(fetchFiles).toHaveBeenCalledWith('kb-1');
   });
+
+  describe('following syncs', () => {
+    beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); return () => { vi.useRealTimers(); }; });
+    const serve = (over: Partial<WebSource>) => vi.mocked(axios.get).mockResolvedValue({ data: [source(over)] });
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const setup = (files: FileEntry[] = [page('web-1')]) => {
+      const fetchFiles = vi.fn(async () => undefined);
+      return { fetchFiles, ...renderHook(() => useWebSources({ currentKb: kb, files, fetchFiles })) };
+    };
+
+    // Oracle: the old failure is not the retry's: the source counts as
+    // syncing until the new run was seen and ended, or succeeded.
+    it('keeps a retry waiting while the source still shows the failure before it', async () => {
+      serve({ status: 'error' });
+      const { result } = setup();
+      await waitFor(() => expect(result.current.webSources).toHaveLength(1));
+      await act(() => result.current.syncWebSourceNow('web-1'));
+      await tick(3100);
+      expect(result.current.syncingWebSourceIds.has('web-1')).toBe(true);
+      serve({ status: 'syncing' });
+      await tick(3100);
+      serve({ status: 'error' });
+      await tick(3100);
+      expect(result.current.syncingWebSourceIds.has('web-1')).toBe(false);
+    });
+
+    it('follows a sync started elsewhere until it ends', async () => {
+      serve({ status: 'syncing' });
+      const { result, fetchFiles } = setup();
+      await waitFor(() => expect(result.current.webSources[0]?.status).toBe('syncing'));
+      serve({ status: 'active', lastSyncedAt: '2026-12-17T00:00:00Z' });
+      await tick(10_100);
+      expect(result.current.webSources[0].status).toBe('active');
+      expect(fetchFiles).toHaveBeenCalledTimes(1);
+      await tick(30_000);
+      expect(fetchFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-reads the files while a page\'s new copy has not taken over, but not forever', async () => {
+      const { result, fetchFiles } = setup([page('web-1'), { ...page('web-1'), id: 'new' }]);
+      await waitFor(() => expect(result.current.webSources).toHaveLength(1));
+      await tick(10_100);
+      expect(fetchFiles).toHaveBeenCalledTimes(1);
+      await tick(1_000_000);
+      expect(fetchFiles).toHaveBeenCalledTimes(60);
+    });
+  });
 });

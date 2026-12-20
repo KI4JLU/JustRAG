@@ -31,7 +31,6 @@ import (
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/safego"
-	"github.com/justrag/go-backend/internal/store"
 )
 
 // MaxBulkUsernames caps a single bulk-invite request to bound payload + DB
@@ -169,42 +168,11 @@ func (h *Handler) SetMemberRole(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	// Checked before the store, so the caller gets a comprehensible message
-	// instead of a generic conflict. Assignable rules out 'owner' and any
-	// unknown value in one step.
-	if !kbaccess.Assignable(body.Role) {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest,
-			`role must be "view", "edit" or "admin" — ownership moves only via transfer`)
+	if err := h.ChangeRole(ctx, r.PathValue("id"), r.PathValue("userId"), body.Role, actorOf(ctx)); err != nil {
+		httputil.WriteServiceErrorCtx(ctx, w, err)
 		return
 	}
-
-	var grantedBy string
-	if u := auth.UserFromContext(ctx); u != nil {
-		grantedBy = u.ID
-	}
-
-	kbID, userID := r.PathValue("id"), r.PathValue("userId")
-	// Read before the write so a new membership ("shared with you") is told
-	// apart from a role change ("your role changed"). A concurrent change
-	// can at worst skip, repeat or misname that one notification. A
-	// temporary member (a self-join or an expert review's access) is no
-	// member here: the role set now is their first grant.
-	prevRole, prevErr := h.store.PermanentRole(ctx, kbID, userID)
-	err := h.store.SetRole(ctx, kbID, userID, body.Role, grantedBy)
-	switch {
-	case errors.Is(err, ErrOwnerImmutable):
-		httputil.WriteErrorCtx(ctx, w, http.StatusConflict, "the owner's role cannot be changed")
-	case err != nil:
-		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to set role: %w", err))
-	default:
-		switch {
-		case errors.Is(prevErr, ErrNotFound):
-			h.shared(ctx, kbID, userID, grantedBy, body.Role)
-		case prevErr == nil && h.notify != nil:
-			h.notify.KBRoleChanged(ctx, kbID, userID, grantedBy, prevRole, body.Role)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // RemoveMember handles DELETE /api/kb/{id}/members/{userId}. An admin
@@ -216,28 +184,11 @@ func (h *Handler) SetMemberRole(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	kbID, userID := r.PathValue("id"), r.PathValue("userId")
-	// The role before the removal: on a public topic the user keeps viewing,
-	// and the notification names the change from this role.
-	var prevRole, title string
-	if h.notify != nil {
-		prevRole, _ = h.store.GetRole(ctx, kbID, userID)
-		title = h.notify.KBTitle(ctx, kbID)
+	if err := h.Remove(ctx, r.PathValue("id"), r.PathValue("userId"), actorOf(ctx)); err != nil {
+		httputil.WriteServiceErrorCtx(ctx, w, err)
+		return
 	}
-	err := h.store.RemoveMember(ctx, kbID, userID)
-	switch {
-	case errors.Is(err, ErrNotFound):
-		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "member not found")
-	case errors.Is(err, ErrOwnerImmutable):
-		httputil.WriteErrorCtx(ctx, w, http.StatusConflict, "the owner cannot be removed")
-	case err != nil:
-		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to remove member: %w", err))
-	default:
-		if h.notify != nil {
-			h.notify.KBRemoved(ctx, kbID, userID, actorOf(ctx), prevRole, title)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // RevokePendingInvite handles DELETE /api/kb/{id}/members/pending/{username}
@@ -250,15 +201,11 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) RevokePendingInvite(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	err := h.pending.RemovePendingInvite(ctx, r.PathValue("id"), r.PathValue("username"))
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "pending invite not found")
-	case err != nil:
-		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to remove pending invite: %w", err))
-	default:
-		w.WriteHeader(http.StatusNoContent)
+	if err := h.RevokeInvite(ctx, r.PathValue("id"), r.PathValue("username")); err != nil {
+		httputil.WriteServiceErrorCtx(ctx, w, err)
+		return
 	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type transferOwnerRequest struct {
@@ -516,65 +463,11 @@ func (h *Handler) BulkInvite(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if !kbaccess.Assignable(body.Role) {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest,
-			`role must be "view", "edit" or "admin" — ownership moves only via transfer`)
+	result, err := h.Invite(ctx, r.PathValue("id"), body.Usernames, body.Role, actorOf(ctx))
+	if err != nil {
+		httputil.WriteServiceErrorCtx(ctx, w, err)
 		return
 	}
-
-	usernames := normalizeUsernames(body.Usernames)
-	if len(usernames) == 0 {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "no usernames provided")
-		return
-	}
-	if len(usernames) > MaxBulkUsernames {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest,
-			fmt.Sprintf("too many usernames (max %d)", MaxBulkUsernames))
-		return
-	}
-
-	kbID := r.PathValue("id")
-	var inviterID string
-	if u := auth.UserFromContext(ctx); u != nil {
-		inviterID = u.ID
-	}
-
-	result := BulkInviteResult{Shared: []string{}, Pending: []string{}, AlreadyHadAccess: []string{}}
-	for _, username := range usernames {
-		userID, found, err := h.pending.GetUserIDByUsername(ctx, username)
-		if err != nil {
-			httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to look up users: %w", err))
-			return
-		}
-		if !found {
-			if err := h.pending.UpsertPendingInvite(ctx, kbID, username, body.Role, inviterID); err != nil {
-				httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to record pending invite: %w", err))
-				return
-			}
-			result.Pending = append(result.Pending, username)
-			continue
-		}
-		// Skip the inviter themselves — they already have access.
-		if userID == inviterID {
-			result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
-			continue
-		}
-		// Only a permanent membership counts as access already had. A
-		// temporary member (a self-join or an expert review's access) becomes
-		// a permanent member with the chosen role and is told as a new share.
-		granted, err := h.store.AddMember(ctx, kbID, userID, body.Role, inviterID)
-		if err != nil {
-			httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to add member: %w", err))
-			return
-		}
-		if !granted {
-			result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
-			continue
-		}
-		h.shared(ctx, kbID, userID, inviterID, body.Role)
-		result.Shared = append(result.Shared, username)
-	}
-
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, result)
 }
 

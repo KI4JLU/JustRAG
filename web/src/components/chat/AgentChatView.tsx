@@ -9,7 +9,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { ChatSwitchShortcut } from '../history/ChatSwitchShortcut';
 import { AgentInterruptCard } from './AgentInterruptCard';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, Notice, PromptInputSubmit, PromptInputTextarea,
+import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, PromptInputSubmit, PromptInputTextarea,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerButton, Skeleton, Spinner } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -130,7 +130,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
         canPreviewIn={id => id !== kbId || (!!kb && rights.previewSources)} />}>
       <ChatStage width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
-          resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
+          resolved === null ? <Alert tone="neutral" icon={null}><AlertDescription>{t('agentBoundTopicGone')}</AlertDescription></Alert> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
           readOnly ? undefined : <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused}
             onSelect={setPicked} retry={reloadTopics} />}
         composer={readOnly ? <Alert id="chat-message-input" tabIndex={-1} live={entry?.canSend === false ? 'off' : 'polite'} tone={entry?.sendDisabledReason === 'agent_unavailable' ? 'neutral' : 'warning'}>
@@ -139,7 +139,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
             : stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitTitle')}</AlertDescription>
           {onNewChat && <AlertAction><Button onClick={onNewChat}>{t('agentStartNew')}</Button></AlertAction>}
         </Alert> : <AgentComposer chat={chat} paused={paused} />}>
-        {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
+        {chat.chatLoadFailed ? <ChatStageColumn><Alert tone="neutral" icon={null}><AlertDescription>{t('chatMessagesUnavailable')}</AlertDescription></Alert>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
           !entry && !chat.messages.length ? <ChatStageColumn><h1>{agent.name}</h1></ChatStageColumn> : (
             <MessageScrollerProvider key={chat.transcriptKey} autoScroll={autoScroll} defaultScrollPosition="last-anchor">
