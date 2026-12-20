@@ -84,11 +84,6 @@
       "count": 15
     }
   },
-  "src/components/sidebar/CrawlModal.tsx": {
-    "design-system/no-raw-ui-elements": {
-      "count": 4
-    }
-  },
   "src/components/sidebar/GitRepoModal.tsx": {
     "design-system/no-raw-ui-elements": {
       "count": 6

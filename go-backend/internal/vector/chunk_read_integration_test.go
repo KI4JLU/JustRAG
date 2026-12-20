@@ -96,6 +96,9 @@ func TestLookupChunkNeighbors_DocumentOrder(t *testing.T) {
 			var got []string
 			for _, r := range rows {
 				got = append(got, r.Content)
+				if summary := r.Content == "summary"; summary != (r.NodeKind == "summary") || summary != (r.TreeLevel == 1) {
+					t.Errorf("%s: node kind %q, tree level %d", r.Content, r.NodeKind, r.TreeLevel)
+				}
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("got %v, want %v", got, tc.want)

@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/justrag/go-backend/internal/fetcher"
 	"github.com/justrag/go-backend/internal/uploadcheck"
 )
 
@@ -54,4 +55,23 @@ func SetTextPreviewMaxText(n int) func() {
 	old := textPreviewMaxText
 	textPreviewMaxText = n
 	return func() { textPreviewMaxText = old }
+}
+
+// StubPageForTest makes FetchURL receive one extracted page with the given
+// status and served media type; text "" is a page nothing was extracted from.
+func StubPageForTest(status int, served, text string) (restore func()) {
+	oldV, oldP := validateURL, fetchPage
+	validateURL = func(context.Context, string) error { return nil }
+	fetchPage = func(context.Context, *fetcher.Fetcher, fetchURLRequest) (*fetchedContent, error) {
+		if text == "" {
+			return &fetchedContent{Title: "Page", Body: []byte("<html></html>"), MimeType: "text/html", Ext: ".html", Status: status, Served: served, NoText: true}, nil
+		}
+		return &fetchedContent{Title: "Page", Body: []byte(text), MimeType: "text/markdown", Ext: ".md", Status: status, Served: served}, nil
+	}
+	return func() { validateURL, fetchPage = oldV, oldP }
+}
+
+// FetchSyncPageForTest is the web source sync's page fetch.
+func FetchSyncPageForTest(ctx context.Context, addr string) (*WebPage, error) {
+	return fetchSyncPage(ctx, nil, addr)
 }
