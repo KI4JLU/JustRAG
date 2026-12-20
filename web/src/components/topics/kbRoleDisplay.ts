@@ -9,7 +9,7 @@ export const KB_ROLE_ICON: Record<KbRole, IconType> = {
   view: Eye, edit: Pencil, admin: Shield, owner: Crown,
 };
 
-/** The translation key of each KB role's name (Leser, Bearbeiter, Admin, Besitzer). */
+/** The translation key of each KB role's name (Lesen, Bearbeiten, Verwalten; the owner is „Verwalten“ too, told apart by the crown). */
 export const KB_ROLE_LABEL: Record<KbRole, string> = {
   view: 'kbRoleView', edit: 'kbRoleEdit', admin: 'kbRoleAdmin', owner: 'kbRoleOwner',
 };
@@ -20,7 +20,7 @@ export const SUPERADMIN_ICON: IconType = ShieldCheck;
 /**
  * The name of a held role (kbHeldRole) — „Superadmin" for a superadmin
  * holding none — and, when the superadmin elevation lifts the caller above
- * it, the „Superadmin" qualifier („Leser · Superadmin").
+ * it, the „Superadmin" qualifier („Lesen · Superadmin").
  */
 export function kbHeldRoleLabel(t: (key: string) => string, role: KbRole | null, elevated = false): string {
   const name = t(role ? KB_ROLE_LABEL[role] : 'kbRoleSuperadmin');

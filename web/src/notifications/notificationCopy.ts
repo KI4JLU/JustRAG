@@ -127,7 +127,7 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
       const chatTitle = str(d.chatTitle);
       return {
         title: actor ? fill(t('notifChatSharedTitle'), { actor }) : t('notifChatSharedTitleNoActor'),
-        body: chatTitle ? `„${chatTitle}"` : undefined,
+        body: chatTitle ? `„${chatTitle}“` : undefined,
         action: n.chatId ? { label: t('notifActionOpenChat'), target: { kind: 'open-chat', chatId: n.chatId } } : undefined,
       };
     }
@@ -184,7 +184,7 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
     case 'feedback_resolved':
       return {
         title: fill(t('notifFeedbackResolvedTitle'), { kb: kb ?? '' }),
-        body: str(d.note) ? `„${str(d.note)}"` : t('notifFeedbackResolvedBody'),
+        body: str(d.note) ? `„${str(d.note)}“` : t('notifFeedbackResolvedBody'),
         action: openTopic,
       };
     case 'kb_update_due':

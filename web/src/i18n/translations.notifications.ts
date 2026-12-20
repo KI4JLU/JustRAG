@@ -1,6 +1,6 @@
 /**
  * Strings of the in-app notifications: the bell and its popover, the
- * „Benachrichtigungen" page, the notification preferences in the user settings
+ * „Benachrichtigungen“ page, the notification preferences in the user settings
  * and the copy of each notification, rendered from its `type` + `data`
  * (notifications/notificationCopy.ts). Spread into `translations`;
  * placeholders in braces are replaced at the call site. Plurals use separate
@@ -62,21 +62,21 @@ export const notificationsTranslations = {
     notifActionOpenChat: { de: 'Chat öffnen', en: 'Open chat' },
 
     // Copy per type
-    notifKbUpdatedTitle: { de: '„{kb}" wurde aktualisiert', en: '"{kb}" was updated' },
+    notifKbUpdatedTitle: { de: '„{kb}“ wurde aktualisiert', en: '"{kb}" was updated' },
     notifKbUpdatedBodyOne: { de: '1 neues oder geändertes Dokument in einem deiner Themen.', en: '1 new or changed document in one of your topics.' },
     notifKbUpdatedBodyMany: { de: '{n} neue oder geänderte Dokumente in einem deiner Themen.', en: '{n} new or changed documents in one of your topics.' },
-    notifSourceUpdatedTitleOne: { de: '{source} „{name}": 1 neuer Eintrag', en: '{source} "{name}": 1 new entry' },
-    notifSourceUpdatedTitleMany: { de: '{source} „{name}": {n} neue Einträge', en: '{source} "{name}": {n} new entries' },
+    notifSourceUpdatedTitleOne: { de: '{source} „{name}“: 1 neuer Eintrag', en: '{source} "{name}": 1 new entry' },
+    notifSourceUpdatedTitleMany: { de: '{source} „{name}“: {n} neue Einträge', en: '{source} "{name}": {n} new entries' },
     notifSourceUpdatedTitleOneNoName: { de: '{source}: 1 neuer Eintrag', en: '{source}: 1 new entry' },
     notifSourceUpdatedTitleManyNoName: { de: '{source}: {n} neue Einträge', en: '{source}: {n} new entries' },
-    notifSourceUpdatedBody: { de: 'Neu in der Quelle des Themas „{kb}".', en: 'New in a source of the topic "{kb}".' },
+    notifSourceUpdatedBody: { de: 'Neu in der Quelle des Themas „{kb}“.', en: 'New in a source of the topic "{kb}".' },
     notifSourceRss: { de: 'RSS-Feed', en: 'RSS feed' },
     notifSourceCrawl: { de: 'Website', en: 'Website' },
     notifSourceConfluence: { de: 'Confluence-Bereich', en: 'Confluence space' },
     notifSourceGit: { de: 'Git-Repository', en: 'Git repository' },
     notifSourceOther: { de: 'Quelle', en: 'Source' },
-    notifKbSharedTitle: { de: '{actor} hat das Thema „{kb}" mit dir geteilt', en: '{actor} shared the topic "{kb}" with you' },
-    notifKbSharedTitleNoActor: { de: 'Das Thema „{kb}" wurde mit dir geteilt', en: 'The topic "{kb}" was shared with you' },
+    notifKbSharedTitle: { de: '{actor} hat das Thema „{kb}“ mit dir geteilt', en: '{actor} shared the topic "{kb}" with you' },
+    notifKbSharedTitleNoActor: { de: 'Das Thema „{kb}“ wurde mit dir geteilt', en: 'The topic "{kb}" was shared with you' },
     notifKbSharedView: { de: 'Du hast Lesezugriff und kannst Fragen zu den Quellen stellen.', en: 'You have read access and can ask questions about the sources.' },
     notifKbSharedEdit: { de: 'Du kannst Quellen hinzufügen und bearbeiten.', en: 'You can add and edit sources.' },
     notifKbSharedAdmin: { de: 'Du kannst das Thema verwalten.', en: 'You can manage the topic.' },
@@ -87,8 +87,8 @@ export const notificationsTranslations = {
     notifKbHandedAwayTitle: { de: '{actor} hat den Besitz von „{kb}“ einer anderen Person übertragen', en: '{actor} transferred ownership of "{kb}" to someone else' },
     notifKbHandedAwayTitleNoActor: { de: 'Der Besitz von „{kb}“ wurde einer anderen Person übertragen', en: 'Ownership of "{kb}" was transferred to someone else' },
     notifKbHandedAwayBody: { de: 'Du behältst die Rolle „Verwalten“.', en: 'You keep the “Manage” role.' },
-    notifKbRemovedTitle: { de: '{actor} hat dich aus dem Thema „{kb}" entfernt', en: '{actor} removed you from the topic "{kb}"' },
-    notifKbRemovedTitleNoActor: { de: 'Du wurdest aus dem Thema „{kb}" entfernt', en: 'You were removed from the topic "{kb}"' },
+    notifKbRemovedTitle: { de: '{actor} hat dich aus dem Thema „{kb}“ entfernt', en: '{actor} removed you from the topic "{kb}"' },
+    notifKbRemovedTitleNoActor: { de: 'Du wurdest aus dem Thema „{kb}“ entfernt', en: 'You were removed from the topic "{kb}"' },
     notifKbRemovedBody: { de: 'Du hast keinen Zugriff mehr auf das Thema.', en: 'You no longer have access to the topic.' },
     notifRoleView: { de: 'Lesen', en: 'Read' },
     notifRoleEdit: { de: 'Bearbeiten', en: 'Edit' },
@@ -96,14 +96,14 @@ export const notificationsTranslations = {
     notifRoleOwner: { de: 'Verwalten', en: 'Manage' },
     notifChatSharedTitle: { de: '{actor} hat einen Chat mit dir geteilt', en: '{actor} shared a chat with you' },
     notifChatSharedTitleNoActor: { de: 'Ein Chat wurde mit dir geteilt', en: 'A chat was shared with you' },
-    notifIngestDoneTitleFile: { de: '„{file}" verarbeitet', en: '"{file}" processed' },
+    notifIngestDoneTitleFile: { de: '„{file}“ verarbeitet', en: '"{file}" processed' },
     notifIngestDoneTitleMany: { de: '{n} Dokumente verarbeitet', en: '{n} documents processed' },
-    notifIngestDoneTitleKbOne: { de: '„{kb}": 1 Datei verarbeitet', en: '"{kb}": 1 file processed' },
-    notifIngestDoneTitleKbMany: { de: '„{kb}": {n} Dateien verarbeitet', en: '"{kb}": {n} files processed' },
+    notifIngestDoneTitleKbOne: { de: '„{kb}“: 1 Datei verarbeitet', en: '"{kb}": 1 file processed' },
+    notifIngestDoneTitleKbMany: { de: '„{kb}“: {n} Dateien verarbeitet', en: '"{kb}": {n} files processed' },
     notifIngestDoneBodyOne: { de: 'Die Datei ist jetzt durchsuchbar.', en: 'The file can be searched now.' },
     notifIngestDoneBodyMany: { de: 'Die Dateien sind jetzt durchsuchbar.', en: 'The files can be searched now.' },
     notifIngestFailedTitle: { de: '{file} konnte nicht verarbeitet werden', en: '{file} could not be processed' },
-    notifIngestFailedTitleKb: { de: 'Eine Datei in „{kb}" konnte nicht verarbeitet werden', en: 'A file in "{kb}" could not be processed' },
+    notifIngestFailedTitleKb: { de: 'Eine Datei in „{kb}“ konnte nicht verarbeitet werden', en: 'A file in "{kb}" could not be processed' },
     notifIngestFailedTitleNoFile: { de: 'Eine Datei konnte nicht verarbeitet werden', en: 'A file could not be processed' },
     notifIngestFailedReason: { de: 'Grund: {reason}', en: 'Reason: {reason}' },
     notifIngestFailedBody: {
@@ -112,7 +112,7 @@ export const notificationsTranslations = {
     },
     notifResearchDoneTitle: { de: 'Webrecherche fertig: {goal}', en: 'Web research done: {goal}' },
     notifResearchDoneTitleNoGoal: { de: 'Webrecherche fertig', en: 'Web research done' },
-    notifResearchDoneBody: { de: 'Der Bericht liegt in deiner Bibliothek und ist in „{kb}" durchsuchbar.', en: 'The report is in your library and can be searched in "{kb}".' },
+    notifResearchDoneBody: { de: 'Der Bericht liegt in deiner Bibliothek und ist in „{kb}“ durchsuchbar.', en: 'The report is in your library and can be searched in "{kb}".' },
     notifResearchDoneBodyNoKb: { de: 'Der Bericht liegt in deiner Bibliothek.', en: 'The report is in your library.' },
     notifResearchFailedTitle: { de: 'Webrecherche fehlgeschlagen: {goal}', en: 'Web research failed: {goal}' },
     notifResearchFailedTitleNoGoal: { de: 'Webrecherche fehlgeschlagen', en: 'Web research failed' },
