@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useId, useMemo, useState } from 'react';
-import { BookOpen, Download, ExternalLink, Globe, Rss, type LucideIcon } from 'lucide-react';
+import { BookOpen, Download, ExternalLink, Globe, RefreshCw, Rss, type LucideIcon } from 'lucide-react';
 import {
     Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, RichTextEditor, buttonVariants, type RichTextEditorLabels,
 } from '@ki4jlu/design-system';
@@ -17,6 +17,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { useFormValidation } from '../../hooks/useFormValidation';
 import { usePreviewBackLink, type PreviewBack } from '../preview/PreviewHeader';
 import { PreviewDialog } from '../preview/PreviewDialog';
+import type { WebsiteSync } from '../sources/sourceDetails';
 
 /**
  * Text sources in the DS `RichTextEditor` (Tiptap, markdown in and out), in
@@ -229,6 +230,8 @@ export const TextSourceModal = memo(TextSourceModalComp);
 interface TextSourceViewerProps {
     show: boolean;
     onClose: () => void;
+    /** The file shown: another one (a website's new copy keeps the name) is another document. */
+    fileId?: string;
     fileName: string;
     /** The file's stored text. */
     content: string;
@@ -244,6 +247,8 @@ interface TextSourceViewerProps {
     canDownload: boolean;
     /** Where the original downloads from when it is not a KB file (the caller's own library file). */
     downloadPath?: string;
+    /** A single-page website: its last sync and the button that fetches it again. */
+    websiteSync?: WebsiteSync;
 }
 
 /** A stored copy of something on the web: its label, glyph, and that its heading is its title. */
@@ -265,8 +270,8 @@ function webKindOf(origin: string | undefined, originUrl: string | undefined, co
 }
 
 /** An existing text source in the same window, read-only, with a download like the PDF preview's. */
-const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, fileName, content, format, back, extractedFrom, origin, canDownload, downloadPath }) => {
-    const { t } = useTheme();
+const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, fileId, fileName, content, format, back, extractedFrom, origin, canDownload, downloadPath, websiteSync }) => {
+    const { t, language } = useTheme();
     const toast = useToast();
     const confluenceBase = useOptionalSiteConfigs()?.confluence_base_url;
     // The word count is in the header's meta line, not the toolbar (`count="none"`).
@@ -279,6 +284,13 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
     const shown = isMarkdown ? renderHtmlBlocks(stripped) : stripped;
     const words = shown.split(/\s+/).filter(Boolean).length;
     const backLink = usePreviewBackLink(back);
+    // Locked until the request is answered, so a double click asks once.
+    const [syncing, setSyncing] = useState(false);
+    const startSync = () => {
+        setSyncing(true);
+        void Promise.resolve(websiteSync?.onSync?.()).finally(() => setSyncing(false));
+    };
+    const syncedAt = websiteSync && new Date(websiteSync.lastSyncedAt).toLocaleString(language === 'en' ? 'en-GB' : 'de-DE', { dateStyle: 'medium', timeStyle: 'short' });
     // A page or feed item is stored as "# <title>" + "Source: <url>"; its
     // heading is the real title (the file name is a sanitised, hashed copy).
     const webKind = extractedFrom ? null : webKindOf(origin, originUrl, confluenceBase);
@@ -306,10 +318,10 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
             icon={webKind ? WEB_KIND[webKind].icon : undefined}
             title={heading ?? fileName}
             fileTitle={!heading}
-            subtitle={`${extractedFrom
+            subtitle={<>{`${extractedFrom
                 ? fillTemplate(t('previewDocumentSubtitle'), { kind: t(SOURCE_KIND_LABEL_KEY[sourceKind(fileName)]) })
                 : webKind ? t(WEB_KIND[webKind].subtitle)
-                : t(isMarkdown ? 'previewMarkdownSubtitle' : 'previewTextSubtitle')} · ${fillTemplate(t('previewWordCount'), { count: words })}`}
+                : t(isMarkdown ? 'previewMarkdownSubtitle' : 'previewTextSubtitle')} · ${fillTemplate(t('previewWordCount'), { count: words })}`}{websiteSync && ` · ${t('lastSynced')} ${syncedAt}`}{websiteSync?.failed && <span className="text-error"> · {t('websiteSyncFailed')}</span>}</>}
             actions={originUrl && (
                 <a href={originUrl} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                     <ExternalLink size={14} aria-hidden="true" />
@@ -319,7 +331,7 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
         >
             <RichTextEditor
                 // A different file is a different document: the editor reads `value` once.
-                key={`${fileName}\0${shown.length}`}
+                key={`${fileId}\0${fileName}\0${shown.length}`}
                 bare
                 plain
                 readOnly
@@ -330,10 +342,19 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
                 aria-label={fileName}
                 value={shown}
                 labels={labels}
-                toolbarEnd={canDownload && (
-                    <Button variant="ghost" size="icon" onClick={() => { void download().catch(() => toast.error(t('previewLoadError'))); }} aria-label={`${t('download')} ${fileName}`} title={t('download')}>
-                        <Download size={16} aria-hidden="true" />
-                    </Button>
+                toolbarEnd={(canDownload || websiteSync?.onSync) && (
+                    <>
+                        {websiteSync?.onSync && (
+                            <Button variant="ghost" size="icon" disabled={syncing || websiteSync.syncing} onClick={startSync} aria-label={t('webSourceSyncNow')} title={t('webSourceSyncNow')}>
+                                <RefreshCw size={16} className={websiteSync.syncing ? 'animate-spin' : undefined} aria-hidden="true" />
+                            </Button>
+                        )}
+                        {canDownload && (
+                            <Button variant="ghost" size="icon" onClick={() => { void download().catch(() => toast.error(t('previewLoadError'))); }} aria-label={`${t('download')} ${fileName}`} title={t('download')}>
+                                <Download size={16} aria-hidden="true" />
+                            </Button>
+                        )}
+                    </>
                 )}
             />
         </PreviewDialog>

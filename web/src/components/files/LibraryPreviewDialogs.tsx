@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import type { PdfFocus } from '../../utils/passageMarks';
 import type { PreviewBack } from '../preview/PreviewHeader';
+import type { WebsiteSync } from '../sources/sourceDetails';
 
 const PdfPreviewModal = lazy(() => import('../preview/PdfPreviewModal').then(m => ({ default: m.PdfPreviewModal })));
 const MediaPreviewModal = lazy(() => import('../preview/MediaPreviewModal').then(m => ({ default: m.MediaPreviewModal })));
@@ -28,12 +29,14 @@ export type LibraryPreviewTarget = (
  * The dialogs of a library file's preview (useLibraryPreview opens them):
  * the sources list's own, reading the owner-only library routes.
  */
-export function LibraryPreviewDialogs({ open, onClose: close, onLeave, canDownload = true }: {
+export function LibraryPreviewDialogs({ open, onClose: close, onLeave, canDownload = true, website }: {
     canDownload?: boolean;
     open: LibraryPreviewTarget | null;
     onClose: () => void;
     /** Closes the preview for its way back, without returning focus (the list it goes back to takes it). */
     onLeave: () => void;
+    /** The sync of the single-page website whose page is file `fileId`. */
+    website?: { fileId: string; sync: WebsiteSync } | null;
 }) {
     const target = open?.back;
     const back = target && { trail: target.trail, onBack: () => { onLeave(); target.onBack(); } };
@@ -47,7 +50,7 @@ export function LibraryPreviewDialogs({ open, onClose: close, onLeave, canDownlo
             <MediaPreviewModal show onClose={close} fileId={open.id} fileName={open.name} kind={open.kind} back={back} userFileId={open.kbFile ? undefined : open.id} canDownload={canDownload} />
         )}
         {open?.kind === 'text' && (
-            <TextSourceViewer show onClose={close} fileName={open.name} content={open.content} format={open.format} back={back} origin={open.origin}
+            <TextSourceViewer show onClose={close} fileId={open.id} fileName={open.name} content={open.content} format={open.format} back={back} origin={open.origin} websiteSync={website?.fileId === open.id ? website.sync : undefined}
                 extractedFrom={open.extracted ? open.id : undefined}
                 downloadPath={open.downloadPath ?? `/api/library/files/${open.id}/download`} canDownload={canDownload} />
         )}

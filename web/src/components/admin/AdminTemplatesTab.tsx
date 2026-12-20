@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import axios from 'axios';
 import { ArrowDown, ArrowUp, Ban, Pencil, Plus, Save, Star, Trash2, Undo2 } from 'lucide-react';
 import {
-    Badge, BreadcrumbBack, Button, ColorField, Notice, SettingsRow, Switch, Tabs, TabsContent, TabsList, TabsTrigger, cardAccentStyle,
+    Badge, BreadcrumbBack, Button, ColorField, SettingsRow, Switch, Tabs, TabsContent, TabsList, TabsTrigger, cardAccentStyle, Alert, AlertDescription
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -98,7 +98,7 @@ function RoleTemplatesPanel({ footerSlot }: { footerSlot: HTMLElement | null }) 
         );
     }
 
-    if (failed) return <Notice tone="warning">{t('tplLoadError')}</Notice>;
+    if (failed) return <Alert icon={null} tone="warning"><AlertDescription>{t('tplLoadError')}</AlertDescription></Alert>;
     if (!templates) return <p className="m-0 text-on-surface-variant">{t('loading')}</p>;
 
     const move = (i: number, by: -1 | 1) => {
@@ -286,7 +286,7 @@ function TemplateEditor({
                 <p className="m-0 text-sm text-on-surface-variant">{t('tplAutoTranslate')}</p>
             </div>
 
-            {failed && <Notice tone="warning">{t('tplLoadError')}</Notice>}
+            {failed && <Alert icon={null} tone="warning"><AlertDescription>{t('tplLoadError')}</AlertDescription></Alert>}
             {!failed && !role && <p className="m-0 text-on-surface-variant">{t('loading')}</p>}
             {catalog && role && (
                 <RoleEditorBody

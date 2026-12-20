@@ -100,6 +100,14 @@ func runOne(ctx context.Context, searcher Searcher, q Question, k int) QuestionR
 	}
 	qr.Retrieved = chunks
 
+	qr.Metrics = ScoreChunks(q, chunks, k)
+	return qr
+}
+
+// ScoreChunks scores chunks (already cut to k) against the question's ground
+// truth. runOne and drivers that collect their chunks elsewhere (cmd/eval-chat)
+// share it.
+func ScoreChunks(q Question, chunks []RetrievedChunk, k int) PerQuestionMetrics {
 	// Golden labels can name relevant files by file_id (UUID), file_name, or
 	// both. We assign a synthetic canonical token to each labeled file (F0,
 	// F1, …) and map every retrieved chunk to that token if its file_id or
@@ -123,14 +131,13 @@ func runOne(ctx context.Context, searcher Searcher, q Question, k int) QuestionR
 		tokens[i] = canonicalToken(c, aliasToCanonical)
 	}
 
-	qr.Metrics = PerQuestionMetrics{
+	return PerQuestionMetrics{
 		K:              k,
 		RecallAtK:      Recall(tokens, truth),
 		PrecisionAtK:   Precision(tokens, truth),
 		ReciprocalRank: ReciprocalRank(tokens, truth),
 		NDCGAtK:        NDCG(tokens, truth),
 	}
-	return qr
 }
 
 // buildTruth assigns a synthetic canonical token (F0, F1, …) to every
