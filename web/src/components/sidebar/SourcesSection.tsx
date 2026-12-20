@@ -10,7 +10,7 @@ import { sourceIconFor, sourceTypeLabel } from './sourceIconFor';
 import { SourceHoverPreview, SyncedSourceHoverPreview } from './SourceHoverPreview';
 import { useSourcePreviews } from '../../hooks/sourcePreviews';
 import { cardFiles, confluenceKey, feedExcluded, feedKey, fileKey, gitKey, syncedExcluded, webKey, type SourceKey } from './sourceSelection';
-import { SOURCE_TYPE_CHIP, displayedRssFeed, displayedWebSource, sourceDetailsTitle, syncedSourceErrorKey, type SyncedSourceTarget } from '../sources/sourceDetails';
+import { SOURCE_TYPE_CHIP, displayedRssFeed, displayedWebSource, singlePageOf, sourceDetailsTitle, syncedSourceErrorKey, type SyncedSourceTarget } from '../sources/sourceDetails';
 import { INGEST_STAGE_LABEL_KEYS } from '../../utils/ingestStages';
 import type { PendingUpload } from '../../hooks/useFileManagement';
 import { fillTemplate } from '../../utils/sourceDisplay';
@@ -397,6 +397,9 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                 })}
                 {webSources.map(source => {
                     const target: SyncedSourceTarget = { kind: 'web', source: displayedWebSource(source, syncingWebSourceIds?.has(source.id) ?? false) };
+                    const pages = files.filter(f => f.webSourceId === source.id);
+                    // A single page opens as that page: there are no entries to show details of.
+                    const opensPage = canPreview && singlePageOf(target, pages) !== null;
                     return (
                         <SyncedSourceHoverPreview key={`web-${source.id}`} target={target}>
                         <SidebarCard
@@ -404,10 +407,10 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             title={sourceDetailsTitle(target)}
                             onOpen={() => onViewSource(target)}
                             error={errorOf({ kind: 'web', source: source })}
-                            busy={errorOf({ kind: 'web', source: source }) ? undefined : syncedBusy(source.status === 'syncing' || (syncingWebSourceIds?.has(source.id) ?? false), files.filter(f => f.webSourceId === source.id))}
+                            busy={errorOf({ kind: 'web', source: source }) ? undefined : syncedBusy(source.status === 'syncing' || (syncingWebSourceIds?.has(source.id) ?? false), pages)}
                             actionsLabel={t('sourceActions')}
                             actions={[
-                                { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
+                                ...(opensPage ? [] : [{ label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) }]),
                                 { label: t('selectSources'), icon: <ListChecks size={16} aria-hidden="true" />, onSelect: onStartSelection },
                                 ...(canManage && onUpdateWebSource && onSyncWebSourceNow ? manageActions({
                                     status: source.status,

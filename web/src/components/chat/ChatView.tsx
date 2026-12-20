@@ -41,7 +41,7 @@ import {
   InputGroupAddon,
   ChatStage, ChatStageColumn, Skeleton, SkeletonText, PromptInput, PromptSuggestions, PromptInputButton, PromptInputSubmit,
   PromptInputActionMenu, PromptInputActionMenuTrigger, PromptInputActionMenuContent, PromptInputActionMenuItem, PromptInputActionAddAttachments,
-  PromptInputAttachments, PromptInputAttachment, usePromptInputAttachments, Badge, Notice,
+  PromptInputAttachments, PromptInputAttachment, usePromptInputAttachments, Badge,
   DropdownMenuLabel, DropdownMenuSeparator, Tooltip, TooltipTrigger, TooltipContent,
   Alert, AlertDescription, AlertAction, Spinner, Button, AppShellSidePanel, usePersistedWidth,
   MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem, MessageScrollerButton,
@@ -499,7 +499,7 @@ const ChatViewComp = () => {
                       {roleHeader && (chatRoleName ? (
                         <Badge tone="primary">{t('asstRoleBadge').replace('{role}', chatRoleName)}</Badge>
                       ) : chat.chatRoleId ? (
-                        <Notice tone="neutral" className="max-w-xl">{t('asstRoleDeleted')}</Notice>
+                        <Alert icon={null} tone="neutral" className="max-w-xl"><AlertDescription>{t('asstRoleDeleted')}</AlertDescription></Alert>
                       ) : null)}
                     </>
                   ) : undefined}

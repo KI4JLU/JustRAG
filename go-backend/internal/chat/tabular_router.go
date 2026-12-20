@@ -13,6 +13,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -93,10 +94,20 @@ type TabularRouterInput struct {
 // TabularRouterResult is what the two chat paths apply.
 type TabularRouterResult struct {
 	Fired          bool
-	SearchQuery    string // input query with id literals quoted (always set)
-	ForceSimpleArm bool   // true whenever the KB has >= 1 table
-	Addendum       string // "" when nothing to inject
+	SearchQuery    string         // input query with id literals quoted (always set)
+	ForceSimpleArm bool           // true whenever the KB has >= 1 table
+	Addendum       string         // "" when nothing to inject
+	Result         *TabularResult // nil unless the query returned rows
 	Trace          *TabularTrace
+}
+
+// TabularResult is the result of a successful query.
+type TabularResult struct {
+	// Addendum is the query with its rows, as the answer prompt shows it.
+	Addendum string
+	// Numbers are the numeric cells: the figures the query computed, without
+	// the numbers its SQL names. Texts are the other cells (dates, texts).
+	Numbers, Texts []string
 }
 
 // TabularTrace is persisted post-response (query log) and surfaced to eval.
@@ -368,6 +379,7 @@ func (r *TabularRouter) Run(ctx context.Context, in TabularRouterInput) TabularR
 					out.RowCount, capped, false,
 					tabularSources(in.Language, info.Tables, entries),
 				)
+				res.Result = newTabularResult(res.Addendum, out)
 				return res
 			}
 		}
@@ -401,6 +413,35 @@ func (r *TabularRouter) Run(ctx context.Context, in TabularRouterInput) TabularR
 	observability.RecordTabularRouterRepairs(res.Trace.Repairs)
 	emitTabularSQLOutcome(in, res.Trace, lastFailure)
 	res.Addendum = r.attemptedOnly(in.Language)
+	return res
+}
+
+// plainDecimal is a NUMERIC cell: sqlexec returns it as such a string. A TEXT
+// cell of digits looks the same and counts as a figure too: a sheet column
+// with a few non-numbers is stored as TEXT.
+var plainDecimal = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
+
+func newTabularResult(addendum string, out *sqlexec.Result) *TabularResult {
+	res := &TabularResult{Addendum: addendum}
+	for _, row := range out.Rows {
+		for _, col := range out.Columns {
+			v := row[col]
+			if v == nil {
+				continue
+			}
+			text := fmt.Sprint(v)
+			numeric := plainDecimal.MatchString(text)
+			switch v.(type) {
+			case int, int16, int32, int64, float32, float64:
+				numeric = true
+			}
+			if numeric {
+				res.Numbers = append(res.Numbers, text)
+			} else {
+				res.Texts = append(res.Texts, text)
+			}
+		}
+	}
 	return res
 }
 

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import axios from 'axios';
 import { useWebTools } from './useWebTools';
-import type { FileEntry } from '../types';
+import type { FileEntry, KnowledgeBase } from '../types';
 
 vi.mock('axios');
 vi.mock('../contexts/ThemeContext', () => ({
@@ -88,5 +88,42 @@ describe('useWebTools.handlePreviewSource', () => {
     const { result } = setup();
     act(() => result.current.handlePreviewSource(file('a.pdf'), undefined, { back }));
     expect(result.current.pdfPreview).toEqual({ fileId: 'id-a.pdf', fileName: 'a.pdf', page: 1, back });
+  });
+});
+
+// Oracle: the review's findings — an import can outlive the dialog and the
+// topic it was started in, and a refresh can outlive the preview.
+describe('useWebTools websites', () => {
+  beforeEach(() => vi.clearAllMocks());
+  const kb = (id: string) => ({ id } as KnowledgeBase);
+
+  it.each([['kb-a', [['kb-a']]], ['kb-b', []]])('an import into kb-a that ends while %s is open reads only the open topic\'s files', async (openId, reads) => {
+    let finish!: () => void;
+    vi.mocked(axios.post).mockReturnValue(new Promise(resolve => { finish = () => resolve({ data: {} }); }));
+    const fetchFiles = vi.fn().mockResolvedValue(undefined);
+    const changed = vi.fn();
+    window.addEventListener('jlu:library-changed', changed);
+    const { result, rerender } = renderHook(({ id }) => useWebTools({ currentKb: kb(id), fetchFiles }), { initialProps: { id: 'kb-a' } });
+    const done = result.current.addWebsites(['https://a.de/'], []);
+    rerender({ id: openId });
+    await act(async () => { finish(); await done; });
+    window.removeEventListener('jlu:library-changed', changed);
+    expect(fetchFiles.mock.calls).toEqual(reads);
+    // An open Dateien view re-reads.
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a website\'s new copy in place, without opening a closed preview', async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: 'alt' });
+    const { result } = renderHook(() => useWebTools({ currentKb: kb('kb-a'), fetchFiles: vi.fn() }));
+    act(() => result.current.handlePreviewSource(file('a.md', 'text/markdown'), undefined, { websiteId: 'w1' }));
+    await waitFor(() => expect(result.current.previewPage?.content).toBe('alt'));
+    act(() => result.current.setShowPreviewModal(false));
+    vi.mocked(axios.get).mockResolvedValue({ data: 'neu' });
+    await act(async () => { await result.current.refreshWebsitePreview('another', file('b.md')); });
+    expect(result.current.previewPage?.content).toBe('alt');
+    await act(async () => { await result.current.refreshWebsitePreview('id-a.md', file('b.md')); });
+    expect(result.current.previewPage).toMatchObject({ content: 'neu', fileId: 'id-b.md', websiteId: 'w1' });
+    expect(result.current.showPreviewModal).toBe(false);
   });
 });
