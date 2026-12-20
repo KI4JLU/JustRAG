@@ -131,6 +131,7 @@ All eval flags: `docs/eval-cli.md`. PGO-ready: drop a prod CPU profile at `go-ba
   - measure in the browser with a large dataset before calling it done, and add a test with a long list for anything you chunk or virtualise.
   A control that is slow at scale is fixed in the design system, not worked around per view.
 - Layout comes from the design system (`AppShellLayout`, `ChatStage` + `ChatStageColumn`, `GridLayout`, …): no layout geometry in app CSS, no selectors on DS `data-slot`s, no `--chat-*`/`--app-shell-*` arithmetic. Enforced by `src/test/layoutGuard.test.ts` (its baseline only shrinks); a missing layout is built in the DS.
+- **Design system first — before building any UI.** UI follows the design system's consumer rules (`rules/INDEX.md` in the DS package, `node_modules/@ki4jlu/design-system/rules/`; also in `KI4JLU/Design-System`), above all CMP-07 "Design system first": read it before building UI. A missing part is built in the DS, a DS defect is fixed there.
 - Design-system dev loop: `cd web && npm run dev:ds` (sibling `../../JLU-Design-System`) or `DS_LOCAL=<path> npm run dev` — resolves the DS source in the dev server only; builds still use the pinned tag, so bump the pin before merging DS-dependent work.
 
 ### Root workspace / Docker
