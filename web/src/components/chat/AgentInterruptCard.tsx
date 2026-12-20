@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Button, Notice, Skeleton, Stack } from '@ki4jlu/design-system';
+import { Alert, AlertDescription, Button, Skeleton, Stack } from '@ki4jlu/design-system';
 import { useChatTurns } from '../../chatTurns/context';
 import { approvalGrant, approvalTool, type AgentCheckpoint, type AgentInterrupt, type AgentResume, type QuestionApproval, type ToolDecision } from '../../chatTurns/agent';
 import type { TrajectoryEvent } from '../../types';
@@ -112,7 +112,7 @@ export function AgentInterruptCard({ chatId, turnId, agentId, kbId, interrupts, 
         }} />;
     })}</Stack>;
   }
-  if (pause.reason !== 'no_evidence' && pause.reason !== 'no_files') return <Notice>{t('agentPaused')}</Notice>;
+  if (pause.reason !== 'no_evidence' && pause.reason !== 'no_files') return <Alert tone="neutral" icon={null}><AlertDescription>{t('agentPaused')}</AlertDescription></Alert>;
   const web = pause.metadata?.actions?.find(action => action.id === 'web');
   // The answer becomes a row of the log at once, as the stored answer has it (answerSteps: agent_input).
   const answered = (action?: string): TrajectoryEvent[] =>

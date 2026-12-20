@@ -30,7 +30,7 @@ SANDBOX_URL, SANDBOX_TOKEN                     # app server env: the sandbox ser
 chat_code_exec_enabled           = true        # GLOBAL-ONLY, default false
 ```
 
-Migration 0146 adds independent chat approvals and step accounting. Atlas asks before running Python. Set `agent_chat_allow_chat_approval=false` to require a fresh decision on every call. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`): the Atlas agent chat and a topic chat in agent mode with an attached document (`chat_topic_agent_enabled`) do, other topic chats and planners cannot. For a full five-minute tool call, give the detached agent deadline enough time for model generation as well. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat (agent mode does not apply that budget).
+Migration 0146 adds independent chat approvals and step accounting. Atlas asks before running Python. Set `agent_chat_allow_chat_approval=false` to require a fresh decision on every call. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`): the Atlas agent chat and a topic chat in agent mode (`chat_topic_agent_enabled` with an attached document, `chat_topic_agent_questions_enabled` without) do, other topic chats and planners cannot. For a full five-minute tool call, give the detached agent deadline enough time for model generation as well. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat (agent mode does not apply that budget).
 
 ## Agent mode for document checks
 
@@ -41,6 +41,15 @@ chat_topic_agent_inline_kb_tokens = 24000      # GLOBAL-ONLY, 0-200000, 0 = neve
 ```
 
 No migration. Set up code execution first (above). The agent answers only in chats with an attached document; every other question is answered as before. To try it in one topic, leave the global switch off and turn it on in that topic's RAG settings; to leave one topic out, turn it off there. Mechanism: `docs/agent-orchestration.md` § Topic agent mode.
+
+## Agent mode for questions
+
+```
+chat_code_exec_enabled                = true   # GLOBAL-ONLY; optional; the calculator is always there, without code execution lists, large sums, dates and statistics are missing
+chat_topic_agent_questions_enabled    = true   # global (admin Agent panel, "Anhänge") or per topic; default false
+```
+
+No migration; independent of `chat_topic_agent_enabled` (a turn with an attached document follows that one). The agent answers streaming questions without an attached document, after the normal search, and replaces Supervisor, Plan-and-Execute and Agentic for them; Comparison, reformat follow-ups, policy-fixed routes and `webSearch: true` turns stay as they are, and DRIFT, long-context and the overview table keep the turns they take today. To try it in one topic, leave the global switch off and turn it on in that topic's RAG settings; to leave one topic out, turn it off there. Mechanism: `docs/agent-orchestration.md` § Topic agent mode, "Agent mode for questions".
 
 ## Answer-time tool calling
 

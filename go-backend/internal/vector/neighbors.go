@@ -255,8 +255,8 @@ func toInt(v any) (int, bool) {
 	}
 }
 
-// extractPages extracts page numbers from metadata "page" (single) and "pages" (slice).
-func extractPages(meta map[string]any) []int {
+// PagesFromMetadata extracts page numbers from metadata "page" (single) and "pages" (slice).
+func PagesFromMetadata(meta map[string]any) []int {
 	var pages []int
 	if v, ok := meta["page"]; ok {
 		if n, ok := toInt(v); ok {
