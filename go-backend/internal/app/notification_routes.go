@@ -80,7 +80,8 @@ func (rc *routeCtx) mirrorNotice(ctx context.Context, n siteconfig.SystemNoticeS
 		return
 	}
 	a := notifications.Announcement{
-		Title: n.Title, Text: n.Text, Tone: n.Tone, LinkURL: n.LinkURL, LinkLabel: n.LinkLabel,
+		Title: n.Title, Text: n.Text, TitleEn: n.TitleEn, TextEn: n.TextEn,
+		Tone: n.Tone, LinkURL: n.LinkURL, LinkLabel: n.LinkLabel,
 	}
 	bg := context.WithoutCancel(ctx)
 	safego.Go(func() {
