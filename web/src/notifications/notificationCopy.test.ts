@@ -121,9 +121,9 @@ describe('notificationCopy', () => {
       type: 'kb_role_changed', category: 'shares', actor: { id: 'u', name: 'M. Becker' },
       data: { kbTitle: 'X', role: 'owner', previousRole: 'admin' },
     }), en);
-    expect(to.title).toBe('M. Becker transferred ownership of "X" to you');
+    expect(to.title).toBe('M. Becker transferred ownership of “X” to you');
     const away = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'admin', previousRole: 'owner' } }), en);
-    expect(away.title).toBe('Ownership of "X" was transferred to someone else');
+    expect(away.title).toBe('Ownership of “X” was transferred to someone else');
     expect(away.body).toBe('You keep the “Manage” role.');
     const note = notificationCopy(n({ type: 'feedback_resolved', kbId: 'kb1', data: { kbTitle: 'Plone', note: 'Thanks!' } }), en);
     expect(note.body).toBe('“Thanks!”');

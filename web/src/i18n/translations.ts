@@ -1284,7 +1284,7 @@ export const translations = {
     kbAccessChipLabel: { de: 'Deine Berechtigung: {role}. Details anzeigen', en: 'Your access: {role}. Show details' },
     kbAccessShowDetails: { de: 'Details anzeigen', en: 'Show details' },
     kbAccessHeading: { de: 'Deine Berechtigung in diesem Thema', en: 'Your access to this topic' },
-    kbAccessPreviewHeading: { de: 'Du siehst das Thema als', en: 'You see this topic as' },
+    kbAccessPreviewHeading: { de: 'Vorschau mit der Rolle', en: 'Preview with the role' },
     kbAccessYouCan: { de: 'Du kannst', en: 'You can' },
     kbAccessNotGranted: { de: 'Nicht freigegeben', en: 'Not granted' },
     kbAccessRightAsk: { de: 'Fragen stellen und Antworten lesen', en: 'Ask questions and read the answers' },

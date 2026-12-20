@@ -59,3 +59,23 @@ describe('KbAccessChip for a superadmin', () => {
     expect(chip).not.toHaveTextContent(DE.kbAccessQualifierSuperadmin);
   });
 });
+
+describe('KbAccessChip owner vs admin for screen readers', () => {
+  const member = (role: 'owner' | 'admin') => kb({ myRole: role, effectiveRole: role, roleOrigin: 'member', userId: role === 'owner' ? 'me' : 'other' });
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  it('names the owner with the ownership qualifier, in the chip and the popover', async () => {
+    render(<KbAccessChip kb={member('owner')} />);
+    const chip = screen.getByRole('button', { name: new RegExp(esc(`${DE.kbRoleOwner} ${DE.kbRoleOwnerSr}`)) });
+    await userEvent.click(chip);
+    expect(screen.getAllByText(DE.kbRoleOwnerSr, { exact: false }).some((el) => el.classList.contains('sr-only'))).toBe(true);
+  });
+
+  it('leaves the qualifier off for a non-owner admin', async () => {
+    render(<KbAccessChip kb={member('admin')} />);
+    const chip = screen.getByRole('button', { name: new RegExp(esc(DE.kbRoleAdmin)) });
+    expect(chip.getAttribute('aria-label')).not.toContain(DE.kbRoleOwnerSr);
+    await userEvent.click(chip);
+    expect(screen.queryByText(DE.kbRoleOwnerSr, { exact: false })).toBeNull();
+  });
+});
