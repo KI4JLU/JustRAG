@@ -109,7 +109,7 @@ export const filesTranslations = {
     filesOneFile: { de: '1 Datei', en: '1 file' },
     filesSourceOneEntry: { de: '1 Eintrag', en: '1 item' },
     filesSourceEntries: { de: '{n} Einträge', en: '{n} items' },
-    filesOlderCrawl: { de: 'Gecrawlte Seiten · {topic}', en: 'Crawled pages · {topic}' },
+    filesOlderCrawl: { de: 'Websites · {topic}', en: 'Websites · {topic}' },
     filesMove: { de: 'Verschieben', en: 'Move' },
     filesMoveTo: { de: '{n} Dateien in einen Ordner verschieben.', en: 'Move {n} files to a folder.' },
     filesPickFolder: { de: 'Ordner suchen', en: 'Search folders' },

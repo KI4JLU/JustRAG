@@ -332,8 +332,9 @@ var ignoredKeys = map[string]string{
 
 	// Topic agent: answer-mode gate for document checks (global, per-KB override), and the global
 	// token limit under which a topic's rules are inlined into its prompt.
-	"chat_topic_agent_enabled":          "answering-mode gate (document-check agent) of chats with an attached document, not a pipeline stage",
-	"chat_topic_agent_inline_kb_tokens": "global-only token limit for inlining a topic's rules; agent-mode input sizing, not a pipeline stage",
+	"chat_topic_agent_enabled":           "answering-mode gate (document-check agent) of chats with an attached document, not a pipeline stage",
+	"chat_topic_agent_questions_enabled": "answering-mode gate (topic agent for questions) that replaces the answer call after the pipeline, not a pipeline stage",
+	"chat_topic_agent_inline_kb_tokens":  "global-only token limit for inlining a topic's rules; agent-mode input sizing, not a pipeline stage",
 
 	// Sheet profiler (spreadsheet rework Phase 1): ingest-time knobs. The
 	// profiler runs inside the spreadsheet ingest branch (ingestion-side),

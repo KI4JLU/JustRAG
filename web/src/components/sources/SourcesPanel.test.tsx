@@ -12,7 +12,7 @@ let sectionProps: Record<string, unknown> = {};
 vi.mock('../sidebar/SourcesSection', () => ({
   SourcesSection: (props: Record<string, unknown>) => { sectionProps = props; return <div data-testid="sources-section" />; },
 }));
-vi.mock('../sidebar/CrawlModal', () => ({ CrawlModal: () => null }));
+vi.mock('../sidebar/WebsiteModal', () => ({ WebsiteModal: () => null }));
 vi.mock('../sidebar/RssModal', () => ({ RssModal: () => null }));
 vi.mock('../sidebar/ConfluenceModal', () => ({ ConfluenceModal: () => null }));
 vi.mock('../sidebar/GitRepoModal', () => ({ GitRepoModal: () => null }));
@@ -29,6 +29,8 @@ const deleteRssFeeds = vi.fn(async () => undefined);
 const deleteConfluenceSources = vi.fn(async () => undefined);
 const deleteGitRepoSources = vi.fn(async () => undefined);
 const deleteWebSources = vi.fn(async () => undefined);
+const handlePreviewSource = vi.fn();
+const syncWebSourceNow = vi.fn(async () => undefined);
 let webSources: Array<Record<string, unknown>> = [];
 let rssFeeds: Array<Record<string, unknown>> = [];
 let confluenceSources: Array<Record<string, unknown>> = [];
@@ -46,9 +48,9 @@ vi.mock('../../contexts/KbCoreContext', () => ({
 vi.mock('../../contexts/KbDataContext', () => ({
   useKbData: () => ({
     fileMgmt: { files, uploads: [], filesLoaded: true, retryAllFailed: vi.fn(), fileInputRef: { current: null }, handleToggleFilesSelection, deleteFiles },
-    webTools: { setToolTab: vi.fn(), searchResults: [], crawlResults: [], sourcesAddedCount: 0, setShowWebResults: vi.fn() },
+    webTools: { setToolTab: vi.fn(), searchResults: [], addWebsites: vi.fn(), setShowWebResults: vi.fn(), handlePreviewSource },
     rssFeeds, deleteRssFeeds, confluenceSources, updateConfluenceSource, deleteConfluenceSources, gitRepoSources, deleteGitRepoSources,
-    webSources, deleteWebSources,
+    webSources, deleteWebSources, syncWebSourceNow, syncingWebSourceIds: new Set(),
   }),
 }));
 
@@ -430,10 +432,10 @@ describe('SourcesPanel modes', () => {
   // modes, and removing it removes the source (its pages with it).
   describe('web source rows', () => {
     beforeEach(() => {
-      webSources = [{ id: 'web-1', kind: 'page', url: 'https://example.org/a', syncSchedule: 'manual', status: 'active' }];
+      webSources = [{ id: 'web-1', kind: 'page', url: 'https://example.org/a', syncSchedule: 'manual', status: 'active', pageCount: 1 }];
       files = [
         { id: 'f1', name: 'a.pdf', status: 'completed', origin: 'upload', selected: true },
-        { id: 'w1', name: 'A_9e33e985.md', status: 'completed', origin: 'url', webSourceId: 'web-1', selected: false },
+        { id: 'w1', name: 'A_9e33e985.md', status: 'completed', origin: 'url', webSourceId: 'web-1', selected: false, createdAt: '2026-12-01T09:00:00Z' },
       ];
       rssFeeds = [];
     });
@@ -445,6 +447,20 @@ describe('SourcesPanel modes', () => {
       tick('web:web-1', true);
       await userEvent.click(screen.getByRole('button', { name: 'confirmSourceSelection' }));
       expect(handleToggleFilesSelection).toHaveBeenCalledWith(['f1', 'w1'], true);
+    });
+
+    // Oracle: the decision that a single website has no list: it opens as its page.
+    it.each([
+      ['alone', []],
+      // Its new copy, still indexed (or failed), is no second page.
+      ['while a changed page is indexed again', [{ id: 'w2', name: 'A_9e33e985.md', status: 'processing', origin: 'url', webSourceId: 'web-1', createdAt: '2026-12-02T09:00:00Z' }]],
+    ])('opens a one-page website as its page, %s', (_, more) => {
+      files = [...more, ...files] as typeof files;
+      handlePreviewSource.mockClear();
+      render(<SourcesPanel />);
+      act(() => (sectionProps.onViewSource as (x: unknown) => void)({ kind: 'web', source: { ...webSources[0], lastSyncedAt: null, createdAt: '2026-12-01T09:00:00Z' } }));
+      expect(screen.queryByTestId('source-details-summary')).toBeNull();
+      expect(handlePreviewSource).toHaveBeenCalledWith(expect.objectContaining({ id: 'w1' }), undefined, { websiteId: 'web-1' });
     });
 
     it('the remove mode removes the ticked web source', async () => {

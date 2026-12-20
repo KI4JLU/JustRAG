@@ -88,6 +88,8 @@ func main() {
 	pairwiseB := flag.String("pairwise-b", "", "Pairwise preference mode, side B: the report compared against --pairwise-a. The reported win rate is A's — a win rate below 0.5 means B produced the better answers.")
 	pairwiseOut := flag.String("pairwise-out", "", "Optional path for the pairwise result as JSON (per-pair verdicts incl. both orders' reasoning, counts, Wilson interval, per-route breakdown). Empty = human-readable output only. Also the output path of --pairwise-pool (the pooled report).")
 	pairwisePool := flag.String("pairwise-pool", "", `Wave-5 ruling W5-R1: pool two or more finished --pairwise-out JSONs into ONE win/tie/loss tally, with the win rate, the tie rate and the 95% Wilson interval RECOMPUTED on the pooled decisive pairs (never averaged across runs, which would weight a pair with 4 decisive verdicts like one with 16). Usage: --pairwise-out pooled.json --pairwise-pool a.json b.json — the first path is the flag value, the rest are positional, so EVERY other flag must come BEFORE them (Go's flag parsing stops at the first positional argument; a flag placed after the paths is rejected with an error rather than silently swallowed as a path). Ties stay out of every denominator, as in --pairwise-a/-b. Prints the pooled counts from BOTH sides' view (W5-R1 is stated from side B's) plus a per-input and a per-route pooled table. Reads only files: no retrieval, no judge, no database. Exits 0 on a completed pooling (measurement, not a gate), 2 on a usage error. Pooling assumes every input assigned the SAME configuration to side A — the pairwise JSON carries no report paths, so that cannot be verified here.`)
+	judgeReportIn := flag.String("judge-report", "", "Offline coverage mode: path to a report (e.g. from cmd/eval-chat) whose questions carry expected_points and judge.answer. Sets judge.coverage for each and recomputes the aggregates; searches and answers nothing. Needs --judge-report-out, may not be combined with --golden or --pairwise-a. --judge-model selects the judge.")
+	judgeReportOut := flag.String("judge-report-out", "", "Output path of --judge-report. Must differ from the input: the input is never overwritten.")
 	flag.Parse()
 
 	// The offline modes (--print-keyword-sql, --pairwise-pool,
@@ -105,6 +107,9 @@ func main() {
 		pairwiseB:       *pairwiseB,
 		pairwiseOut:     *pairwiseOut,
 		judgeModel:      *judgeModel,
+		judgeReport:     *judgeReportIn,
+		judgeReportOut:  *judgeReportOut,
+		goldenPath:      *goldenPath,
 	}); handled {
 		if code != 0 {
 			os.Exit(code)

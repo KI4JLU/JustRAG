@@ -3,7 +3,7 @@
 How a chat offers the `code_exec` tool: the model writes Python, the sandbox runs it with the files of the conversation, and files the code writes come back as downloads.
 Backend: `go-backend/internal/codeexec` (turn, files, sandbox client), `internal/mcp/builtin/code_exec.go` (the tool), `internal/app/code_exec.go` (wiring). Setting up the sandbox: `docs/runbooks/code-exec-sandbox.md`.
 
-Topic chats in agent mode with an attached document (`chat_topic_agent_enabled`) use the tool, see `docs/agent-orchestration.md` § Topic agent mode; the general chat does not yet. Without a `codeexec.Turn` in the context it refuses every call; that keeps it out of the other topic chats and the planners.
+Topic chats in agent mode with an attached document (`chat_topic_agent_enabled`) and topic chats answered by the agent without one (`chat_topic_agent_questions_enabled`) use the tool, see `docs/agent-orchestration.md` § Topic agent mode; the general chat does not yet. Without a `codeexec.Turn` in the context it refuses every call; that keeps it out of the other topic chats and the planners.
 
 ## Overview
 
