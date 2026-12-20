@@ -21,7 +21,7 @@ func GenerateStepBackQuery(ctx context.Context, resolver *ConfigResolver, query,
 // the caller override the chat model. Empty modelOverride falls back to
 // the resolver's ChatModel.
 func GenerateStepBackQueryWithModel(ctx context.Context, resolver *ConfigResolver, query, kbID, lang, modelOverride string) (string, error) {
-	result, err := GenerateCompletionWithModel(ctx, resolver, query, prompts.StepBackPrompt(lang), kbID, false, modelOverride)
+	result, err := GenerateCompletionWithModel(WithoutThinking(ctx), resolver, query, prompts.StepBackPrompt(lang), kbID, false, modelOverride)
 	if err != nil {
 		return "", err
 	}

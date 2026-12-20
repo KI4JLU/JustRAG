@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -9,9 +9,21 @@ import { withTruncationNote } from '../../utils/previewText';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
 import { LibraryPreviewDialogs, type LibraryPreviewTarget } from './LibraryPreviewDialogs';
 import type { PreviewBack } from '../preview/PreviewHeader';
+import type { WebsiteSync } from '../sources/sourceDetails';
 
 /** A topic's file without a library row (a synced source's entry). */
 export interface KbFileRef { id: string; name: string; mime: string; kbId: string; origin?: string }
+
+/** `onLeft`: called once when this preview is closed or makes way for another. */
+export type OpenKbFile = (file: KbFileRef, returnFocus?: HTMLElement | null, back?: PreviewBack, onLeft?: () => void) => void;
+
+/** The open page of a single-page website, kept up to date by whoever follows its source (useSourcePreview). */
+export interface WebsitePreview {
+    /** The sync state shown while file `fileId` is open. */
+    setSync: (fileId: string, sync: WebsiteSync) => void;
+    /** Shows `file`, the page's new copy, in place of `shownId`; false when it could not be read. */
+    replace: (shownId: string, file: KbFileRef) => Promise<boolean>;
+}
 
 /** A topic copy whose tables are built (a spreadsheet's preview reads them). */
 const INDEXED = new Set(['completed', 'partial']);
@@ -34,7 +46,8 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
     /** `back`: the way back to the list the file was opened from („‹ crawl"). */
     openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null, back?: PreviewBack) => void;
     /** Opens a file of a topic that has no library row (a synced source's entry), read from that copy. */
-    openKbFile: (file: KbFileRef, returnFocus?: HTMLElement | null, back?: PreviewBack) => void;
+    openKbFile: OpenKbFile;
+    website: WebsitePreview;
     /** Drops the open preview and any load in flight, without moving focus (another preview opens). */
     cancel: () => void;
     previewHost: ReactNode;
@@ -47,24 +60,33 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
     const generation = useRef(0);
     // Focus goes back to the control that opened the preview.
     const opener = useRef<HTMLElement | null>(null);
+    const onLeft = useRef<(() => void) | undefined>(undefined);
+    const leave = useCallback(() => {
+        const left = onLeft.current;
+        onLeft.current = undefined;
+        left?.();
+    }, []);
     const close = useCallback(() => {
+        leave();
         generation.current += 1;
         setOpen(null);
         const back = opener.current;
         opener.current = null;
         if (back?.isConnected) requestAnimationFrame(() => back.focus());
-    }, []);
+    }, [leave]);
     useEffect(() => () => { generation.current += 1; }, []);
     const cancel = useCallback(() => {
+        leave();
         generation.current += 1;
         opener.current = null;
         setOpen(null);
-    }, []);
+    }, [leave]);
 
     // `returnFocus` names the control to focus on close when the focused one
     // goes away on open, such as a menu item.
     const openPreview = useCallback((file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs' | 'origin'>, returnFocus?: HTMLElement | null, back?: PreviewBack) => {
         const show = (target: LibraryPreviewTarget) => setOpen(back ? { ...target, back } : target);
+        leave();
         const { id, name, origin } = file;
         const download = `/api/library/files/${id}/download`;
         const run = ++generation.current;
@@ -111,18 +133,20 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
             default:
                 toast.info(t('previewNotSupported'));
         }
-    }, [t, toast, canPreviewIn, preferKb]);
+    }, [t, toast, canPreviewIn, preferKb, leave]);
 
     // The same kinds the topic's sources list previews, read through the
     // topic file routes.
-    const openKbFile = useCallback((file: KbFileRef, returnFocus?: HTMLElement | null, back?: PreviewBack) => {
+    const openKbFile = useCallback<OpenKbFile>((file, returnFocus, back, left) => {
+        leave();
+        onLeft.current = left;
         const show = (target: LibraryPreviewTarget) => setOpen(back ? { ...target, back } : target);
         const { id, name, kbId, origin } = file;
         const kind = previewKindOf({ name, type: file.mime });
         const downloadPath = `/api/files/${id}/download`;
         const run = ++generation.current;
         const current = () => run === generation.current;
-        const failed = (err: unknown) => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); };
+        const failed = (err: unknown) => { if (!current()) return; leave(); toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); };
         opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
         switch (kind) {
             case 'pdf':
@@ -155,8 +179,26 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
                 opener.current = null;
                 toast.info(t('previewNotSupported'));
         }
-    }, [t, toast]);
+    }, [t, toast, leave]);
 
-    const previewHost = <LibraryPreviewDialogs open={open} onClose={close} onLeave={cancel} />;
-    return { openPreview, openKbFile, cancel, previewHost };
+    const [websiteSync, setWebsiteSync] = useState<{ fileId: string; sync: WebsiteSync } | null>(null);
+    const website = useMemo<WebsitePreview>(() => ({
+        setSync: (fileId, sync) => setWebsiteSync({ fileId, sync }),
+        replace: async (shownId, { id, name, origin }) => {
+            try {
+                const res = await axios.get<string>(`${API_BASE_URL}/api/files/${id}/preview`, { responseType: 'text' });
+                setOpen(prev => (prev?.kind === 'text' && prev.id === shownId
+                    ? { ...prev, id, name, origin, content: String(res.data), downloadPath: `/api/files/${id}/download` }
+                    : prev));
+                setWebsiteSync(prev => (prev?.fileId === shownId ? { ...prev, fileId: id } : prev));
+                return true;
+            } catch (err: unknown) {
+                console.error('Failed to refresh the website preview:', err);
+                return false;
+            }
+        },
+    }), []);
+
+    const previewHost = <LibraryPreviewDialogs open={open} onClose={close} onLeave={cancel} website={websiteSync} />;
+    return { openPreview, openKbFile, website, cancel, previewHost };
 }
