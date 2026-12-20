@@ -190,7 +190,7 @@ func runPairwiseMode(pathA, pathB, outPath, judgeModel string, out io.Writer) er
 
 	kbID := pairwiseKBID(repA, repB)
 	if kbID == "" {
-		return fmt.Errorf("neither report carries a kb_id — the judge model is resolved per KB")
+		return fmt.Errorf("neither report carries a kb_id")
 	}
 
 	cfg, err := config.Load()

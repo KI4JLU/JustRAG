@@ -717,3 +717,20 @@ func TestOrchestratorDispatchAdapter_SupervisorBranchCopiesLLMCalls(t *testing.T
 		t.Fatalf("LLMCalls = %d, want >= 1 (the classification + Supervisor calls happened inside the wrapped ctx)", trace.LLMCalls)
 	}
 }
+
+// The eval harness has no topic agent: its ladder ignores the switch with
+// which production replaces the Supervisor by the agent.
+func TestSelectOrchestrator_NeverTopicAgent(t *testing.T) {
+	cfg := &stubSiteCfg{values: map[string]string{
+		"chat_supervisor_enabled":            "true",
+		"chat_topic_agent_questions_enabled": "true",
+	}}
+	for queryType, want := range map[string]string{
+		vector.QueryTypeComplexReasoning: OrchestratorSupervisor,
+		vector.QueryTypeLookup:           OrchestratorStandard,
+	} {
+		if got, _, _ := SelectOrchestrator(context.Background(), cfg, queryType, "Wie hoch war der Etat 2024?", chatpolicy.Signals{}); got != want {
+			t.Errorf("%s: got %q, want %q", queryType, got, want)
+		}
+	}
+}

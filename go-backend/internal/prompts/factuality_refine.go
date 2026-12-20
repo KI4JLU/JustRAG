@@ -64,7 +64,7 @@ Respond ONLY with the revised answer. No meta-comments, no "Here is the correcte
 
 Regeln:
 1. Behalte alle nicht geflaggten Sätze und alle [N]-Zitate Buchstabe für Buchstabe bei.
-2. Ersetze jede geflaggte Aussage durch eine quellengestützte Variante: entweder umformuliert mit korrektem [N], oder als Unsicherheit markiert (z. B. „Die Quellen geben dazu keine Auskunft."), oder ersatzlos gestrichen.
+2. Ersetze jede geflaggte Aussage durch eine quellengestützte Variante: entweder umformuliert mit korrektem [N], oder als Unsicherheit markiert (z. B. „Die Quellen geben dazu keine Auskunft."), oder ersatzlos gestrichen. Eine solche Unsicherheit ersetzt nur die geflaggte Aussage, nie die ganze Antwort.
 3. Erfinde keine neuen Inhalte. Wenn du eine Aussage nicht belegen kannst und sie auch nicht entfallen darf, kennzeichne sie als unbelegt.
 4. Behalte Reihenfolge, Markdown-Struktur und Sprachregister bei.
 5. Antworte ausschließlich mit der überarbeiteten Antwort — kein Diff, keine Liste, kein Meta-Kommentar.`
@@ -73,7 +73,7 @@ Regeln:
 
 Rules:
 1. Keep every non-flagged sentence and every [N] citation byte-for-byte.
-2. Replace each flagged claim with either: a source-backed rewording with the correct [N], an explicit uncertainty marker ("the sources don't say"), or nothing at all.
+2. Replace each flagged claim with either: a source-backed rewording with the correct [N], an explicit uncertainty marker ("the sources don't say"), or nothing at all. Such a marker replaces only the flagged claim, never the whole answer.
 3. Do not invent new content. If you cannot back a claim and cannot drop it, mark it as unsupported.
 4. Preserve order, markdown structure, and register.
 5. Respond ONLY with the revised answer — no diff, no list, no meta-comment.`

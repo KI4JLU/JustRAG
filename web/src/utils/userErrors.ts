@@ -62,6 +62,7 @@ const CODE_KEYS: Record<string, string> = {
   file_unreadable: 'errorFileUnreadable',
   no_text: 'errorNoText',
   empty_file: 'errorEmptyFile',
+  page_unreachable: 'errorPageUnreachable',
   file_name_too_long: 'errorFileNameTooLong',
   parse_timeout: 'errorParseTimeout',
   already_in_kb: 'errorAlreadyInKb',
