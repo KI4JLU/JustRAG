@@ -493,7 +493,7 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
     closeLabel: sheet.closeLabel,
     toggleIcon: sheet.icon,
     // The details card's width on the canvas; a phone's sheet spans the screen.
-    width: sheet.wide ? 340 : undefined,
+    width: sheet.wide ? 296 : undefined,
     toggleTooltip: sheet.wide ? <span className="block font-semibold">{sheet.title}</span> : undefined,
   } : undefined) : seeSources ? {
     content: inTopic(<SourcesPanel />),

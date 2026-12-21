@@ -1,80 +1,134 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { Activity, Bot, Clock, FileText, Library, Lock, MessageSquare, Search, Sparkles, Terminal, Users, Wrench } from 'lucide-react';
-import { Badge, SidebarCard, SidebarCardList, SidebarPanel, SidebarSection, Stack } from '@ki4jlu/design-system';
+import { createElement, useMemo, useState, type ReactNode } from 'react';
+import { Bot, CircleCheck, CircleStop, FileText, Library, Lock, Shapes, SquareSlash, Users } from 'lucide-react';
+import {
+  Badge, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, SidebarCard, SidebarCardList, SidebarPanel, SidebarSection, Stack, type SidebarItemStatus,
+} from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
-import type { KnowledgeBase, Message } from '../../types';
+import { useToast } from '../../contexts/ToastContext';
+import { useFilePanel } from '../../contexts/FilePanelContext';
+import type { KnowledgeBase, Message, MessageAttachment } from '../../types';
+import { previewKindOf } from '../../utils/previewKind';
+import { userErrorMessage } from '../../utils/userErrors';
 import { toolNoun } from '../agentSteps/buildSteps';
-import { WORK_STATE_KEY } from '../agentSteps/workState';
-import { chatCapabilities, type ToolUse } from './chatCapabilities';
+import { answerFiles } from './answerFiles';
+import { sourceIconFor } from '../sidebar/sourceIconFor';
+import { downloadAnswerFile } from './downloadFile';
+import { chatSkills, chatSubagents, type SubagentState } from './chatCapabilities';
 
 export type AgentChatStatus = 'idle' | 'ready' | 'answering' | 'waiting' | 'limit' | 'readOnly';
 
 interface Props {
-  agentName: string;
   status: AgentChatStatus;
   messages: readonly Message[];
-  startedAt?: string;
-  /** Tool responses of the whole thread, from the context snapshot. */
-  toolUse?: readonly ToolUse[];
   /** The topic the chat is bound to; `null` while a bound topic cannot be read. */
   kb?: KnowledgeBase | null;
+  /** A file was opened beside the chat: the card makes room. */
+  onFileOpened?: () => void;
 }
 
-const STATUS_KEY: Record<AgentChatStatus, string> = {
-  // A turn's state in the work log's words (WORK_STATE_KEY); the chat's own states are the sheet's.
-  idle: 'detailsStatusIdle', ready: 'detailsStatusReady', answering: WORK_STATE_KEY.working,
-  waiting: WORK_STATE_KEY.waiting, limit: 'detailsStatusLimit', readOnly: 'detailsStatusReadOnly',
-};
-const TOOL_ICON: Record<string, ReactNode> = {
-  kb_search: <Search aria-hidden="true" />, keyword_search: <Search aria-hidden="true" />, web_search: <Search aria-hidden="true" />,
-  code_exec: <Terminal aria-hidden="true" />,
-};
+/** The card's sections, in the order it shows them. */
+type DetailsSectionId = 'resources' | 'results' | 'subagents' | 'skills';
+const DETAILS_SECTIONS: readonly DetailsSectionId[] = ['resources', 'results', 'subagents', 'skills'];
 
-/** The agent chat's details in the frame's card at the top right, as the topic chat's sources. */
-export function AgentChatDetails({ agentName, status, messages, startedAt, toolUse, kb }: Props) {
-  const { t, language } = useTheme();
+const SECTION_LABEL: Record<DetailsSectionId, string> = {
+  resources: 'detailsResources', results: 'detailsResults', subagents: 'detailsSubagents', skills: 'detailsSkills',
+};
+const SUBAGENT_LABEL: Record<SubagentState, string> = {
+  running: 'detailsSubagentRunning', waiting: 'detailsSubagentWaiting', done: 'detailsSubagentDone',
+  failed: 'detailsSubagentFailed', stopped: 'detailsSubagentStopped',
+};
+const SUBAGENT_GLYPH: Partial<Record<SubagentState, SidebarItemStatus>> = { running: 'running', waiting: 'attention', failed: 'failed' };
+const SUBAGENT_MARK: Partial<Record<SubagentState, typeof CircleCheck>> = { done: CircleCheck, stopped: CircleStop };
+
+/** The file's type as a glyph (the source lists' icons). */
+function fileIcon(file: MessageAttachment) {
+  return createElement(sourceIconFor({ name: file.name, type: file.mime ?? '', origin: '' }), { 'aria-hidden': true });
+}
+
+/** A meaningful trailing mark: an icon named for screen readers. */
+function mark(Icon: typeof CircleCheck | undefined, label: string) {
+  return Icon && <Icon role="img" aria-label={label} />;
+}
+
+/**
+ * The agent chat's details in the frame's card at the top right: what the agent works with (Ressourcen),
+ * what it made (Ergebnisse), whom it gave work to (Unteragenten) and which skills it used.
+ */
+export function AgentChatDetails({ status, messages, kb, onFileOpened }: Props) {
+  const { t } = useTheme();
+  const toast = useToast();
+  const panel = useFilePanel();
   const [folded, setFolded] = useState<readonly string[]>([]);
-  const active = messages.at(-1)?.pluginActivity;
-  const { tools, subagents } = useMemo(() => chatCapabilities(toolUse, active), [toolUse, active]);
-  const started = startedAt && new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(startedAt));
-  const mine = messages.filter(message => message.role === 'user').length;
+  const turn = status === 'answering' ? 'answering' : status === 'waiting' ? 'waiting' : 'settled';
+  const files = useMemo(() => answerFiles(messages), [messages]);
+  const subagents = useMemo(() => chatSubagents(messages, turn), [messages, turn]);
+  const skills = useMemo(() => chatSkills(messages), [messages]);
+
   const value = (text: ReactNode) => <Badge appearance="text">{text}</Badge>;
-  const count = (text: ReactNode) => <Badge appearance="text" tone="primary">{text}</Badge>;
-  const section = (id: string, label: string, aside: ReactNode, children: ReactNode) => (
-    <SidebarSection label={label} aside={aside} open={!folded.includes(id)}
+
+  const openFile = (file: MessageAttachment) => {
+    if (panel && previewKindOf({ name: file.name, type: file.mime })) {
+      panel.open(file);
+      onFileOpened?.();
+      return;
+    }
+    void downloadAnswerFile(file).catch(error => toast.error(userErrorMessage(error, t, { fallbackKey: 'downloadFailed' })));
+  };
+
+  // A section with nothing in it is left out.
+  const section = (id: DetailsSectionId, count: number, rows: ReactNode) => count > 0 && (
+    <SidebarSection key={id} label={t(SECTION_LABEL[id])} count={count} open={!folded.includes(id)}
       onOpenChange={open => setFolded(prev => open ? prev.filter(key => key !== id) : [...prev, id])}>
-      <SidebarCardList>{children}</SidebarCardList>
+      <SidebarCardList>{rows}</SidebarCardList>
     </SidebarSection>
   );
-  const running = subagents.filter(agent => agent.running).length;
-  const scope = kb?.visibility === 'public' || kb?.isGlobal ? t('visibilityPublic') : (kb?.memberCount ?? 1) > 1 ? t('detailsScopeShared') : t('detailsScopePrivate');
-  const access = kb?.myRole === 'owner' ? t('kbRoleOwner') : kb?.myRole === 'admin' ? t('kbRoleAdmin') : kb?.myRole === 'edit' ? t('kbRoleEdit') : t('detailsAccessRead');
+
+  const render: Record<DetailsSectionId, () => ReactNode> = {
+    results: () => section('results', files.length, files.length > 0 && files.map(file => (
+      <SidebarCard key={JSON.stringify([file.userFileId, file.name])} title={file.name}
+        // A glyph, not the wider type badge: every row's title starts on one line.
+        icon={fileIcon(file)} onOpen={() => openFile(file)} />
+    ))),
+    subagents: () => section('subagents', subagents.length, subagents.length > 0 && subagents.map((run, index) => (
+      <SidebarCard key={`${run.id}:${index}`} icon={<Bot aria-hidden="true" />} title={run.name || toolNoun(t, run.tool)}
+        // The run's state stands at the row's end: the chat history's glyph while it works, waits or
+        // failed (named by statusLabel), a check once done, a stop sign once stopped (named for screen readers).
+        status={SUBAGENT_GLYPH[run.state]} statusLabel={t(SUBAGENT_LABEL[run.state])} statusSlot="indicator"
+        indicator={mark(SUBAGENT_MARK[run.state], t(SUBAGENT_LABEL[run.state]))}
+        muted={run.state === 'stopped'} />
+    ))),
+    resources: () => {
+      const scope = kb?.visibility === 'public' || kb?.isGlobal ? t('visibilityPublic') : (kb?.memberCount ?? 1) > 1 ? t('detailsScopeShared') : t('detailsScopePrivate');
+      const access = kb?.myRole === 'owner' ? t('kbRoleOwner') : kb?.myRole === 'admin' ? t('kbRoleAdmin') : kb?.myRole === 'edit' ? t('kbRoleEdit') : t('detailsAccessRead');
+      return section('resources', kb ? 1 : 0, kb && <>
+        <SidebarCard icon={<Library aria-hidden="true" />} title={kb.name} />
+        <SidebarCard icon={<Users aria-hidden="true" />} title={t('detailsScope')} extra={value(scope)} />
+        {kb.fileCount !== undefined && <SidebarCard icon={<FileText aria-hidden="true" />} title={t('detailsDocuments')} extra={value(kb.fileCount)} />}
+        <SidebarCard icon={<Lock aria-hidden="true" />} title={t('detailsAccess')} extra={value(access)} />
+      </>);
+    },
+    skills: () => section('skills', skills.length, skills.length > 0 && skills.map(skill => (
+      <SidebarCard key={skill.name} icon={<SquareSlash aria-hidden="true" />} title={skill.name}
+        extra={skill.count > 1 ? value(`×${skill.count}`) : undefined} />
+    ))),
+  };
+
+  const sections = DETAILS_SECTIONS.map(id => render[id]()).filter(Boolean);
   return (
-    <SidebarPanel>
-      <Stack asChild gap="none">
-        <ul className="m-0 list-none p-0">
-          {section('status', t('detailsStatus'), undefined, <>
-            <SidebarCard icon={<Sparkles aria-hidden="true" />} title={t('detailsAgent')} extra={value(agentName)} />
-            <SidebarCard icon={<Activity aria-hidden="true" />} title={t('detailsStatus')}
-              extra={<Badge tone={status === 'answering' || status === 'waiting' ? 'warning' : 'neutral'}>{t(STATUS_KEY[status])}</Badge>} />
-            <SidebarCard icon={<MessageSquare aria-hidden="true" />} title={t('detailsMessages')}
-              extra={value(messages.length ? t('detailsMessageSplit').replace('{n}', String(messages.length)).replace('{mine}', String(mine)).replace('{agent}', String(messages.length - mine)) : '0')} />
-            <SidebarCard icon={<Clock aria-hidden="true" />} title={t('detailsStarted')} extra={value(started || '–')} />
-          </>)}
-          {section('resources', t('detailsResources'), count(kb ? 1 : t('detailsNone')), kb ? <>
-            <SidebarCard icon={<Library aria-hidden="true" />} title={kb.name} />
-            <SidebarCard icon={<Users aria-hidden="true" />} title={t('detailsScope')} extra={value(scope)} />
-            {kb.fileCount !== undefined && <SidebarCard icon={<FileText aria-hidden="true" />} title={t('detailsDocuments')} extra={value(kb.fileCount)} />}
-            <SidebarCard icon={<Lock aria-hidden="true" />} title={t('detailsAccess')} extra={value(access)} />
-          </> : <SidebarCard icon={<Library aria-hidden="true" />} title={t('detailsNoResources')} muted />)}
-          {subagents.length > 0 && section('subagents', t('detailsSubagents'), count(running ? t('detailsRunning').replace('{n}', String(running)) : subagents.length),
-            subagents.map(agent => <SidebarCard key={agent.name} icon={<Bot aria-hidden="true" />} title={agent.name}
-              status={agent.running ? 'running' : undefined} extra={agent.count > 0 && !agent.running ? value(`×${agent.count}`) : undefined} />))}
-          {tools.length > 0 && section('tools', t('detailsTools'), count(tools.length),
-            tools.map(tool => <SidebarCard key={tool.name} icon={TOOL_ICON[tool.name] ?? <Wrench aria-hidden="true" />}
-              title={toolNoun(t, tool.name)} extra={value(`×${tool.count}`)} />))}
-        </ul>
-      </Stack>
+    <SidebarPanel density="compact">
+      {sections.length > 0 ? (
+        <Stack asChild gap="none">
+          <ul className="m-0 list-none p-0" data-sidebar-card-groups="">{sections}</ul>
+        </Stack>
+      ) : (
+        <Empty size="sm">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><Shapes aria-hidden="true" /></EmptyMedia>
+            <EmptyTitle>{t('detailsEmptyTitle')}</EmptyTitle>
+            <EmptyDescription>{t('detailsEmpty')}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
     </SidebarPanel>
   );
 }
