@@ -107,6 +107,9 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 				return
 			}
 			out, err := convertResponse(resp)
+			if err == nil {
+				out.ModelVersion = chatReq.Model
+			}
 			yield(out, err)
 			return
 		}
@@ -232,6 +235,7 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 		ordered = append(ordered, *calls[i])
 	}
 	final := &model.LLMResponse{
+		ModelVersion: chatReq.Model,
 		Content:      assembleContent(thought.String(), text.String(), ordered),
 		FinishReason: mapFinish(finish),
 		TurnComplete: true,

@@ -156,11 +156,18 @@ func (h *Handler) CheckOwnerAccess(ctx context.Context, user *auth.Claims, chatI
 
 // CheckChatView authorizes the chat before an early capacity response.
 func (h *Handler) CheckChatView(ctx context.Context, w http.ResponseWriter, user *auth.Claims, chatID string) bool {
-	if _, err := h.visibility(ctx, streamScope{user: user, chatID: chatID}); err != nil {
+	_, ok := h.CheckChatCitations(ctx, w, user, chatID)
+	return ok
+}
+
+// CheckChatCitations authorizes an owned chat and reports its current citation visibility.
+func (h *Handler) CheckChatCitations(ctx context.Context, w http.ResponseWriter, user *auth.Claims, chatID string) (citations, ok bool) {
+	citations, err := h.visibility(ctx, streamScope{user: user, chatID: chatID})
+	if err != nil {
 		writeTurnError(ctx, w, err)
-		return false
+		return false, false
 	}
-	return true
+	return citations, true
 }
 
 // List returns the chat's turn snapshots, optionally scoped to one turn by turnId.

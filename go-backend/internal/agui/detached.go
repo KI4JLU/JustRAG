@@ -10,6 +10,7 @@ import (
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
+	"google.golang.org/adk/v2/tool/toolconfirmation"
 	"google.golang.org/genai"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
@@ -33,6 +34,15 @@ func PrepareInput(ctx context.Context, appName string, sessions session.Service,
 	msg, refusal := h.resumeInput(ctx, sc.UserID, in)
 	if refusal != nil {
 		return nil, &InputError{Status: refusal.code, Code: refusal.msg}
+	}
+	if sc.AgentID != "" {
+		for i, entry := range in.Resume {
+			p, _ := entry.Payload.(map[string]any)
+			response := msg.Parts[i].FunctionResponse
+			if response.Name == toolconfirmation.FunctionCallName && response.Response["confirmed"] == true && p["scope"] == "chat" {
+				response.Response["scope"] = "chat"
+			}
+		}
 	}
 	return msg, nil
 }
