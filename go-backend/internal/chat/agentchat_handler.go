@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -249,13 +248,13 @@ func readAgentInput(w http.ResponseWriter, r *http.Request) ([]byte, types.RunAg
 // history (the history before this turn's question, read when the floor
 // retrieval runs — after TurnStarted stored the question).
 func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader SiteConfigReader, searcher vector.Searcher, props agentChatProps, hooks *agentChatHooks) *AgentRetriever {
-	if kbID == "" {
+	if kbID == "" && props.agent == nil {
 		return nil
 	}
 	lang := props.language
 	var instruction string
 	if props.agent != nil {
-		instruction = props.agent.Instruction
+		instruction = agentInstruction(props.agent)
 	} else {
 		instruction = h.kbSystemPrompt(ctx, kbID)
 	}
@@ -269,6 +268,28 @@ func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader
 		CurrentDateLine: SystemPromptDateLine(ctx, reader, lang),
 		FileDates:       h.d.FileDates,
 		prepare:         h.d.prepare,
+		Bound:           kbID,
+	}
+	if props.agent != nil && h.d.Store != nil {
+		// An agent searches the user's topics (Atlas#357), each with its own
+		// settings and citation rights.
+		r.Topics = true
+		r.forKB = h.forKB
+		r.topicName = h.d.Store.topicName
+		// The turn's user, not the ADK scope's: a resumed answer checks its
+		// restored sources before the scope is installed.
+		owner := props.userID
+		r.seeCitations = func(ctx context.Context, kbID string) bool {
+			userID := owner
+			if userID == "" {
+				sc, ok := adkbridge.ScopeFrom(ctx)
+				if !ok {
+					return false
+				}
+				userID = sc.UserID
+			}
+			return h.topicCitationsVisible(ctx, userID, kbID)
+		}
 	}
 	r.Condense = func(ctx context.Context, q string) string {
 		if hooks.parentMsgID == nil || hooks.threadID == "" {
@@ -282,6 +303,15 @@ func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader
 		return out
 	}
 	return r
+}
+
+// agentInstruction is def's instruction, with what its topic tools are for
+// unless kb_search is blocked.
+func agentInstruction(def *AgentDefinition) string {
+	if def.ToolLevel("kb_search") == ToolBlock {
+		return def.Instruction
+	}
+	return def.Instruction + topicsInstruction
 }
 
 // kbSystemPrompt is the KB's configured prompt, "" when unset or on error
@@ -418,7 +448,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	var agents *subagentAllowance
 	var instruction string
 	if def := props.agent; def != nil {
-		instruction = def.Instruction
+		instruction = agentInstruction(def)
 		if props.codeEnabled {
 			codeTools, err := adkbridge.RegistryTools(h.d.Registry, "", []string{"code_exec"})
 			if err != nil {
@@ -427,6 +457,9 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 			tools = append(tools, codeTools...)
 		}
 		props.results = h.newSavedResults(def)
+		if props.results != nil && retriever != nil {
+			props.results.topicsOf = retriever.chunkTopics
+		}
 		web := h.newWebTurn(def, props)
 		if props.results != nil {
 			props.results.cite = func(url, title, content string, fetched time.Time) int {
@@ -489,15 +522,21 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		answerModel = &stepModel{LLM: answerModel, steps: props.steps}
 	}
 	answerModel = &silenceModel{LLM: answerModel}
-	topic, err := h.topicInstruction(ctx, kbID, props)
+	topics, err := h.chatTopicsState(ctx, props)
 	if err != nil {
 		return nil, err
+	}
+	if retriever != nil && retriever.Topics {
+		retriever.Preferred = topics.preferred
+		chatID := props.chatID
+		retriever.onSearched = func(ctx context.Context, kbID string) error { return h.noteSearchedTopic(ctx, chatID, kbID) }
 	}
 	flow, err := NewAgentFlow(AgentFlowDeps{
 		Model:                answerModel,
 		ResumeAnswer:         props.resumeAnswer,
 		FileInstruction:      props.fileInstruction,
-		TopicInstruction:     topic,
+		TopicInstruction:     topics.instruction,
+		GoneTopics:           topics.gone,
 		HasFiles:             props.hasFiles,
 		Retriever:            retriever,
 		Tools:                tools,
@@ -518,37 +557,6 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		return nil, err
 	}
 	return h.agentRunner(ctx, runner.Config{AppName: agentChatApp, Agent: flow, SessionService: h.d.Sessions, AutoCreateSession: true}, props, baseModel.Name())
-}
-
-// topicInstruction tells an agent that its chat's topic is withdrawn, not
-// joined or no longer visible, or was released again after some of the chat's
-// answers. Without it the turn still runs. A failed access lookup fails the
-// turn: a resumed answer would otherwise keep evidence it may not hold any
-// more. Only the release date is optional.
-func (h *AgentChatHandler) topicInstruction(ctx context.Context, kbID string, props agentChatProps) (string, error) {
-	if props.agent == nil || kbID == "" || props.chatID == "" || h.d.Store == nil {
-		return "", nil
-	}
-	visible, state, err := h.d.Store.agentKBAccess(ctx, props.userID, kbID)
-	if err != nil {
-		return "", fmt.Errorf("agentchat: topic access: %w", err)
-	}
-	if !visible {
-		// Gone since the turn was admitted: nothing of it is evidence now.
-		state = topicWithdrawn
-	}
-	if state != topicAvailable {
-		_, instruction := topicRefusal(state.err())
-		return instruction, nil
-	}
-	updated, err := h.d.Store.topicUpdatedSince(ctx, props.chatID, kbID)
-	if err != nil {
-		logctx.From(ctx).Warn("agentchat: topic release check failed", "chat_id", props.chatID, "error", err)
-	}
-	if !updated {
-		return "", nil
-	}
-	return topicUpdatedInstruction, nil
 }
 
 // actionAvailable reports whether a dead-end tool can run for the user
@@ -641,15 +649,34 @@ func (h *AgentChatHandler) reasoningLevel(ctx context.Context, kbID, effort stri
 // AgentNode (adk-go v2.9.0 resumes a RequestConfirmation there), so the
 // answer agent may hold such tools.
 func (h *AgentChatHandler) answerTools(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever) []tool.Tool {
-	if kbID == "" {
+	if retriever == nil {
 		return nil
 	}
-	out := []tool.Tool{adkbridge.NewTool(adkbridge.ToolSpec{
+	spec := adkbridge.ToolSpec{
 		Name:        "kb_search",
 		Description: "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n]." + citeThisAnswer,
 		InputSchema: json.RawMessage(agentKBSearchSchema),
 		Policy:      adkbridge.PolicyFor("kb_search"),
-	}, retriever.Dispatch)}
+	}
+	if retriever.Topics {
+		spec.Description, spec.InputSchema = agentTopicKBSearchDescription, json.RawMessage(agentTopicKBSearchSchema)
+		if kbID == "" {
+			// No attached topic to hold a role on: each topic is checked as
+			// it is searched (AgentRetriever.checkView).
+			spec.Policy = adkbridge.PolicyFor(topicSearchToolName)
+		}
+	}
+	out := []tool.Tool{adkbridge.NewTool(spec, retriever.Dispatch)}
+	if retriever.Topics {
+		out = append(out,
+			adkbridge.NewTool(adkbridge.ToolSpec{Name: topicSearchToolName, Description: topicSearchDescription,
+				InputSchema: json.RawMessage(topicSearchSchema), Policy: adkbridge.PolicyFor(topicSearchToolName)}, h.topicSearchDispatch),
+			adkbridge.NewTool(adkbridge.ToolSpec{Name: recommendTopicToolName, Description: recommendTopicDescription,
+				InputSchema: json.RawMessage(recommendTopicSchema), Policy: adkbridge.PolicyFor(recommendTopicToolName)}, h.recommendTopicDispatch))
+	}
+	if kbID == "" {
+		return out
+	}
 	var names []string
 	if h.d.SessionMemory != nil && ChatSessionMemoryEnabled(ctx, reader) {
 		for _, n := range []string{"memory_read", "memory_write"} {
@@ -711,6 +738,8 @@ type agentChatProps struct {
 	chatID, userID string
 	// results keeps the full text of shortened tool results.
 	results *savedResults
+	// addTopics are the topics the question adds to its agent chat (Atlas#357).
+	addTopics []string
 	// webUses counts the turn's web tool calls; restored across a pause.
 	webUses   map[string]int
 	reasoning string // low | medium | high; "" = none

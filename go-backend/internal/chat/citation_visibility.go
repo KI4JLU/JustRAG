@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -649,4 +650,76 @@ func (h *Handler) withCitationVisibility(ctx context.Context, kbID string, user 
 		return ctx
 	}
 	return withCitationFilter(ctx, NewCitationFilter())
+}
+
+// redactHiddenTopicCitations strips source attribution from the answers of an
+// agent chat that cite a topic hiding its citations from the reader (the
+// topic each source names, ChatSource.KBID; Atlas#357), as the turn's own
+// stream did. Each topic is resolved once.
+func (h *Handler) redactHiddenTopicCitations(ctx context.Context, user *auth.Claims, msgs []MessageRow) {
+	visible := map[string]bool{}
+	for i := range msgs {
+		m := &msgs[i]
+		if m.Role != "ai" || len(m.Sources) == 0 {
+			continue
+		}
+		var src []ChatSource
+		if json.Unmarshal(m.Sources, &src) != nil {
+			continue
+		}
+		if !citationsHiddenBySources(src, func(kbID string) bool {
+			see, ok := visible[kbID]
+			if !ok {
+				see = h.citationsVisible(ctx, kbID, user)
+				visible[kbID] = see
+			}
+			return see
+		}) {
+			continue
+		}
+		RedactMessagesForReader(msgs[i : i+1])
+	}
+}
+
+// agentTopicCitationsVisible reports whether the reader may see citations on
+// every topic of an agent chat — its topic set (stopped topics included) and
+// the topics its answers cite — as now. For whole-chat reads that hold source
+// material without a per-source topic (a tool call's arguments). Fails closed.
+func (h *Handler) agentTopicCitationsVisible(ctx context.Context, chatID string, user *auth.Claims) bool {
+	if h.agentHistory == nil {
+		return false
+	}
+	set, err := chatTopics(ctx, h.agentHistory.pool, chatID)
+	if err != nil {
+		logctx.From(ctx).Warn("chat: read agent chat topics; hiding citations", "chat_id", chatID, "error", err)
+		return false
+	}
+	cited, err := h.agentHistory.chatSourceTopics(ctx, chatID)
+	if err != nil {
+		logctx.From(ctx).Warn("chat: read cited topics; hiding citations", "chat_id", chatID, "error", err)
+		return false
+	}
+	ids := cited
+	for _, t := range set {
+		if !slices.Contains(ids, t.KBID) {
+			ids = append(ids, t.KBID)
+		}
+	}
+	for _, id := range ids {
+		if !h.citationsVisible(ctx, id, user) {
+			return false
+		}
+	}
+	return true
+}
+
+// citationsHiddenBySources reports whether a source of a topic whose
+// citations see denies hides an answer's citations.
+func citationsHiddenBySources(src []ChatSource, see func(kbID string) bool) bool {
+	for _, s := range src {
+		if s.KBID != "" && !see(s.KBID) {
+			return true
+		}
+	}
+	return false
 }

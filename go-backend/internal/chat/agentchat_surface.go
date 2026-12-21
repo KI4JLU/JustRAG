@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
 	"github.com/google/uuid"
@@ -12,7 +13,6 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
-	"github.com/justrag/go-backend/internal/logctx"
 )
 
 var errAgentKBMismatch = errors.New("agent thread already bound to another knowledge base")
@@ -80,11 +80,17 @@ func (h *AgentChatHandler) ListAgentChats(w http.ResponseWriter, r *http.Request
 	for i := range chats {
 		chats[i].setAgentAccess(*def, user)
 	}
+	if err := h.d.Store.fillChatTopics(r.Context(), len(chats), func(i int) *ChatRow { return &chats[i] }); err != nil {
+		writeAsyncAgentError(r.Context(), w, err)
+		return
+	}
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chats)
 }
 
 // SendAgent admits an independent agent turn. Resource selection never comes
 // from model tool arguments, session state, or the owner of the selected KB.
+// The chat holds no topic of its own: the topics the request adds go into the
+// chat's set (Atlas#357), each one the user may search now.
 func (h *AgentChatHandler) SendAgent(w http.ResponseWriter, r *http.Request) {
 	user, def := h.availableAgent(w, r)
 	if def == nil {
@@ -99,68 +105,89 @@ func (h *AgentChatHandler) SendAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	kbID, err := h.agentResource(ctx, user.ID, def.ID, &in)
+	topics, err := h.requestedTopics(ctx, user.ID, def.ID, &in)
 	if err != nil {
 		writeAsyncAgentError(ctx, w, err)
 		return
 	}
-	var access *kbaccess.KBAccessResult
-	if kbID != "" {
-		access, err = kbaccess.ResolveChatAccess(ctx, h.d.kbAccess, kbID, user.ID, user.Role, "")
-		if err != nil {
-			writeAsyncAgentError(ctx, w, err)
-			return
-		}
-		if access == nil {
-			writeAgentChatError(w, http.StatusNotFound, "kb_not_found")
-			return
-		}
-		if !kbaccess.AtLeast(access.Role, kbaccess.RoleView) {
-			writeAgentChatError(w, http.StatusForbidden, "forbidden")
-			return
-		}
-		ctx = logctx.Attach(logctx.WithKB(ctx, kbID))
-	}
-	reader, searcher := h.forKB(ctx, kbID)
+	reader, searcher := h.forKB(ctx, "")
 	props := agentChatPropsOf(&in)
 	if err := props.readMessageAnchor(&in); err != nil {
 		writeAsyncAgentError(ctx, w, err)
 		return
 	}
-	props.agent = def
-	h.sendAsyncAgentChat(w, r.WithContext(ctx), access, reader, searcher, in, props)
+	props.agent, props.addTopics = def, topics
+	h.sendAsyncAgentChat(w, r.WithContext(ctx), nil, reader, searcher, in, props)
 }
 
-func (h *AgentChatHandler) agentResource(ctx context.Context, userID, agentID string, in *types.RunAgentInput) (string, error) {
-	var kbID string
-	props, _ := in.ForwardedProps.(map[string]any)
-	if value, ok := props["kbId"]; ok {
-		raw, _ := value.(string)
-		id, err := uuid.Parse(raw)
+// requestedTopics are the topics a new question adds to its chat
+// (forwardedProps.topicIds, or the older single kbId), each one the user may
+// search now. It also checks the thread: one of the user's chats with agentID.
+// A resume adds none.
+func (h *AgentChatHandler) requestedTopics(ctx context.Context, userID, agentID string, in *types.RunAgentInput) ([]string, error) {
+	if in.ThreadID != "" {
+		id, err := uuid.Parse(in.ThreadID)
 		if err != nil {
-			return "", &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_kb_id"}
+			return nil, agui.ErrThreadNotFound
 		}
-		kbID = id.String()
+		in.ThreadID = id.String()
+		if _, err := agentThreadKB(ctx, h.d.Store.pool, userID, agentID, in.ThreadID); err != nil {
+			return nil, err
+		}
 	}
-	if in.ThreadID == "" {
-		return kbID, nil
+	props, _ := in.ForwardedProps.(map[string]any)
+	var raw []any
+	if v, ok := props["topicIds"]; ok {
+		list, ok := v.([]any)
+		if !ok {
+			return nil, &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_kb_id"}
+		}
+		raw = list
 	}
-	id, err := uuid.Parse(in.ThreadID)
-	if err != nil {
-		return "", agui.ErrThreadNotFound
+	if v, ok := props["kbId"]; ok {
+		raw = append(raw, v)
 	}
-	in.ThreadID = id.String()
-	bound, err := agentThreadKB(ctx, h.d.Store.pool, userID, agentID, in.ThreadID)
-	if err != nil {
-		return "", err
+	if len(raw) == 0 || len(in.Resume) > 0 {
+		return nil, nil
 	}
-	if kbID == "" {
-		return bound, nil
+	if len(raw) > maxChatTopics {
+		return nil, errTooManyChatTopics
 	}
-	if kbID != bound && (bound != "" || len(in.Resume) > 0) {
-		return "", errAgentKBMismatch
+	var ids []string
+	for _, v := range raw {
+		s, _ := v.(string)
+		id, err := uuid.Parse(s)
+		if err != nil {
+			return nil, &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_kb_id"}
+		}
+		if !slices.Contains(ids, id.String()) {
+			ids = append(ids, id.String())
+		}
 	}
-	return kbID, nil
+	for _, id := range ids {
+		if err := h.topicSearchable(ctx, userID, id); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+// topicSearchable refuses a topic the user may not add to an agent chat now:
+// 404 kb_not_found when they cannot open it, 403 topic_join_required for a
+// public topic they have not joined, 409 topic_unavailable for a withdrawn one.
+func (h *AgentChatHandler) topicSearchable(ctx context.Context, userID, kbID string) error {
+	visible, state, err := h.d.Store.agentKBAccess(ctx, userID, kbID)
+	switch {
+	case err != nil:
+		return err
+	case !visible:
+		return &agui.InputError{Status: http.StatusNotFound, Code: "kb_not_found"}
+	case state == topicNotJoined:
+		return &agui.InputError{Status: http.StatusForbidden, Code: "topic_join_required"}
+	case state == topicWithdrawn:
+		return &agui.InputError{Status: http.StatusConflict, Code: "topic_unavailable"}
+	}
+	return nil
 }
 
 func (p *agentChatProps) readMessageAnchor(in *types.RunAgentInput) error {

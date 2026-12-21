@@ -117,14 +117,16 @@ type ChatRow struct {
 	*AgentChatAccess `db:"-"`
 	agentSteps       int64
 	agentPaused      bool
-	AgentID          string    `json:"agentId,omitempty" db:"harness_agent_id"`
-	ID               string    `json:"id" db:"id"`
-	KbID             string    `json:"kbId" db:"kb_id"`
-	UserID           string    `json:"userId" db:"user_id"`
-	Title            string    `json:"title" db:"title"`
-	Type             string    `json:"type" db:"type"`
-	CreatedAt        time.Time `json:"createdAt" db:"created_at"`
-	UpdatedAt        time.Time `json:"updatedAt" db:"updated_at"`
+	// Topics are an agent chat's topic set (agent_chat_topics, Atlas#357).
+	Topics    []chatTopic `json:"topics,omitempty" db:"-"`
+	AgentID   string      `json:"agentId,omitempty" db:"harness_agent_id"`
+	ID        string      `json:"id" db:"id"`
+	KbID      string      `json:"kbId" db:"kb_id"`
+	UserID    string      `json:"userId" db:"user_id"`
+	Title     string      `json:"title" db:"title"`
+	Type      string      `json:"type" db:"type"`
+	CreatedAt time.Time   `json:"createdAt" db:"created_at"`
+	UpdatedAt time.Time   `json:"updatedAt" db:"updated_at"`
 	// BranchedFromChatID is the chat this one was branched from
 	// (POST /api/chats/{id}/branch), nil for an ordinary chat. The history
 	// marks a branched chat with the branch icon. The origin may have been

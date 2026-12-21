@@ -111,6 +111,11 @@ Consequences:
   and the web app says so above the composer. A published public topic the user has not joined
   (`kbaccess.RequiresJoin`, e.g. left with chats kept) is not searched or cited either
   (`errTopicNotJoined`): the agent recommends it and asks the user to join (`topicNotJoinedInstruction`).
+  The Atlas Agent also searches the user's other topics (Atlas#357): `topic_search` lists the topics
+  `kbaccess.UserVisibleKBsCTE` lets the user open, with `RequiresJoin` / `StagedReadOnly` decided in
+  Go per row (withdrawn ones left out, unjoined ones only recommended), and every `kb_search` checks
+  each topic as the attached one is checked. A source keeps its topic (`kbId`), and its citation
+  rights are that topic's `seeCitations` for the reader.
 - `knowledge_bases.republished_at` (migration 0156, set by a trigger, `republishedAt` on the KB
   payload) is when a topic that had been live was released again. Chats last used before that
   show a notice until the next message, and the Atlas Agent is told that its earlier answers there

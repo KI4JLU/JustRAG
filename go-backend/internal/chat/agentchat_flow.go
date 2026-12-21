@@ -57,7 +57,27 @@ const topicNotJoinedInstruction = "\nThe attached knowledge base is a public top
 
 // agentTopicDroppedText replaces a kb_search result the model sees again once
 // the topic cannot be searched (redactDroppedResults).
-const agentTopicDroppedText = "Removed: the topic of this search cannot be searched now, so its results are no evidence any more."
+const agentTopicDroppedText = "Removed: a topic this search covered cannot be searched now, so its results are no evidence any more. Search the other topics again if you need them."
+
+// agentTopicGoneText replaces one topic's part of a kb_search result of
+// several once that topic cannot be searched (redactDroppedResults).
+const agentTopicGoneText = "Removed: this topic cannot be searched now, so these results are no evidence any more."
+
+// agentNoTopicText is kb_search's result without topic ids in a chat without
+// a topic.
+const agentNoTopicText = "No topic is attached to this chat. Find the user's topics with topic_search and pass the ids of up to 3 of them as topicIds."
+
+// agentBadTopicIDText and agentTooManyTopicsText refuse kb_search's topic ids.
+const (
+	agentBadTopicIDText    = "topicIds must be topic ids from topic_search."
+	agentTooManyTopicsText = "Search at most 3 topics per call."
+	// agentChatTopicsFullText: the chat's topic set is full; a new topic
+	// cannot be searched in it.
+	agentChatTopicsFullText = "This chat already uses the most topics it can; search the topics it uses, or suggest a new chat for this topic."
+)
+
+// agentTopicNotFoundText stands for a topic id the user has no topic for.
+const agentTopicNotFoundText = "No such topic is available to the user. Use topic_search to find their topics."
 
 // topicRefusal is kb_search's result and the turn's instruction for a search
 // refused with errTopicWithdrawn or errTopicNotJoined.
@@ -91,6 +111,10 @@ type AgentFlowDeps struct {
 	// TopicInstruction follows it: topicWithdrawnInstruction,
 	// topicNotJoinedInstruction, topicUpdatedInstruction or "".
 	TopicInstruction string
+	// GoneTopics are topics of the chat (its set, or cited by its answers)
+	// that cannot be searched now; TopicInstruction says so. Their evidence is
+	// dropped.
+	GoneTopics []string
 	// HasFiles: the answer agent can open files the user attached. A topic
 	// without a hit is then no dead end.
 	HasFiles    bool
@@ -166,7 +190,10 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		if deps.ResumeAnswer && topicUnavailableInstruction(deps.TopicInstruction) {
 			// The topic was withdrawn or left since the answer paused: what its
 			// retrieval found is no current evidence any more.
-			retriever.dropTopicEvidence(deps.Instruction)
+			retriever.dropTopicEvidence(retriever.Bound, true, deps.Instruction)
+		}
+		for _, id := range deps.GoneTopics {
+			retriever.dropTopicEvidence(id, false, "")
 		}
 	}
 	budget := &toolCallBudget{max: deps.MaxToolCalls, todos: deps.Todos, agents: deps.Agents, noAnswer: agentTextsFor(deps.Language).noAnswer, progress: deps.Progress, results: deps.Results}
@@ -191,6 +218,10 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 			if retriever == nil {
 				return deps.Instruction + deps.FileInstruction, nil
 			}
+			if retriever.unattached() {
+				// No attached topic: no floor retrieval and its prompt.
+				return deps.Instruction + deps.FileInstruction + deps.TopicInstruction, nil
+			}
 			return retriever.SystemPrompt() + deps.FileInstruction + deps.TopicInstruction, nil
 		},
 		IncludeContents:      history,
@@ -203,7 +234,7 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chat: answer agent: %w", err)
 	}
-	if retriever == nil || deps.ResumeAnswer {
+	if retriever == nil || retriever.unattached() || deps.ResumeAnswer {
 		return answerAgent, nil
 	}
 	answer, err := workflow.NewAgentNode(answerAgent, workflow.NodeConfig{})
@@ -288,7 +319,7 @@ func agentRetrieveNode(r *AgentRetriever, files FileCounter, filesOnly string, r
 		func(ctx agent.Context, q string, emit func(*session.Event) error) (string, error) {
 			route, query, err := agentRetrieveRoute(ctx, r, files, q)
 			if topicUnavailable(err) {
-				r.dropTopicEvidence(refused(err))
+				r.dropTopicEvidence(r.Bound, true, refused(err))
 				route, err = adkbridge.RouteFound, nil
 			}
 			if err != nil {

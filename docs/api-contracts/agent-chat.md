@@ -22,24 +22,32 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
 {"threadId":"","runId":"","messages":[{"id":"q1","role":"user","content":"Hello!"}]}
 ```
 
-- A new thread starts with no KB by default. Atlas answers directly with its
-  conversation instructions and prior committed chat history. There is no
-  retrieval, KB search or memory tool on a zero-KB turn. The web tools
-  ([below](#agent-tools-and-approval-levels)) work without a topic; a turn
-  that cited a web page emits `justrag.sources.v1` with it.
-- To attach a topic, include `"forwardedProps":{"kbId":"<KB UUID>"}` on a
-  question, including a later question in an existing zero-KB thread. The
-  server requires the running user's current KB view access and binds the KB
-  in the same transaction as the first accepted question using it. Later
-  questions and resumes may omit the field or repeat the same UUID. A resume
-  continues with its original resource. The binding is permanent and uses
-  the usual topic deletion lifecycle. A new thread can use a different KB.
-- Atlas keeps its agent instructions and the globally resolved answer model
-  with or without a KB. With a KB it uses the KB chat retrieval floor, stable numbered sources,
-  abstention, and gated session-memory tools. The KB stays read-only even for
-  its owner. A configured web-search action may be offered at a dead end.
-  The client resumes an interrupt on the same agent POST with the server's
-  `threadId` and AG-UI `resume` payload as described below.
+- An Atlas chat holds no topic of its own (Atlas#357): it has a **topic set**
+  (`agent_chat_topics`, migration 0157), and `chats.kb_id` stays empty. A
+  question can add topics: `"forwardedProps":{"topicIds":["<KB UUID>", …]}`
+  (the older single `"kbId"` is read as one of them), on the first question of
+  a new chat or a later one. Each must be a topic the running user may search
+  now: `404 kb_not_found` when they cannot open it, `403 topic_join_required`
+  for a public topic they have not joined, `409 topic_unavailable` for a
+  withdrawn one, `409 too_many_topics` past 20. They are added in the same
+  transaction as the question, as the user's. A resume adds none.
+- `PUT /api/chats/{id}/topics/{kbId}` attaches a topic to an existing chat (the
+  same checks; it also takes a stop back) and `DELETE …` stops using one: it
+  stays in the set, marked `stopped`, and the agent no longer prefers it
+  (`404 topic_not_attached` for one the chat does not have). Both answer
+  `{"topics":[{"kbId","addedBy":"user"|"agent","stopped"?}]}`, the chat's set;
+  owner only, `404 thread_not_found` otherwise. A turn already running keeps
+  the topics it started with. Chat rows (`GET /api/chats`, `GET /api/chats/{id}`,
+  `GET /api/agents/atlas/chats`) carry `topics` too.
+- There is no automatic first search: the agent decides when to search. Its
+  instruction names the chat's active topics (searched by `kb_search` without
+  `topicIds`, up to three), the stopped ones (not searched unless the user asks),
+  and those it may not search now. A topic the agent searches that is not in the
+  set joins it as the agent's (`addedBy: "agent"`); a stopped one stays stopped.
+  Atlas keeps its agent instructions and the globally resolved answer model.
+  Topics stay read-only even for their owners. The client resumes an interrupt
+  on the same agent POST with the server's `threadId` and AG-UI `resume` payload
+  as described below.
 - All sends and resumes are detached `kind: "agent"` turns. The global
   `chat_async_turns_enabled` and per-KB `chat_agent_chat_enabled` switches
   govern the existing KB routes independently. Use a quoted `Idempotency-Key`
@@ -51,19 +59,17 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   Both return 429 with `Retry-After` when exhausted.
 - List the owner's threads with `GET /api/agents/atlas/chats` (array, newest
   activity first). Each row has `type: "agent"`, `agentId: "atlas"`, the
-  standard turn/read state, and `kbId` (empty string before binding).
+  standard turn/read state, `kbId` (always empty) and `topics`.
   The merged history also includes owned KB-less agent threads while the global gate is on. Continue a sendable thread using its chat ID as `threadId` on the same agent POST.
 - Reload the transcript at `GET /api/chats/{id}/messages` and snapshots at
   `GET /api/chats/{id}/turns`. Reattach with
   `GET /api/chats/{id}/turns/{turnId}/stream?after={cursor}` or
   `Last-Event-ID`. Explicitly stop via `POST /api/chats/{id}/turns/{turnId}/cancel`.
   These existing owner-scoped routes remain available after disabling discovery.
-  Once a KB is attached, the chat row, messages, turn snapshots and replay also
-  require the owner's current KB view permission. A revoked owner gets 403, a
-  missing chat or KB gets 404, and history lists and live `chat.turn` notifications
-  omit inaccessible threads. Research status and report export by chat ID apply the same check.
-  Each retrieval, including a model-requested follow-up search, checks current
-  access. A revoked view role stops the turn with the existing `stopped` status.
+  A topic's state never hides the chat: each search checks the topic's current
+  access, a topic the user cannot open any more answers as not found, and the
+  turn goes on. What the chat's answers cite of a topic whose citations the
+  reader may not see (or no longer sees) is read without citations.
 - A public topic taken offline (`isPublished: false`) is withdrawn for an owner who only joined it
   themselves. The chat stays usable: sends, resumes, branches and compaction work, and its history row is
   never `chatReadOnly`. The topic is not searched: the automatic first search is skipped, `kb_search` returns
@@ -77,6 +83,26 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
 - A published public topic the owner has not joined (left it, chats kept) is not searched or cited
   either: `kb_search` says so, and the agent's instruction (`topicNotJoinedInstruction`) tells it to
   recommend the topic and ask the user to join. The web app shows a join button above the composer.
+- **The user's topics (Atlas#357).** Every Atlas chat, with or without an attached topic, has
+  `topic_search` (`{"query"}`: the user's topics whose title or description matches, most matching
+  words first, at most 8; an empty query lists the topics the agent may search) and `kb_search` with
+  `topicIds` (up to 3 topic ids, one call for all topics of a query; without them the attached topics
+  are searched, and a chat without one is told to find topics first). The step of such a search
+  carries `topics` (the ids it searched), which the step list shows by name; a topic chat's
+  `kb_search` searches its one topic, has no `topicIds` and names none. Each topic is checked at each search, as the attached one is: a topic the
+  user cannot open answers as not found and the turn goes on; a withdrawn or unjoined one is refused.
+  Visibility is `kbaccess.UserVisibleKBsCTE`'s, join and withdrawal `kbaccess.RequiresJoin` /
+  `StagedReadOnly`. Published public topics the user has not joined are listed as such; the agent
+  recommends them with `recommend_topic` (`{"topicIds"}`), never searches or cites them. Its step
+  carries `topics` (the ids, kept for a reader without citations too), and the web app shows a join
+  button for each recommended topic the user has not joined. Both tools follow `kb_search`'s level.
+- Each source an agent chat's `kb_search` finds carries `kbId`, the topic it was found in; the web app
+  previews and downloads it with that topic's rights. An answer that cites a topic hiding its citations
+  from the reader (`seeCitations`) is read without citations, as a topic chat's: on the stream from the
+  search on (every reader gets the filtered events), and on reading the chat (`GET …/messages` per
+  answer, the context view's sources). A saved `kb_search` result is tied to the one topic it quotes; one
+  quoting several topics is not saved. Topics that earlier answers cite and that cannot be searched now
+  are named in the agent's instruction, and their earlier results are removed from what the model sees.
 - In a chat with answers from before the topic was released again (`republishedAt`), the agent's
   instruction says that they, and search results from that time, may be outdated. Changes to the
   sources of a topic that stays online are not noticed.
@@ -438,7 +464,7 @@ Event types this server sends:
 | `STEP_STARTED` / `STEP_FINISHED` | `stepName` is the workflow node. On a fresh turn the names are `agentchat/retrieve`, `agentchat/answer`, `agentchat/sources`, `agentchat/suggest`, `agentchat/dead_end`; on a resume they are `act` and the node after it (for example `web_answer`), without the `agentchat/` prefix. **Match on the last path segment**: `retrieve`, `answer`, `sources`, `suggest`, `dead_end`, `act`, `web_answer` |
 | `TEXT_MESSAGE_START` / `_CONTENT` / `_END` | the assistant text, `role: "assistant"`. Streamed in deltas for model answers; fixed texts (dead ends, action outcomes) arrive as one delta |
 | `REASONING_START` / `REASONING_MESSAGE_START` (`role: "reasoning"`) / `REASONING_MESSAGE_CONTENT` / `REASONING_MESSAGE_END` / `REASONING_END` | only with `forwardedProps.reasoning`; before the text |
-| `TOOL_CALL_START` / `_ARGS` / `_END` / `TOOL_CALL_RESULT` | an answer-time tool call by the model (`kb_search`, `memory_read`, `memory_write`). `TOOL_CALL_RESULT.content` is a JSON **string**: `{"result":"<text>","chunks":[...]}` (chunks only for `kb_search` with hits) or `{"error":"<text>"}` |
+| `TOOL_CALL_START` / `_ARGS` / `_END` / `TOOL_CALL_RESULT` | an answer-time tool call by the model (`kb_search`, `topic_search`, `recommend_topic`, `memory_read`, `memory_write`). `TOOL_CALL_RESULT.content` is a JSON **string**: `{"result":"<text>","chunks":[...]}` (chunks only for `kb_search` with hits) or `{"error":"<text>"}` |
 | `CUSTOM` `justrag.tool_chunks.v1` | right after a `TOOL_CALL_RESULT` that carried chunks (see Custom events) |
 | `CUSTOM` `justrag.subagent_step.v1` | independent agents: one step of a running sub-agent, or its end (see Tool calls as steps) |
 | `CUSTOM` `justrag.sources.v1` | once per answered turn, in the `sources` step: the turn's numbered sources |

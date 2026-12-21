@@ -258,9 +258,18 @@ func TestAgentBranchCopiesSelectedHistory(t *testing.T) {
 	summary("through-partial", 5, hole)
 	summary("includes-sibling", 5)
 	summary("past-cut", 6, hole)
+	// The topic set goes along as it is, a stopped topic included.
+	exec(`INSERT INTO agent_chat_topics(chat_id,kb_id,added_by,stopped_at) VALUES($1,$2,'agent',now())`, f.chatID, f.kbID)
 	branch, err := f.messages.BranchChat(ctx, f.chatID, r, f.userID)
 	require.NoError(t, err)
 	require.Equal(t, f.kbID, branch.KbID)
+	var topicBy string
+	var topicStopped bool
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT added_by, stopped_at IS NOT NULL FROM agent_chat_topics WHERE chat_id=$1 AND kb_id=$2`,
+		branch.ID, f.kbID).Scan(&topicBy, &topicStopped))
+	require.Equal(t, "agent", topicBy)
+	require.True(t, topicStopped)
+	require.Equal(t, []chatTopic{{KBID: f.kbID, AddedBy: "agent", Stopped: true}}, branch.Topics)
 	require.Equal(t, "atlas", branch.AgentID)
 	rows, err := f.messages.GetChatMessages(ctx, branch.ID)
 	require.NoError(t, err)

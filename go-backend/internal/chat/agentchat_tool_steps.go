@@ -229,6 +229,8 @@ func (b *answerStepBuilder) add(kind string, payload json.RawMessage) {
 			_, step.Query = workspaceStepArg(fc.Name, fc.Args)
 		} else if fc.Name == agui.UserQuestionTool {
 			step.Questions = questionTexts(fc.Args)
+		} else if fc.Name == recommendTopicToolName {
+			step.Topics, _ = searchTopicIDs(stringArgs(fc.Args["topicIds"]))
 		} else if fc.Name == sendFileToolName {
 			step.Query = truncatePreview(strings.Join(sendFilePaths(fc.Args), ", "), 200)
 		} else if fc.Name == agentToolName {
@@ -239,6 +241,10 @@ func (b *answerStepBuilder) add(kind string, payload json.RawMessage) {
 		} else if !codeTool(fc.Name) {
 			raw, _ := json.Marshal(fc.Args)
 			step.Query = toolQueryArg(string(raw))
+			if fc.Name == "kb_search" {
+				// An agent's search names the topics it searched (Atlas#357); a topic chat's has none.
+				step.Topics, _ = searchTopicIDs(stringArgs(fc.Args["topicIds"]))
+			}
 			// An address, a file path or a file pattern, in the live list's order (toolSteps.ts).
 			for _, key := range []string{"url", "file_path", "pattern"} {
 				if v, ok := fc.Args[key].(string); ok && step.Query == "" && strings.TrimSpace(v) != "" {

@@ -221,7 +221,7 @@ func TestUnknownApprovalValueTreatedAsAlways(t *testing.T) {
 
 // bridgeOnlyTools have policies but are no registered built-ins: the KB
 // write actions and the agent chat's web_fetch.
-var bridgeOnlyTools = map[string]bool{"confluence_import": true, "library_add_to_kb": true, "web_fetch": true}
+var bridgeOnlyTools = map[string]bool{"confluence_import": true, "library_add_to_kb": true, "web_fetch": true, "topic_search": true, "recommend_topic": true}
 
 // TestBuiltinPoliciesCoverKnownTools pins builtinPolicies against
 // chatpolicy.KnownAnswerTools, which internal/mcp/builtin's cross-check test

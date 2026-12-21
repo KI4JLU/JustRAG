@@ -83,8 +83,12 @@ var builtinPolicies = map[string]ToolPolicy{
 	"code_exec": {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalAlways},
 	// The web tools touch no KB, so they need no topic role: an agent chat
 	// without a topic offers them too.
-	"web_search":        {SideEffect: SideEffectExternalRead, RequiresRole: RoleNone, Approval: ApprovalAlways},
-	"web_fetch":         {SideEffect: SideEffectExternalRead, RequiresRole: RoleNone, Approval: ApprovalAlways},
+	"web_search": {SideEffect: SideEffectExternalRead, RequiresRole: RoleNone, Approval: ApprovalAlways},
+	"web_fetch":  {SideEffect: SideEffectExternalRead, RequiresRole: RoleNone, Approval: ApprovalAlways},
+	// The topic tools read the user's topic list and check each topic
+	// themselves (Atlas#357): an agent chat without a topic offers them too.
+	"topic_search":      {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalNever},
+	"recommend_topic":   {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalNever},
 	"confluence_import": kbWrite,
 	"library_add_to_kb": kbWrite,
 }

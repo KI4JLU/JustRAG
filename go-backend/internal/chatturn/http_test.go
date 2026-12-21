@@ -460,3 +460,35 @@ func TestListGivesTheWorkStart(t *testing.T) {
 		})
 	}
 }
+
+type rolesKB struct {
+	kbFake
+	roles map[string]string
+}
+
+func (f *rolesKB) GetKBRole(_ context.Context, kbID, _ string) (string, error) {
+	return f.roles[kbID], nil
+}
+
+func TestAgentChatCitationsFollowEveryTopic(t *testing.T) {
+	t.Parallel()
+	// Oracle: an agent chat without a topic shows citations only while the
+	// reader may see them on every topic of its set; one topic left (no role
+	// any more) hides them, as no topic at all shows them.
+	for _, tc := range []struct {
+		name   string
+		topics []string
+		roles  map[string]string
+		want   bool
+	}{
+		{"no topics", nil, nil, true},
+		{"all owned", []string{"a", "b"}, map[string]string{"a": kbaccess.RoleOwner, "b": kbaccess.RoleOwner}, true},
+		{"one left", []string{"a", "b"}, map[string]string{"a": kbaccess.RoleOwner}, false},
+	} {
+		store := &httpFake{scope: chatScope{topics: tc.topics}}
+		h := NewHandler(store, nil, nil, &rolesKB{roles: tc.roles}, nil, nil)
+		got, err := h.visibility(t.Context(), streamScope{user: &auth.Claims{ID: "owner", Role: "user"}, chatID: httpChat})
+		require.NoError(t, err, tc.name)
+		require.Equal(t, tc.want, got, tc.name)
+	}
+}

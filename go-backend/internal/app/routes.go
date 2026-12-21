@@ -1645,6 +1645,10 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("PUT /api/chats/{id}/pin", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.PinChat)))
 	rc.mux.Handle("DELETE /api/chats/{id}/pin", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.UnpinChat)))
 	rc.mux.Handle("POST /api/chats/{id}/branch", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.BranchChat)))
+	// How the owner left the chat on screen (side panel, details card).
+	viewState := chat.NewViewStateHandler(chat.NewViewStateStore(rc.infra.db.Main))
+	rc.mux.Handle("GET /api/chats/{id}/view-state", rc.authMw.Authenticate(http.HandlerFunc(viewState.Get)))
+	rc.mux.Handle("PUT /api/chats/{id}/view-state", rc.authMw.Authenticate(http.HandlerFunc(viewState.Put)))
 
 	// Chat — send message (KB view permission). The rate limiter wraps the
 	// auth chain from the outside so unauthenticated requests don't consume
@@ -1673,6 +1677,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("GET /api/agents", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgents)))
 	rc.mux.Handle("GET /api/agents/{agentId}/chats", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgentChats)))
 	rc.mux.Handle("GET /api/chats/{id}/context", rc.authMw.Authenticate(http.HandlerFunc(agentChat.GetAgentContext)))
+	rc.mux.Handle("PUT /api/chats/{id}/topics/{kbId}", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ChatTopics)))
+	rc.mux.Handle("DELETE /api/chats/{id}/topics/{kbId}", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ChatTopics)))
 	rc.mux.Handle("POST /api/chats/{id}/context/compact", rc.AgentGenerateChain(agentChat.CompactAgentContext))
 	rc.mux.Handle("POST /api/agents/{agentId}/agui/chat", rc.agentChatChain(agentChat.SendAgent))
 	rc.mux.Handle("POST /api/kb/{id}/agui/chat", chatRL.Middleware(rc.kbUseChain(agentChat.ServeHTTP)))

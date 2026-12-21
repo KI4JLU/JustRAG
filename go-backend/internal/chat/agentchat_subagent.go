@@ -317,13 +317,19 @@ func (h *AgentChatHandler) generalSubagent(ctx context.Context, props *agentChat
 		bound[i] = adkbridge.WithApproval(t, adkbridge.ApprovalNever)
 	}
 	budget := &toolCallBudget{max: maxSubagentToolCalls, todos: todos, child: true, progress: props.progress, results: props.results}
+	callbacks := []llmagent.BeforeModelCallback{budget.beforeModel}
+	if refs != nil && refs.book != nil {
+		// A retried sub-agent's restored kb_search results lose a topic the
+		// user may not search any more, as the main agent's do.
+		callbacks = append(callbacks, refs.book.redactDroppedResults)
+	}
 	child, err := llmagent.New(llmagent.Config{
 		Name:                 "general_purpose",
 		Description:          "Works on one delegated task.",
 		InstructionProvider:  func(agent.ReadonlyContext) (string, error) { return instruction, nil },
 		Model:                llm,
 		Tools:                bound,
-		BeforeModelCallbacks: []llmagent.BeforeModelCallback{budget.beforeModel},
+		BeforeModelCallbacks: callbacks,
 		AfterModelCallbacks:  []llmagent.AfterModelCallback{budget.afterModel},
 		BeforeToolCallbacks:  []llmagent.BeforeToolCallback{budget.beforeTool},
 		AfterToolCallbacks:   []llmagent.AfterToolCallback{refs.record, budget.afterTool},

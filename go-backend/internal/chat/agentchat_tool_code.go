@@ -86,7 +86,8 @@ func (h *Handler) GetAgentToolCode(w http.ResponseWriter, r *http.Request) {
 	if chat.PreviewRole != nil {
 		preview = *chat.PreviewRole
 	}
-	if chat.KbID != "" && !h.citationsVisibleAs(ctx, chat.KbID, user, preview) {
+	if chat.KbID != "" && !h.citationsVisibleAs(ctx, chat.KbID, user, preview) ||
+		chat.KbID == "" && !h.agentTopicCitationsVisible(ctx, chat.ID, user) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "tool call not found")
 		return
 	}

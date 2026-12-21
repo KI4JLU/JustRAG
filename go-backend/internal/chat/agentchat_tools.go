@@ -109,6 +109,10 @@ func catalogTool(name string) (agentTool, bool) {
 // (besides the chat's own workspace), so until the admin saves a level of their own they follow a saved load_skill
 // level: a restriction set before they existed still holds.
 func (d AgentDefinition) ToolLevel(name string) ToolLevel {
+	if topicTool(name) {
+		// Finding and recommending topics is part of searching them.
+		name = "kb_search"
+	}
 	t, ok := catalogTool(name)
 	if !ok || !slices.Contains(d.Tools, name) {
 		return ToolBlock

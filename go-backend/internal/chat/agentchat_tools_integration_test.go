@@ -133,5 +133,5 @@ func TestAgentWebSearchApprovalLevels(t *testing.T) {
 	require.Contains(t, wire, "Kein Werkzeug")
 	reqs = client.requests()
 	require.NotContains(t, declaredTools(reqs[len(reqs)-1]), "web_search")
-	require.NotContains(t, strings.Join(declaredTools(reqs[0]), ","), "kb_search", "no topic, no kb_search")
+	require.Contains(t, strings.Join(declaredTools(reqs[0]), ","), "kb_search,topic_search,recommend_topic", "the user's topics without an attached one (Atlas#357)")
 }

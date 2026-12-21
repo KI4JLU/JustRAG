@@ -125,6 +125,9 @@ type ChatSource struct {
 	// FileName holds the page title and CreatedAt the fetch time. No file
 	// id is set.
 	URL string `json:"url,omitempty"`
+	// KBID is the topic an agent chat's kb_search found the source in. Its
+	// citation rights are that topic's (Atlas#357). Omitted elsewhere.
+	KBID string `json:"kbId,omitempty"`
 	// RedirectedFrom is a web search hit's own address when it redirected
 	// to URL; web_fetch may read either (also after a pause, and in later
 	// turns of the chat).

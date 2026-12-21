@@ -111,6 +111,21 @@ func TestAnswerStepBuilderFileToolQueries(t *testing.T) {
 	}, b.steps)
 }
 
+// The oracle is the search's arguments: an agent's kb_search names the
+// topics it searched, canonical and without repeats; a topic chat's search
+// has no topicIds and names none.
+func TestAnswerStepBuilderSearchTopics(t *testing.T) {
+	var b answerStepBuilder
+	add := func(payload string) { b.add("part", []byte(payload)) }
+	a, c := "0b6f2a5e-4c1d-4b7e-9a3f-1d2e3f4a5b6c", "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+	add(`{"functionCall":{"id":"s1","name":"kb_search","args":{"query":"KI-Strategie","topicIds":["` + strings.ToUpper(a) + `","` + c + `","` + a + `"]}}}`)
+	add(`{"functionCall":{"id":"s2","name":"kb_search","args":{"query":"KI-Strategie"}}}`)
+	require.Equal(t, []TrajectoryEvent{
+		{Stage: "decision", Decision: "agent_tool_call", Reason: "kb_search", Query: "KI-Strategie", ToolCallID: "s1", Topics: []string{a, c}},
+		{Stage: "decision", Decision: "agent_tool_call", Reason: "kb_search", Query: "KI-Strategie", ToolCallID: "s2"},
+	}, b.steps)
+}
+
 // The oracle is the stream's InterimTextEvent: text before a tool call is a
 // note at that call, text after the last one is the answer and no step. The
 // task list does not end a text.

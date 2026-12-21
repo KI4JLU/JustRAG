@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -289,7 +290,8 @@ func TestAgentQuestionBesideOtherTools(t *testing.T) {
 // A question asked in a topic chat keeps the topic's evidence over the
 // pause, and a reader without citations sees the question and the answer.
 func TestAgentQuestionKeepsTopicSources(t *testing.T) {
-	q := newQuestionFixture(t, toolTurn([3]string{"a1", agui.UserQuestionTool, askPeriod}), agentTextTurn("Laut Quelle [1]."))
+	// The agent searches its topic first (it decides when, Atlas#357), then asks.
+	q := newQuestionFixture(t, agentToolTurn("s1", "Thema"), toolTurn([3]string{"a1", agui.UserQuestionTool, askPeriod}), agentTextTurn("Laut Quelle [1]."))
 	_, err := q.pool.Exec(context.Background(), `UPDATE kb_members SET role='view' WHERE kb_id=$1 AND user_id=$2`, q.kbID, q.userID)
 	require.NoError(t, err)
 	question := agentUserMsg("", "Was steht im Thema?")
@@ -303,9 +305,12 @@ func TestAgentQuestionKeepsTopicSources(t *testing.T) {
 	_, wire = q.resume(t, q.userID, answered(open[0], map[string]any{"q1": "Alle"}))
 	require.Contains(t, wire, "Laut Quelle.")
 	require.Contains(t, wire, `\"answers\":{\"Welcher Zeitraum?\":\"Alle\"}`)
-	require.Equal(t, map[string]string{"Welcher Zeitraum?": "Alle"}, q.steps(t)[1].Answers)
+	steps := q.steps(t)
+	i := slices.IndexFunc(steps, func(e TrajectoryEvent) bool { return e.Answers != nil })
+	require.GreaterOrEqual(t, i, 0)
+	require.Equal(t, map[string]string{"Welcher Zeitraum?": "Alle"}, steps[i].Answers)
 	reqs := q.client.requests()
-	require.True(t, strings.HasPrefix(reqs[1].Messages[0].Content, reqs[0].Messages[0].Content), "the same evidence prompt")
+	require.True(t, strings.HasPrefix(reqs[2].Messages[0].Content, reqs[1].Messages[0].Content), "the same prompt after the pause")
 	require.Equal(t, 1, q.count(t, `SELECT jsonb_array_length(sources) FROM messages WHERE chat_id=$1 AND role='ai' ORDER BY created_at DESC LIMIT 1`, q.chatID))
 }
 

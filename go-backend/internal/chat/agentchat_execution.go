@@ -346,8 +346,10 @@ func codeTurnBudget(budget time.Duration, enabled bool) time.Duration {
 }
 
 // restoreAnswer gives a turn the state of the answer it goes on with: the
-// spent allowances, the prompt of its retrieval and the numbered sources.
-func restoreAnswer(prior *codeResume, props *agentChatProps, retriever *AgentRetriever) error {
+// spent allowances, the prompt of its retrieval and the numbered sources. A
+// restored source of a topic that hides its citations from the user hides the
+// turn's, as its search did (Atlas#357).
+func restoreAnswer(ctx context.Context, prior *codeResume, props *agentChatProps, retriever *AgentRetriever) error {
 	if props.webUses != nil {
 		maps.Copy(props.webUses, prior.WebUses)
 	}
@@ -358,13 +360,14 @@ func restoreAnswer(prior *codeResume, props *agentChatProps, retriever *AgentRet
 		return errors.New("invalid code approval sources")
 	}
 	retriever.mu.Lock()
-	defer retriever.mu.Unlock()
 	retriever.prompt = prior.Prompt
 	retriever.sources = prior.Sources
 	for i, id := range prior.ChunkIDs {
 		retriever.sources[i].ChunkID = id
 	}
 	retriever.called = props.resumeAnswer
+	retriever.mu.Unlock()
+	retriever.hideCitationsOf(ctx, prior.Sources)
 	return nil
 }
 
@@ -377,7 +380,7 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 	switch {
 	case props.retry != nil:
 		prior = props.retry.prior
-		if err := restoreAnswer(prior, props, retriever); err != nil {
+		if err := restoreAnswer(ctx, prior, props, retriever); err != nil {
 			return ctx, nil, err
 		}
 	case props.resumeAnswer:
@@ -391,7 +394,7 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 			return ctx, nil, errors.New("missing code approval context")
 		}
 		props.resumeTools = prior.Tools
-		if err := restoreAnswer(prior, props, retriever); err != nil {
+		if err := restoreAnswer(ctx, prior, props, retriever); err != nil {
 			return ctx, nil, err
 		}
 	}
