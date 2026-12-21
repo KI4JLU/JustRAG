@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProgressRing, SegmentedMeter } from '@ki4jlu/design-system';
 import type { ReactNode } from 'react';
-import { createComposerDraft } from '../../hooks/composerDraft';
+import { createComposerDraftStore } from '../../hooks/composerDraft';
 import type { AgentContextSnapshot, ContextCompaction } from '../../hooks/useAgentContext';
 import { ChatTurnStore } from '../../chatTurns/store';
 import { ChatTurnContext } from '../../chatTurns/context';
@@ -37,7 +37,8 @@ vi.mock('../history/ChatSwitchShortcut', () => ({ ChatSwitchShortcut: () => null
 vi.mock('./MessageBubble', () => ({ default: ({ message, isStreaming, literalBrackets }: { message: Message; isStreaming?: boolean; literalBrackets?: boolean }) =>
   <p data-testid={`bubble-${message.id}`} data-streaming={isStreaming ? 'true' : undefined} data-literal={literalBrackets ? 'true' : undefined}>{message.content}</p> }));
 
-const draft = createComposerDraft();
+const draftStore = createComposerDraftStore();
+const draft = draftStore.createCursor();
 const entry: ChatEntry = { id: 'chat', agentId: 'atlas', userId: 'u', kbId: '', title: '', createdAt: '', updatedAt: '' };
 const messages: Message[] = [
   { id: 'question', role: 'user', content: 'Erste Nachricht', createdAt: '2026-12-07T10:00:00Z' },
@@ -56,7 +57,7 @@ let answering: Message[] | null;
 let store: ChatTurnStore;
 function mount(chat = entry) {
   return render(<ChatTurnContext.Provider value={store}>
-    <AgentChatView agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={new Map()}
+    <AgentChatView draftStore={draftStore} agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={new Map()}
       topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} onBranch={vi.fn()} onNewChat={vi.fn()} />
   </ChatTurnContext.Provider>);
 }

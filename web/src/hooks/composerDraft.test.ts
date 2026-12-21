@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createComposerDraft, draftKeyFor } from './composerDraft';
+import { createComposerDraft, createComposerDraftStore, draftKeyFor } from './composerDraft';
 
 const A = draftKeyFor('kb1', 'a');
 const B = draftKeyFor('kb1', 'b');
@@ -10,6 +10,59 @@ describe('draftKeyFor', () => {
     expect(draftKeyFor('kb1', 'a')).toBe(draftKeyFor('kb2', 'a'));
     expect(draftKeyFor('kb1', null)).not.toBe(draftKeyFor('kb2', null));
     expect(draftKeyFor('kb1', null)).not.toBe(draftKeyFor('kb1', 'a'));
+  });
+});
+
+describe('shared composer slots', () => {
+  it('uses the chat id after admission and separates new drafts by topic or agent', () => {
+    expect(draftKeyFor(null, null)).toBe('new:kb:');
+    expect(draftKeyFor('one', null)).toBe('new:kb:one');
+    expect(draftKeyFor('one', null, 'one')).toBe('new:agent:one');
+    expect(draftKeyFor('two', null, 'one')).toBe('new:agent:one');
+    expect(draftKeyFor(null, null, 'two')).toBe('new:agent:two');
+    expect(draftKeyFor('two', 'saved', 'one')).toBe('chat:saved');
+  });
+
+  it('leaves a reopened new-agent draft with the new cursor when an older send gets its id', () => {
+    const store = createComposerDraftStore();
+    const key = draftKeyFor(null, null, 'atlas');
+    const first = store.createCursor(key);
+    const visit = first.visit();
+    first.switchTo(A);
+    const reopened = store.createCursor(key);
+    reopened.set('another question');
+    store.moveParked(key, B, visit);
+    expect(store.entries()).toEqual({ [key]: 'another question' });
+  });
+
+  it('shares edits between cursors on the same slot and isolates revisions and notifications by slot', () => {
+    const store = createComposerDraftStore();
+    const first = store.createCursor(A);
+    const peer = store.createCursor(A);
+    const other = store.createCursor(B);
+    const listen = vi.fn();
+    const elsewhere = vi.fn();
+    peer.subscribe(listen);
+    other.subscribe(elsewhere);
+    first.set('one');
+    expect(peer.get()).toBe('one');
+    expect(peer.getRevision()).toBeGreaterThan(0);
+    peer.set('two');
+    expect(first.get()).toBe('two');
+    const revision = first.getRevision();
+    first.rekey(B);
+    expect(first.getRevision()).toBe(revision);
+    expect(peer.get()).toBe('');
+    expect(listen).toHaveBeenCalledTimes(3);
+    expect(other.get()).toBe('two');
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    peer.set('another draft');
+    expect(first.getRevision()).toBe(revision);
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    store.drop(B);
+    expect(first.get()).toBe('');
+    expect(other.get()).toBe('');
+    expect(store.entries()).toEqual({ [A]: 'another draft' });
   });
 });
 
@@ -60,6 +113,20 @@ describe('createComposerDraft: one text per slot', () => {
 });
 
 describe('createComposerDraft.rekey', () => {
+  it('switches to an existing draft and leaves the follow-up in its source slot', () => {
+    const draft = createComposerDraft(NEW);
+    draft.set('origin follow-up');
+    draft.restore(A, 'already parked');
+    const revision = draft.getRevision();
+    const listener = vi.fn();
+    draft.subscribe(listener);
+    draft.rekey(A);
+    expect(draft.get()).toBe('already parked');
+    expect(draft.getRevision()).toBeGreaterThan(revision);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(draft.entries()).toEqual({ [A]: 'already parked', [NEW]: 'origin follow-up' });
+  });
+
   it('moves the text on screen to the new slot without touching text or revision', () => {
     const draft = createComposerDraft(NEW);
     draft.set('typed while the answer streams');
@@ -113,7 +180,7 @@ describe('createComposerDraft.entries and hydrate', () => {
     expect(draft.entries()).toEqual({ [NEW]: 'the sent question' });
     draft.set('and the next');
     expect(draft.entries()).toEqual({ [NEW]: 'the sent question\n\nand the next' });
-    draft.clearInflight(sent);
+    draft.settleInflight(sent, true);
     expect(draft.entries()).toEqual({ [NEW]: 'and the next' });
   });
 
@@ -123,18 +190,53 @@ describe('createComposerDraft.entries and hydrate', () => {
     draft.switchTo(B);
     const second = draft.markInflight('question in b');
     expect(draft.entries()).toEqual({ [A]: 'question in a', [B]: 'question in b' });
-    draft.clearInflight(first);
+    draft.settleInflight(first, true);
     expect(draft.entries()).toEqual({ [B]: 'question in b' });
-    draft.clearInflight(second);
+    draft.settleInflight(second, true);
+    expect(draft.entries()).toEqual({});
+  });
+
+  it('keeps a refused first question out of the chat another first send creates', () => {
+    const store = createComposerDraftStore();
+    const first = store.createCursor(NEW);
+    const sentA = first.markInflight('question a');
+    const second = store.createCursor(NEW);
+    const sentB = second.markInflight('question b');
+
+    first.settleInflight(sentA, false, 'question a');
+    expect(second.get()).toBe('');
+    expect(store.entries()[NEW]).toContain('question a');
+    second.rekey(A);
+    second.settleInflight(sentB, true);
+    expect(second.get()).toBe('');
+    expect(store.entries()).toEqual({ [NEW]: 'question a' });
+    expect(store.hasDraft(NEW)).toBe(true);
+  });
+
+  it('puts a refused question back into its own composer before an earlier one', () => {
+    const draft = createComposerDraft(NEW);
+    const earlier = draft.markInflight('question a');
+    const own = draft.markInflight('question b');
+    draft.settleInflight(earlier, false, 'question a');
+    draft.settleInflight(own, false, 'question b', () => draft.set('question b'));
+    expect(draft.entries()).toEqual({ [NEW]: 'question b' });
+  });
+
+  it('does not restore a refused question of a deleted chat', () => {
+    const draft = createComposerDraft(A);
+    const sent = draft.markInflight('question');
+    draft.drop(A);
+    draft.settleInflight(sent, false, 'question');
     expect(draft.entries()).toEqual({});
   });
 
   it('moves a parked new-chat text to the chat its send created', () => {
-    const draft = createComposerDraft(NEW);
+    const store = createComposerDraftStore();
+    const draft = store.createCursor(NEW);
     const visit = draft.visit();
     draft.set('typed after the send');
     draft.switchTo(B);
-    draft.moveParked(NEW, A, visit);
+    store.moveParked(NEW, A, visit);
     expect(draft.entries()).toEqual({ [A]: 'typed after the send' });
     draft.switchTo(NEW);
     expect(draft.get()).toBe('');
@@ -143,13 +245,14 @@ describe('createComposerDraft.entries and hydrate', () => {
   });
 
   it('does not hand a later new chat\'s text to an earlier send', () => {
-    const draft = createComposerDraft(NEW);
+    const store = createComposerDraftStore();
+    const draft = store.createCursor(NEW);
     const visit = draft.visit();
     draft.switchTo(B);
     draft.switchTo(NEW);
     draft.set('a different new chat');
     draft.switchTo(B);
-    draft.moveParked(NEW, A, visit);
+    store.moveParked(NEW, A, visit);
     expect(draft.entries()).toEqual({ [NEW]: 'a different new chat' });
   });
 
@@ -162,12 +265,18 @@ describe('createComposerDraft.entries and hydrate', () => {
     expect(draft.entries()).toEqual({ [A]: 'refused question', [B]: 'typed in b' });
   });
 
-  it('leaves a new-chat text on screen where it is', () => {
-    const draft = createComposerDraft(NEW);
-    draft.set('on screen');
-    draft.moveParked(NEW, A, draft.visit());
-    expect(draft.get()).toBe('on screen');
-    expect(draft.entries()).toEqual({ [NEW]: 'on screen' });
+  it.each([true, false])('keeps both drafts when the saved chat already has text (subscribed: %s)', subscribed => {
+    const store = createComposerDraftStore();
+    const source = store.createCursor(NEW);
+    const visit = source.visit();
+    source.set('follow-up before admission');
+    const saved = store.createCursor(A);
+    const unsubscribe = saved.subscribe(() => {});
+    saved.set('newer draft from history');
+    if (!subscribed) unsubscribe();
+
+    store.moveParked(NEW, A, visit);
+    expect(store.entries()).toEqual({ [NEW]: 'follow-up before admission', [A]: 'newer draft from history' });
   });
 
   it('files an in-flight turn under the slot it was sent from', () => {
@@ -199,46 +308,60 @@ describe('createComposerDraft.entries and hydrate', () => {
 });
 
 describe('watchDraft: whether a chat holds unsent text', () => {
-  it('tells only when a slot gains or loses text, on screen or parked', () => {
-    const draft = createComposerDraft(draftKeyFor(null, 'c1'));
-    const c1 = draftKeyFor(null, 'c1');
+  it('tells only when the slot gains or loses text, and makes no slot', () => {
+    const store = createComposerDraftStore();
+    const key = draftKeyFor(null, 'c1');
     const heard = vi.fn();
-    const stop = draft.watchDraft(c1, heard);
-    expect(draft.hasDraft(c1)).toBe(false);
+    const stop = store.watchDraft(key, heard);
+    expect(store.hasDraft(key)).toBe(false);
+    expect(store.entries()).toEqual({});
 
-    draft.set('H');
-    draft.set('Hallo');
-    draft.set('Hallo Welt');
-    expect(draft.hasDraft(c1)).toBe(true);
+    const cursor = store.createCursor(key);
+    cursor.set('H');
+    cursor.set('Hallo');
+    cursor.set('Hallo Welt');
+    expect(store.hasDraft(key)).toBe(true);
     expect(heard).toHaveBeenCalledTimes(1);
 
-    // Parked by a chat switch: still a draft, no news.
-    draft.switchTo(draftKeyFor(null, 'c2'));
-    expect(draft.hasDraft(c1)).toBe(true);
-    expect(heard).toHaveBeenCalledTimes(1);
-
-    draft.drop(c1);
-    expect(draft.hasDraft(c1)).toBe(false);
+    cursor.set('   ');
+    expect(store.hasDraft(key)).toBe(false);
     expect(heard).toHaveBeenCalledTimes(2);
 
     stop();
-    draft.restore(c1, 'wieder');
+    cursor.set('wieder');
     expect(heard).toHaveBeenCalledTimes(2);
   });
 
-  it('hears a first send carry the text to the saved chat, and texts saved earlier', () => {
-    const draft = createComposerDraft(draftKeyFor('kb1', null));
-    const saved = draftKeyFor(null, 'c9');
+  it('keeps a draft parked by a chat switch, and hears texts of an earlier session', () => {
+    const store = createComposerDraftStore();
+    const key = draftKeyFor(null, 'c1');
     const later = draftKeyFor(null, 'c8');
     const heard = vi.fn();
     const heardLater = vi.fn();
-    draft.watchDraft(saved, heard);
-    draft.watchDraft(later, heardLater);
-    draft.set('Frage');
-    draft.rekey(saved);
+    store.watchDraft(key, heard);
+    store.watchDraft(later, heardLater);
+    const cursor = store.createCursor(key);
+    cursor.set('Hallo');
+    cursor.switchTo(draftKeyFor(null, 'c2'));
+    expect(store.hasDraft(key)).toBe(true);
     expect(heard).toHaveBeenCalledTimes(1);
-    draft.hydrate({ [later]: 'aus der letzten Sitzung' });
-    expect(draft.hasDraft(later)).toBe(true);
+    store.hydrate({ [later]: 'aus der letzten Sitzung' });
+    expect(store.hasDraft(later)).toBe(true);
     expect(heardLater).toHaveBeenCalledTimes(1);
+  });
+
+  it('hears a first send carrying the text to the saved chat', () => {
+    const store = createComposerDraftStore();
+    const saved = draftKeyFor(null, 'c9');
+    const heard = vi.fn();
+    store.watchDraft(saved, heard);
+    const cursor = store.createCursor(draftKeyFor('kb1', null));
+    cursor.set('Frage');
+    cursor.rekey(saved);
+    expect(store.hasDraft(saved)).toBe(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+    store.drop(saved);
+    expect(store.hasDraft(saved)).toBe(false);
+    expect(heard).toHaveBeenCalledTimes(2);
   });
 });

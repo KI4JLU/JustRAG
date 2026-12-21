@@ -5,7 +5,6 @@ import type { ChatEntry, KnowledgeBase } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
 import { ModalProvider } from '../contexts/ModalContext';
-import { ComposerDraftsProvider } from '../contexts/ComposerDraftsContext';
 import { useToast } from '../contexts/ToastContext';
 import type { KbCoreContextValue } from '../contexts/KbCoreContext';
 import type { KbChatContextValue } from '../contexts/KbChatContext';
@@ -19,6 +18,8 @@ import { topicSection } from '../utils/topicSection';
 
 // Hooks
 import { useSidebarResize } from '../hooks/useSidebarResize';
+import { useSessionComposerDrafts } from '../hooks/useSessionComposerDrafts';
+import { ComposerDraftsProvider } from '../contexts/ComposerDraftsContext';
 import { useChat } from '../hooks/useChat';
 import { useFileManagement } from '../hooks/useFileManagement';
 import { useUploadStorageNotice } from '../hooks/useUploadStorageNotice';
@@ -209,10 +210,11 @@ function AuthenticatedAppInner() {
     setCurrentKb(current => current?.id === refusedKb.id ? { ...current, chatReadOnly: true } : current);
   }, []);
   const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
+  const draftStore = useSessionComposerDrafts(user.id);
   const chat = useChat({
     onJoinRequired,
     onReadOnly,
-    userId: user?.id,
+    draftStore,
     onOpenRunningTurn: openRunningTurn,
     chatVisible: onTopic,
     onInsert: insertChat,
@@ -686,7 +688,7 @@ function AuthenticatedAppInner() {
   if (route.view === 'feedback-copy' || route.view === 'tech-report-copy') {
     main = <ChatCopyRoute route={route} />;
   } else if (onAgent) {
-    main = visibleAgent ? <AgentChatView key={agentViewKey} agent={visibleAgent} entry={agentEntry} topics={topics} onNewChat={agent ? hostActions.newChat : undefined}
+    main = visibleAgent ? <AgentChatView key={agentViewKey} draftStore={draftStore} agent={visibleAgent} entry={agentEntry} topics={topics} onNewChat={agent ? hostActions.newChat : undefined}
       topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} resolveTopic={kbMgmt.resolveKbForRoute}
       // A branch is shown by the view that made it (same key), so the turn it then starts keeps its stream.
       onBranch={(entry, open) => {
@@ -778,7 +780,7 @@ function AuthenticatedAppInner() {
     /* `AppFrame` reads both contexts on every view: `useAppNav` for its nav
        rows and user menu, `useKbSearch` for the search palette. */
     <AppNavProvider value={appNav}>
-      <ComposerDraftsProvider value={chat.draft}>
+      <ComposerDraftsProvider value={draftStore}>
       <KbSearchProvider value={kbSearch}>
         <ChatLoadingStatus loading={onTopic && openingChat} />
         <ChatHistoryStore

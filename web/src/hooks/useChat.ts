@@ -12,9 +12,8 @@ import { useToast } from '../contexts/ToastContext';
 import { nextChatRead } from '../utils/chatReadSequence';
 import { chatSourceSelection } from '../utils/kbAccess';
 import { addMessageToTree, updateMessageInTree, buildMessageMap, getPathToRoot, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
-import { createComposerDraft, draftKeyFor } from './composerDraft';
+import { draftKeyFor, type ComposerDraftStore } from './composerDraft';
 import { submitAnswerFeedback } from './answerFeedback';
-import { registerLiveDrafts, takeStashedDrafts } from '../utils/composerDraftStash';
 import { useMessageTree } from './useMessageTree';
 import { useChatStream, type RegenerateSend } from './useChatStream';
 import { alignKbPreviewWithChat } from '../preview/kbPreview';
@@ -49,8 +48,7 @@ interface UseChatParams {
   onReadOnly?: (kb: KnowledgeBase) => void;
   onOpenRunningTurn?: (chatId: string) => void;
   chatVisible?: boolean;
-  /** The signed-in user: unsent composer text survives the end of a session for the same user only. */
-  userId?: string;
+  draftStore: ComposerDraftStore;
 }
 
 /**
@@ -87,7 +85,7 @@ interface ComposerSubmission {
 export function useChat({
   agent, currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onInsert, onJoinRequired, onReadOnly, onOpenRunningTurn, chatVisible = true, userId,
+  onInsert, onJoinRequired, onReadOnly, onOpenRunningTurn, chatVisible = true, draftStore,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -105,11 +103,10 @@ export function useChat({
   // Editing state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
 
-  // An agent chat's topic is a setting of the chat, not a place: its new-chat
-  // text stays put when the topic changes or disappears.
-  const draftKb = agent ? null : currentKb?.id;
+  const agentId = agent?.agentId;
   const isAgentChat = !!agent;
-  const [draft] = useState(() => createComposerDraft(draftKeyFor(draftKb, null)));
+  const newDraftKey = draftKeyFor(currentKb?.id, null, agentId);
+  const [draft] = useState(() => draftStore.createCursor(newDraftKey));
 
   // The role a NEW chat starts in (a role card on the start page). Sent
   // with the turn that opens the chat; the chat then carries it
@@ -147,33 +144,29 @@ export function useChat({
   // The stream names a first send's new chat: the text typed meanwhile is
   // that chat's, so it moves to the chat's slot without being swapped out.
   const setActiveChatIdFromStream = useCallback((id: string | null) => {
-    if (id) draft.rekey(draftKeyFor(currentKbIdRef.current, id));
+    if (id) draft.rekey(draftKeyFor(null, id));
     setActiveChatId(id);
   }, [draft, setActiveChatId]);
   // The same, for a first send whose chat is no longer on screen.
   // Each first send remembers the new-chat visit it was made from.
-  const onFirstSend = useCallback((kbId: string) => {
+  const unmountedRef = useRef(false);
+  const onFirstSend = useCallback(() => {
+    const origin = draft.getKey();
     const visit = draft.visit();
-    return (id: string) => draft.moveParked(draftKeyFor(kbId, null), draftKeyFor(null, id), visit);
-  }, [draft]);
+    return (id: string) => {
+      if (unmountedRef.current || draft.getKey() !== origin) {
+        draftStore.moveParked(origin, draftKeyFor(null, id), visit);
+      }
+    };
+  }, [draft, draftStore]);
 
   // The composer shows the draft of the open chat. Switching chats does it in
   // the handlers below; this follows a topic switch that left the chat as it
   // was (the new-chat slot is per topic).
   useEffect(() => {
-    draft.switchTo(draftKeyFor(draftKb, activeChatIdRef.current));
-  }, [draft, draftKb]);
-
-  // Unsent text of a session that ended: parked when it ended, taken back by
-  // this user's composer (utils/composerDraftStash.ts).
-  useEffect(() => {
-    if (!userId) return undefined;
-    const unregister = registerLiveDrafts(userId, draft.entries);
-    const stashed = takeStashedDrafts(userId);
-    if (stashed) draft.hydrate(stashed);
-    return unregister;
-  }, [draft, userId]);
-
+    const chatId = activeChatIdRef.current;
+    draft.switchTo(chatId ? draftKeyFor(null, chatId) : newDraftKey);
+  }, [draft, newDraftKey]);
 
   const fetchChats = useCallback(async (kbId: string, signal?: AbortSignal) => {
     try {
@@ -202,7 +195,6 @@ export function useChat({
   const chatSwitchingRef = useRef(false);
 
   const selectSeqRef = useRef(0);
-  const unmountedRef = useRef(false);
   // The answer a fork was made at: the first question in the fork follows it, and the server checks that.
   const forkAnchor = useRef<{ chatId: string; messageId: string } | null>(null);
   const pendingTranscript = useRef<Promise<Message[]> | null>(null);
@@ -254,7 +246,7 @@ export function useChat({
     fetchChats, fetchChatsTimerRef, reconcileAnswer,
     onJoinRequired, onReadOnly, t, turns, onBusy,
   });
-  const { loading: submitting, chatAbortRef, leaveChat } = stream;
+  const { loading: submitting, leaveChat } = stream;
   const marker = useChatTurnMarker(activeChatId);
   const [presented, setPresented] = useState<{ chatId: string; turnId: string; saved: boolean; stopping?: boolean } | null>(null);
   const currentTurn = presented?.chatId === activeChatId && presented.turnId === marker?.turn?.id ? presented : null;
@@ -268,22 +260,18 @@ export function useChat({
     void turns?.cancel(activeChatId, runningTurnId).catch(() => toast.error(t('chatTurnStopFailed')));
   }, [activeChatId, runningTurnId, turns, toast, t]);
 
-  // Cleanup timers and abort in-flight SSE on unmount. The ref *objects* are
-  // captured locally so the cleanup reads their latest .current at unmount
-  // (the timers/abort controller are assigned after mount).
+  // Capture the timer refs so cleanup reads the timers assigned after mount.
   useEffect(() => {
     const fetchChatsTimer = fetchChatsTimerRef;
     const forkFocusTimer = forkFocusTimerRef;
-    const chatAbort = chatAbortRef;
     unmountedRef.current = false;
     return () => {
       // A branch still being made must not load or send once the view is gone.
       unmountedRef.current = true;
       clearTimeout(fetchChatsTimer.current);
       clearTimeout(forkFocusTimer.current);
-      chatAbort.current?.abort();
     };
-  }, [chatAbortRef]);
+  }, []);
 
   // Textarea height: sized by the design-system composer itself
   // (`field-sizing: content` in PromptInputAdaptiveTextarea, 22.09.2026) —
@@ -461,14 +449,14 @@ export function useChat({
     chatSwitchingRef.current = false;
     setChatLoadStatus('idle');
     setActiveChatId(null);
-    draft.switchTo(draftKeyFor(agent ? null : currentKbIdRef.current, null));
+    draft.switchTo(draftKeyFor(currentKbIdRef.current, null, agentId));
     setPendingRoleId(null);
     setRoleStart(null);
     setMessageTree(new Map());
     setActiveLeafId(null);
     setEditingMessageId(null);
     focusPrompt();
-  }, [agent, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, focusPrompt]);
+  }, [agentId, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, focusPrompt]);
 
   const handleDeleteChat = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -497,9 +485,11 @@ export function useChat({
     let snapshot: ChatEntry[] = [];
     setChats(prev => { snapshot = prev; return prev.filter(c => !ids.includes(c.id)); });
     if (activeChatIdRef.current && ids.includes(activeChatIdRef.current)) handleNewChat();
-    const results = await Promise.allSettled(ids.map(id => axios.delete(`${API_BASE_URL}/api/chats/${id}`)));
+    const results = await Promise.allSettled(ids.map(async id => {
+      await axios.delete(`${API_BASE_URL}/api/chats/${id}`);
+      draft.drop(draftKeyFor(null, id));
+    }));
     const failed = new Set(ids.filter((_, i) => results[i].status === 'rejected'));
-    for (const id of ids) if (!failed.has(id)) draft.drop(draftKeyFor(null, id));
     if (failed.size > 0) {
       setChats(prev => [...prev, ...snapshot.filter(c => failed.has(c.id))]
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
@@ -534,12 +524,13 @@ export function useChat({
   // after a send that did not throw).
   const handleSendMessage = useCallback(async (e: React.FormEvent | React.KeyboardEvent, submitted?: ComposerSubmission): Promise<boolean> => {
     e.preventDefault();
-    if (chatLoadFailed) {
-      // Otherwise the send would just do nothing: say why again.
-      toast.error(t('chatLoadError'));
+    const canSend = !!agent || (!!currentKb && chatSourceSelection(currentKb, files).canSend);
+    if (chatLoadFailed || !canSend || loading || chatSwitchingRef.current) {
+      if (chatLoadFailed) toast.error(t('chatLoadError'));
+      // A blocked edit already has a branch. Keep the edit there for retry.
+      if (submitted?.parentId !== undefined) draft.restore(draft.getKey(), submitted.text);
       return false;
     }
-    if ((!currentKb && !agent) || loading || chatSwitchingRef.current) return false;
 
     const { text, revision, attachments = [], uploadStart } = submitted ?? { text: draft.get(), revision: draft.getRevision() };
     // The first question typed into a fork of an agent chat names the answer it was forked at.
@@ -549,10 +540,6 @@ export function useChat({
       : agent && anchor && anchor.chatId === activeChatIdRef.current && anchor.messageId === activeLeafId ? anchor.messageId : undefined;
     const userMessage = (uploadStart ?? text).trim();
     if (!userMessage) return false;
-
-    // Guard: require a sendable source selection before clearing input
-    // (at least one selected file — unless the caller may not select at all).
-    if (!agent && !chatSourceSelection(currentKb, files).canSend) return false;
 
     const sendOpts = {
       ...(attachments.length > 0 ? { attachmentIds: attachments.map(a => a.userFileId), attachments } : {}),
@@ -577,29 +564,21 @@ export function useChat({
     // Resolves as soon as the server accepted the turn, not when the answer
     // has finished streaming: the composer clears its attachments on that.
     const selection = selectSeqRef.current;
-    const origin = draft.getKey();
     // Until the server stored the question its text is in no draft (cleared
     // here, never in the composer, or replaced by newer typing): a session that
     // ends now (the request fails with a 401) takes it along from here.
-    const inflight = uploadStart == null && (clearedRevision !== undefined || draft.get() !== text)
-      ? draft.markInflight(text) : null;
+    const stashText = clearedRevision !== undefined || draft.get() !== text;
+    const inflight = uploadStart == null ? draft.markInflight(stashText ? text : '') : null;
     return new Promise<boolean>(resolve => {
       const settle = (accepted: boolean) => {
-        if (inflight) draft.clearInflight(inflight);
+        const left = selection !== selectSeqRef.current || unmountedRef.current;
+        if (inflight) draft.settleInflight(inflight, accepted, text, left ? undefined : () => {
+          if (clearedRevision !== undefined ? draft.getRevision() === clearedRevision : !draft.hasText()) draft.set(text);
+        });
         resolve(accepted);
       };
       Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => { failedRegenerate.current = null; settle(true); } }))
-        .then(accepted => {
-          // The question was not stored: give the user their text back too —
-          // unless they moved to another chat or edited the draft meanwhile.
-          // A text that never was in the composer (an edited question) comes
-          // back only into an empty one.
-          if (!accepted && uploadStart == null) {
-            if (selection !== selectSeqRef.current) draft.restore(origin, text);
-            else if (clearedRevision !== undefined ? draft.getRevision() === clearedRevision : !draft.hasText()) draft.set(text);
-          }
-          settle(accepted);
-        }, () => settle(false));
+        .then(settle, () => settle(false));
     });
   }, [draft, agent, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
 
@@ -648,7 +627,7 @@ export function useChat({
    * Resolves to the id of the copied message (undefined for an empty branch),
    * or null when branching failed (a toast says so).
    */
-  const openBranch = useCallback(async (messageId: string | null): Promise<string | undefined | null> => {
+  const openBranch = useCallback(async (messageId: string | null, edited?: string): Promise<string | undefined | null> => {
     const chatId = activeChatIdRef.current;
     // While a chat loads, the id is already the new chat's and the screen
     // still shows the old one: a branch would copy the wrong chat.
@@ -670,14 +649,18 @@ export function useChat({
       agent?.onBranched?.(branch, true);
       // Failed (toasted; the branch stays open, empty and locked) or
       // overtaken by another selection: the caller must not send.
-      if (!(await handleSelectChat(branch, { carryDraft: true })) || unmountedRef.current) return null;
+      if (!(await handleSelectChat(branch, { carryDraft: true })) || unmountedRef.current) {
+        // The edit belongs to the branch made for it.
+        if (edited) draft.restore(draftKeyFor(null, branch.id), edited);
+        return null;
+      }
       return copiedMessageId;
     } catch (err: unknown) {
       console.error('Failed to branch chat:', err);
       toast.error(t('chatBranchFailed'));
       return null;
     }
-  }, [activeChatIdRef, handleSelectChat, toast, t, addChat, agent]);
+  }, [activeChatIdRef, handleSelectChat, toast, t, addChat, agent, draft]);
 
   const handleEditSubmit = useCallback(async (messageId: string, newContent: string) => {
     const msg = messageTreeRef.current.get(messageId);
@@ -686,7 +669,7 @@ export function useChat({
     // The edited question goes out on its own: the composer's unsent text is a
     // follow-up, and it moves into the branch with it.
     const chatId = activeChatIdRef.current;
-    const copied = await openBranch(msg.parentMessageId ?? null);
+    const copied = await openBranch(msg.parentMessageId ?? null, newContent);
     if (copied === null) {
       // Not branched: the edit stays at hand unless the composer has text.
       if (activeChatIdRef.current === chatId && !draft.hasText()) draft.set(newContent);
@@ -694,12 +677,8 @@ export function useChat({
     }
     // The first question belongs at the root of its empty branch. No revision
     // matches, so the composer keeps its text.
-    const branchId = activeChatIdRef.current;
-    const sent = await handleSendMessage({ preventDefault() {} } as React.FormEvent,
+    await handleSendMessage({ preventDefault() {} } as React.FormEvent,
       { parentId: copied ?? null, text: newContent, revision: -1, attachments: msg.attachments });
-    // Not sent before it left (no source selected, a turn running): the edit
-    // waits in the branch's composer, if that is empty.
-    if (!sent && activeChatIdRef.current === branchId) draft.restore(draftKeyFor(null, branchId), newContent);
   }, [messageTreeRef, draft, openBranch, handleSendMessage]);
 
   const handleForkFromMessage = useCallback(async (messageId: string) => {

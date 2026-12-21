@@ -1,27 +1,32 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { ArrowUp, Loader2, WandSparkles } from 'lucide-react';
 import {
   PromptInputAdaptiveTextarea, PromptInputSubmit, PromptInputActionMenu,
   PromptInputActionMenuTrigger, PromptInputActionMenuContent, PromptInputActionMenuItem,
 } from '@ki4jlu/design-system';
+import type { ComposerDraft } from '../../hooks/composerDraft';
 import { API_BASE_URL, authFetch } from '../../api';
 import { useKbChat } from '../../contexts/KbChatContext';
 import { useKbCore } from '../../contexts/KbCoreContext';
 import { useTheme } from '../../contexts/ThemeContext';
 
+/** Only this leaf needs the full text on every keystroke. */
+export function ComposerTextarea({ draft, ...props }: { draft: ComposerDraft } & Omit<ComponentProps<typeof PromptInputAdaptiveTextarea>, 'value' | 'onChange'>) {
+  const text = useSyncExternalStore(draft.subscribe, draft.get);
+  return <PromptInputAdaptiveTextarea {...props} value={text} onChange={event => draft.set(event.target.value)} />;
+}
+
 export function DraftTextarea({ placeholder, notch }: { placeholder: string; notch: { left: number; right: number } }) {
   const { chat: { draft, textareaRef } } = useKbChat();
-  const text = useSyncExternalStore(draft.subscribe, draft.get);
   return (
-    <PromptInputAdaptiveTextarea
+    <ComposerTextarea
+      draft={draft}
       id="chat-message-input"
       ref={textareaRef}
       aria-label={placeholder}
       className="px-4 text-base leading-normal"
       enterKeyHint="send"
       placeholder={placeholder}
-      value={text}
-      onChange={(e) => draft.set(e.target.value)}
       rows={1}
       inlineLeft={notch.left}
       inlineRight={notch.right}

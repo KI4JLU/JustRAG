@@ -2,6 +2,7 @@ import { ArrowUp, Check, ClipboardList, Gauge, Home, SquareMenu } from 'lucide-r
 import { AgentChatDetails } from './AgentChatDetails';
 import { ChromeSheet } from '../shell/ChromeSheet';
 import { approvalKey } from '../../chatTurns/agent';
+import { ComposerTextarea } from './ComposerDraftControls';
 import { AgentComposerForm } from './AgentComposerForm';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
@@ -25,10 +26,11 @@ import { useAgentContext } from '../../hooks/useAgentContext';
 import { AgentInterruptCard } from './AgentInterruptCard';
 import { usePendingInterrupts } from './usePendingInterrupts';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, PromptInputActionMenuItem, PromptInputAdaptiveTextarea, PromptInputSubmit,
+import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, PromptInputActionMenuItem, PromptInputSubmit,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerButton, Skeleton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
+import type { ComposerDraft, ComposerDraftStore } from '../../hooks/composerDraft';
 import { useChat } from '../../hooks/useChat';
 import { fetchChat } from '../../hooks/useChatRoute';
 import type { ChatAgent } from '../../hooks/useChatAgent';
@@ -47,6 +49,7 @@ import { LibrarySidePanel } from '../files/LibrarySidePanel';
 import { useLibraryPreview } from '../files/useLibraryPreview';
 
 interface Props {
+  draftStore: ComposerDraftStore;
   agent: Pick<ChatAgent, 'id' | 'name'> & Partial<Pick<ChatAgent, 'description'>>;
   entry: ChatEntry | null;
   topics: ReadonlyMap<string, KnowledgeBase>;
@@ -72,10 +75,17 @@ function answerCallIds(messages: ReturnType<typeof useChat>['messages'], index: 
   return ids?.length ? new Set(ids) : NO_IDS;
 }
 
+function AgentDraftSubmit({ draft, disabled }: { draft: ComposerDraft; disabled: boolean }) {
+  const { t } = useTheme();
+  const hasText = useSyncExternalStore(draft.subscribe, draft.hasText);
+  return <PromptInputSubmit className="size-10" aria-label={t('sendMessage')} disabled={disabled || !hasText}>
+    <ArrowUp aria-hidden="true" />
+  </PromptInputSubmit>;
+}
+
 function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: { chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
   const { t } = useTheme();
   const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
-  const text = useSyncExternalStore(draft.subscribe, draft.get);
   const locked = paused || !!limited || chatLoadFailed;
   // At its step limit the chat stays readable and the composer stays in place, switched off.
   const placeholder = t(limited ? 'agentChatPaused' : paused ? WORK_STATE_KEY.waiting : 'agentPrompt');
@@ -83,23 +93,19 @@ function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: {
   // Laid out like the topic chat's composer: controls in the bottom corners, the text between them.
   return (
     <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')} menuItems={menuItems}>
-      <PromptInputAdaptiveTextarea id="chat-message-input" ref={textareaRef} value={text} className="px-4 text-base leading-normal"
+      <ComposerTextarea id="chat-message-input" ref={textareaRef} draft={draft} className="px-4 text-base leading-normal"
         aria-label={t('agentPrompt')} aria-description={paused || limited ? placeholder : undefined} placeholder={placeholder} disabled={locked}
-        enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240}
-        onChange={event => draft.set(event.target.value)} />
+        enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240} />
       <InputGroupAddon align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
         {contextIndicator}
         {canStopTurn ? <PromptInputSubmit className="size-10" type="button" status="streaming" disabled={stoppingTurn}
           aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
-          <PromptInputSubmit className="size-10" aria-label={t('sendMessage')} disabled={locked || loading || !text.trim()}>
-            <ArrowUp aria-hidden="true" />
-          </PromptInputSubmit>}
+          <AgentDraftSubmit draft={draft} disabled={locked || loading} />}
       </InputGroupAddon>
     </AgentComposerForm>
   );
 }
 
-/** One mounted view owns one chat or one blank draft. Its first admission replaces the draft URL. */
 /** The time the earlier runs of the last answer's turn worked: the paused answer's own while it is
  * on screen, else the latest earlier run's (its agent_worked already counts the runs before it). */
 function carriedWork(last: Message | undefined, tree: ReadonlyMap<string, Message>, paused: boolean): number {
@@ -114,7 +120,8 @@ function carriedWork(last: Message | undefined, tree: ReadonlyMap<string, Messag
   return worked(earlier.at(-1));
 }
 
-export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onBranch, onNewChat }: Props) {
+/** One mounted view shows one chat. Its first admission replaces the new-chat URL. */
+export function AgentChatView({ draftStore, agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onBranch, onNewChat }: Props) {
   const { t } = useTheme();
   const { user } = useAuth();
   const isAdmin = user.role === 'admin' || user.role === 'superadmin';
@@ -163,7 +170,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
       });
     },
   }), [agent.id, agent.name, kbId, onEntry, onBranch, reloadTopics]);
-  const chat = useChat({ agent: target, currentKb: kb ?? null, files: NO_FILES, enhance: null,
+  const chat = useChat({ draftStore, agent: target, currentKb: kb ?? null, files: NO_FILES, enhance: null,
     reasoningEnabled: false, webSearchEnabled: undefined, reasoningLevel: 'low' });
   const select = useEffectEvent((row: ChatEntry | null) => {
     if (row) void chat.handleSelectChat(row);

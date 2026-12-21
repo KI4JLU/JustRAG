@@ -6,10 +6,10 @@ import { useHistoryFilters } from '../../hooks/useHistoryFilters';
 import { filterHistory, isKeptChat } from './historyFilters';
 import type { ChatListEntry } from '../../types';
 import { HistoryPanel } from './HistoryPanel';
-import { createComposerDraft, draftKeyFor } from '../../hooks/composerDraft';
-import { ComposerDraftsProvider } from '../../contexts/ComposerDraftsContext';
 import { sidebarChatOrder } from './historyOrder';
 import { HISTORY_FILTERS_KEY, readHistoryFilters } from '../../hooks/useHistoryFilters';
+import { createComposerDraftStore, draftKeyFor } from '../../hooks/composerDraft';
+import { ComposerDraftsProvider } from '../../contexts/ComposerDraftsContext';
 
 const handleSelectChat = vi.fn();
 const handleNewChat = vi.fn();
@@ -782,35 +782,36 @@ describe('HistoryPanel: Alt+↑/↓', () => {
 
 describe('HistoryPanel: unsent drafts', () => {
   const iconSlot = () => screen.getByText('Budget?').closest('[data-slot=sidebar-card]')!.querySelector('[data-slot=sidebar-card-icon]');
-  const panel = (draft: ReturnType<typeof createComposerDraft>) => <ComposerDraftsProvider value={draft}><HistoryPanel /></ComposerDraftsProvider>;
+  const panel = (store: ReturnType<typeof createComposerDraftStore>) => <ComposerDraftsProvider value={store}><HistoryPanel /></ComposerDraftsProvider>;
 
   it('marks a chat holding unsent text until it is emptied', () => {
-    const draft = createComposerDraft(draftKeyFor(null, 'other'));
-    render(panel(draft));
+    const store = createComposerDraftStore();
+    const draft = store.createCursor(draftKeyFor(null, 'c1'));
+    render(panel(store));
     expect(iconSlot()).not.toHaveAttribute('data-status');
 
-    act(() => draft.restore(draftKeyFor(null, 'c1'), 'Wie hoch ist das Budget'));
+    act(() => draft.set('Wie hoch ist das Budget'));
     expect(iconSlot()).toHaveAttribute('data-status', 'draft');
     expect(screen.getByRole('button', { name: 'Budget?' })).toHaveAccessibleDescription('chatDraftUnsent');
 
-    act(() => draft.drop(draftKeyFor(null, 'c1')));
+    act(() => draft.set(''));
     expect(iconSlot()).not.toHaveAttribute('data-status');
   });
 
   it('leaves the open chat unmarked: its composer is on screen', () => {
-    const draft = createComposerDraft(draftKeyFor(null, 'c1'));
-    draft.set('Wie hoch ist das Budget');
+    const store = createComposerDraftStore();
+    store.createCursor(draftKeyFor(null, 'c1')).set('Wie hoch ist das Budget');
     activeChatId = 'c1';
-    render(panel(draft));
+    render(panel(store));
     expect(iconSlot()).not.toHaveAttribute('data-status');
   });
 
   it('leaves the open chat unmarked while chats are ticked for deletion', async () => {
-    const draft = createComposerDraft(draftKeyFor(null, 'c1'));
-    draft.set('Wie hoch ist das Budget');
+    const store = createComposerDraftStore();
+    store.createCursor(draftKeyFor(null, 'c1')).set('Wie hoch ist das Budget');
     activeChatId = 'c1';
     extraChats = [{ id: 'c2', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Miete?', createdAt: '2026-08-11T00:00:00Z' }];
-    render(panel(draft));
+    render(panel(store));
     await userEvent.click(screen.getByRole('button', { name: 'chatActions Miete?' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'deleteItem' }));
     expect(iconSlot()).not.toHaveAttribute('data-status');

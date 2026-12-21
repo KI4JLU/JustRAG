@@ -156,6 +156,11 @@ export class ChatTurnStore {
   private completed = new Map<string, { answerId: string; revision: number; status: ChatTurnStatus }>();
   private session = new AbortController();
 
+  /** An agent POST still needs its admission after its composer unmounts. */
+  admissionSignal(request: AbortSignal) {
+    return AbortSignal.any([request, this.session.signal]);
+  }
+
   marker(chatId: string): Marker | undefined {
     return this.pendingReadState.get(chatId)?.preview ?? this.markers.get(chatId);
   }

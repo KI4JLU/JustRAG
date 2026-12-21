@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createComposerDraftStore } from '../hooks/composerDraft';
 import {
   COMPOSER_DRAFTS_KEY, discardStashedDrafts, registerLiveDrafts, stashLiveDrafts, takeStashedDrafts,
 } from './composerDraftStash';
@@ -28,25 +29,24 @@ afterEach(() => {
 });
 
 describe('composer draft stash', () => {
-  it('gives the same user the texts back, once', () => {
+  it('gives the same user the texts back once, including a legacy new-topic slot', () => {
     unregister = registerLiveDrafts('u1', () => ({ 'chat:a': 'text of a', 'new:kb1': 'new' }));
     stashLiveDrafts();
-    expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'text of a', 'new:kb1': 'new' });
+    expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'text of a', 'new:kb:kb1': 'new' });
     expect(takeStashedDrafts('u1')).toBeNull();
   });
 
-  it('gives another user nothing and removes the texts unread', () => {
-    unregister = registerLiveDrafts('u1', () => ({ 'chat:a': 'text of a' }));
+  it.each(['different user', 'logout'])('discards both topic and agent drafts on %s', reason => {
+    const store = createComposerDraftStore();
+    store.createCursor('new:kb:kb1').set('topic question');
+    store.createCursor('new:agent:atlas').set('agent question');
+    unregister = registerLiveDrafts('u1', store.entries);
     stashLiveDrafts();
-    expect(takeStashedDrafts('u2')).toBeNull();
+    expect(JSON.parse(storage.getItem(COMPOSER_DRAFTS_KEY)!)).toEqual({ userId: 'u1', drafts: store.entries() });
+
+    if (reason === 'logout') discardStashedDrafts();
+    else expect(takeStashedDrafts('u2')).toBeNull();
     expect(storage.getItem(COMPOSER_DRAFTS_KEY)).toBeNull();
-    expect(takeStashedDrafts('u1')).toBeNull();
-  });
-
-  it('leaves nothing after a deliberate logout', () => {
-    unregister = registerLiveDrafts('u1', () => ({ 'chat:a': 'text of a' }));
-    stashLiveDrafts();
-    discardStashedDrafts();
     expect(takeStashedDrafts('u1')).toBeNull();
   });
 
