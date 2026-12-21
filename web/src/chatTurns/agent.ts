@@ -2,11 +2,10 @@ import type { ToolApproval } from '../types';
 import { getKbPreview, PREVIEW_ROLE_HEADER } from '../preview/kbPreview';
 import { API_BASE_URL, authFetch } from '../api';
 
-/** The user's click on an agent's interface: A2UI's own message, sent to the server as it is. */
-export interface SurfaceAction {
-  version: string;
-  action: { name: string; surfaceId: string; context: Record<string, unknown> };
-}
+/** The reply to a question (MCP's ElicitResult): the form's content, or a skip. */
+export type ElicitationResult =
+  | { action: 'accept'; content: Record<string, string | readonly string[]> }
+  | { action: 'decline' | 'cancel' };
 
 export interface AgentInterrupt {
   id: string;
@@ -17,8 +16,8 @@ export interface AgentInterrupt {
     actions?: { id: string; label: string }[];
     tool?: string;
     allowChat?: boolean;
-    /** A user_question interrupt's card: A2UI messages (https://a2ui.org) the server wrote. */
-    a2ui_operations?: unknown;
+    /** A user_question interrupt's questions as an elicitation form (MCP/ACP `requestedSchema`). */
+    requestedSchema?: unknown;
     request?: { toolConfirmation?: { payload?: unknown }; originalFunctionCall?: { name?: string; args?: Record<string, unknown> } };
   };
 }
@@ -77,7 +76,7 @@ export interface AgentCheckpoint {
 export interface AgentResume {
   interruptId: string;
   status: 'resolved' | 'cancelled';
-  payload?: { actionId: string } | SurfaceAction | ToolDecision;
+  payload?: { actionId: string } | ElicitationResult | ToolDecision;
 }
 
 export function postAgentTurn(agentId: string, key: string, signal: AbortSignal, input: {
