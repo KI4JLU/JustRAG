@@ -300,3 +300,52 @@ describe('queued agent turns', () => {
     unsubscribe();
   });
 });
+
+it('applies agent file, automatic approval and step-limit frames to their chat and answer', async () => {
+  fetch.mockResolvedValueOnce(Response.json([{ ...snapshot('agent'), stateSnapshot: { snapshot: { runId: 'original-run' } } }]));
+  vi.mocked(axios.get).mockResolvedValue({ data: [question, { ...answer('agent'), turnStatus: 'running' }] });
+  const unsubscribe = store.subscribeAnswers('chat', () => {});
+  const events = [
+    { name: 'justrag.files.v1', value: [{ id: 'output', name: 'chart.png', mime: 'image/png', size: 100 }] },
+    { name: 'justrag.tool_approval.v1', value: { automatic: true, toolCallId: 'call', tool: 'code_exec', scope: 'chat' } },
+    { name: 'justrag.step_limit_reached.v1', value: { limit: 3 } },
+  ];
+  const response = new Response(new ReadableStream({ start(controller) {
+    for (const [i, event] of events.entries()) {
+      controller.enqueue(new TextEncoder().encode(`id: ${10 + i}\ndata: ${JSON.stringify({ type: 'CUSTOM', ...event })}\n\n`));
+    }
+  } }));
+  store.accept('chat', 'agent', response, new AbortController(), { answer: answer('agent') }, true);
+  const approval = { runId: 'original-run', toolCallId: 'call', tool: 'code_exec', approved: true, scope: 'chat', automatic: true };
+  const display = { ...approval, questionId: 'question' };
+  await vi.waitFor(() => expect(store.agentActivity('chat')).toMatchObject({ stepLimit: 3, approvals: [], pending: [display] }));
+  vi.mocked(axios.get).mockResolvedValueOnce({ data: [{ ...question, toolApprovals: [approval] }] });
+  await store.readAgentMessages('chat');
+  expect(store.agentActivity('chat')).toMatchObject({ stepLimit: 3, approvals: [display], pending: [] });
+  expect(store.chatAnswers('chat')?.get('agent')?.patch.attachments).toEqual([
+    { userFileId: 'output', name: 'chart.png', mime: 'image/png', size: 100 },
+  ]);
+  unsubscribe();
+});
+
+it('keeps output aliases through terminal reconciliation with deduplicated message history', async () => {
+  const file = { id: 'output', name: 'chart.png', mime: 'image/png', size: 12 };
+  const files = [file, { ...file, name: 'alias.png' }];
+  const stored = { userFileId: file.id, name: file.name, size: file.size, mime: file.mime };
+  const expected = [stored, { ...stored, name: 'alias.png' }];
+  fetch.mockResolvedValueOnce(Response.json([{ ...snapshot('agent'), stateSnapshot: { snapshot: {} } }]))
+    .mockResolvedValueOnce(Response.json([{ ...snapshot('agent', 1), stateSnapshot: { snapshot: { files } } }]));
+  vi.mocked(axios.get).mockResolvedValueOnce({ data: [question, { ...answer('agent'), turnStatus: 'running' }] })
+    .mockResolvedValue({ data: [question, { ...answer('agent'), attachments: [stored] }] });
+  const unsubscribe = store.subscribeAnswers('chat', () => {});
+  const body = new TransformStream<Uint8Array>();
+  const writer = body.writable.getWriter();
+  store.accept('chat', 'agent', new Response(body.readable), new AbortController(), { answer: answer('agent') }, true);
+  await writer.write(new TextEncoder().encode(`id: 10\ndata: ${JSON.stringify({ type: 'CUSTOM', name: 'justrag.files.v1', value: files })}\n\n`));
+  await vi.waitFor(() => expect(store.chatAnswers('chat')?.get('agent')?.patch.attachments).toEqual(expected));
+  await writer.write(new TextEncoder().encode('id: 11\ndata: {"type":"RUN_FINISHED"}\n\n'));
+  await vi.waitFor(() => expect(store.chatAnswers('chat')?.get('agent')).toMatchObject({
+    reconciled: true, patch: { attachments: expected },
+  }));
+  unsubscribe();
+});

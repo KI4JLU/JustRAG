@@ -64,6 +64,13 @@ describe('uploadChatAttachment', () => {
     expect(toMessageAttachments([got])).toEqual([{ userFileId: 'a', name: 'a.txt', mime: 'text/plain', size: 2 }]);
   });
 
+  it('uploads independent agent inputs to the owner library and sends the returned file ID', async () => {
+    const post = vi.spyOn(axios, 'post').mockResolvedValueOnce({ data: { id: 'owned', name: 'data.csv', mime: 'text/csv', size: 2 } });
+    const got = await uploadChatAttachment(null, part('data.csv'), t);
+    expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files$/), expect.any(FormData));
+    expect(toMessageAttachments([got])).toEqual([{ userFileId: 'owned', name: 'data.csv', mime: 'text/csv', size: 2 }]);
+  });
+
   // Oracle: API.md "Attach a file the user already has" — a library file is
   // attached by id with a JSON body, never uploaded again.
   it('attaches a dropped library file by id instead of uploading it', async () => {

@@ -1,3 +1,4 @@
+import { useChatHistory } from '../../contexts/ChatHistoryContext';
 import { forwardRef, useCallback, useMemo, useState } from 'react';
 import { MessageSquare, MessageSquarePlus } from 'lucide-react';
 import { GlobalSearch, type SearchDefaultGroup } from './GlobalSearch';
@@ -93,6 +94,7 @@ export function TopicSearch() {
   const { chat } = useKbChat();
   const { webTools } = useKbData();
   const appNav = useAppNav();
+  const { newChat } = useChatHistory();
   const kbId = currentKb.id;
   const { chats, activeChatId, chatLoadFailed, handleSelectChat, handleNewChat } = chat;
   const { t } = useTheme();
@@ -123,7 +125,7 @@ export function TopicSearch() {
      the account group, ending with „Abmelden". */
   const defaultGroups = useMemo<SearchDefaultGroup[]>(() => {
     const recent = chats
-      .filter(c => !isLegacyResearchChat(c.type))
+      .filter(c => !isLegacyResearchChat(c.type) && (c.type !== 'agent' || c.canSend !== undefined))
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
       .slice(0, 3);
     return [
@@ -133,7 +135,7 @@ export function TopicSearch() {
           id: 'new-chat',
           label: t('newChat'),
           icon: <MessageSquarePlus aria-hidden="true" />,
-          onSelect: handleNewChat,
+          onSelect: newChat ?? handleNewChat,
         }],
       },
       {
@@ -143,13 +145,14 @@ export function TopicSearch() {
           label: entry.title,
           icon: <MessageSquare aria-hidden="true" />,
           onSelect: () => {
+            if (entry.type === 'agent') { appNav.onOpenChatById?.(entry.id); return; }
             if (entry.id !== activeChatId || chatLoadFailed) void handleSelectChat(entry);
           },
         })),
       },
       accountSearchGroup,
     ];
-  }, [chats, activeChatId, chatLoadFailed, handleSelectChat, handleNewChat, t, accountSearchGroup]);
+  }, [chats, activeChatId, chatLoadFailed, handleSelectChat, handleNewChat, newChat, t, accountSearchGroup, appNav]);
 
   return (
     <TopicSearchField

@@ -1,0 +1,107 @@
+import { memo, useEffect, useMemo, useState } from 'react';
+import { Alert, Badge, Button, FilterChips, PanelSection, SidebarScrollArea, Skeleton, Stack } from '@ki4jlu/design-system';
+import axios from 'axios';
+import { API_BASE_URL } from '../../api';
+import { useTheme } from '../../contexts/ThemeContext';
+import { userErrorMessage } from '../../utils/userErrors';
+
+interface ProtocolEvent {
+  id: string;
+  type: string;
+  actor: string;
+  timestamp: string;
+  details: Record<string, unknown>;
+}
+
+interface ProtocolPage {
+  chat_id: string;
+  steps: Record<string, number>;
+  events: ProtocolEvent[];
+  next_cursor: string | null;
+}
+
+const detailLabels: Record<string, string> = {
+  model: 'agentLogModel', prompt_tokens: 'agentLogInput', cached_tokens: 'agentLogCached', completion_tokens: 'agentLogOutput',
+  approved: 'agentLogApproved', scope: 'agentLogScope', automatic: 'agentLogAutomatic', tool: 'agentLogTool',
+  status: 'agentLogStatus', size_bytes: 'agentLogBytes', truncated: 'agentLogTruncated', preview: 'agentLogPreview',
+  arguments: 'agentLogArgs', call_id: 'agentLogCall', interrupt_id: 'agentLogInterrupt', reason: 'agentLogReason',
+  requires_action: 'agentLogWaiting', redacted: 'agentLogRedacted',
+};
+
+const EventRow = memo(function EventRow({ event, clock }: { event: ProtocolEvent; clock: Intl.DateTimeFormat }) {
+  const { t } = useTheme();
+  return <li className="break-words [content-visibility:auto] [contain-intrinsic-size:auto_5rem]">
+    <Stack gap="sm">
+      <Stack direction="row" gap="sm" wrap align="baseline">
+        <time dateTime={event.timestamp}>{clock.format(new Date(event.timestamp))}</time>
+        <strong>{event.type}</strong><Badge>{event.actor}</Badge>
+      </Stack>
+      <dl>{Object.entries(event.details ?? {}).map(([key, value]) => <div key={key}>
+        <dt className="inline">{detailLabels[key] ? t(detailLabels[key]) : key}</dt>{' · '}
+        <dd className="inline whitespace-pre-wrap">{typeof value === 'boolean' ? t(value ? 'agentYes' : 'agentNo')
+          : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd>
+      </div>)}</dl>
+    </Stack>
+  </li>;
+});
+
+const CHUNK = 25;
+
+export function AgentProtocolPanel({ chatId }: { chatId: string }) {
+  const { t, language } = useTheme();
+  const [page, setPage] = useState<ProtocolPage>();
+  const [error, setError] = useState<unknown>();
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState('');
+  const [shown, setShown] = useState(CHUNK);
+  const [request, setRequest] = useState<{ cursor?: string | null }>({});
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = new URLSearchParams({ limit: '50' });
+    if (request.cursor) query.set('cursor', request.cursor);
+    void axios.get<ProtocolPage>(`${API_BASE_URL}/api/chats/${encodeURIComponent(chatId)}/agent-events?${query}`,
+      { signal: controller.signal }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      if (data.chat_id !== chatId) throw new Error('unexpected chat');
+      setPage(prev => request.cursor && prev ? { ...data, events: [...prev.events, ...data.events] } : data);
+    }).catch(failure => {
+      if (!controller.signal.aborted) setError(failure);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [chatId, request]);
+  const options = useMemo(() => [{ value: '', label: t('agentLogAll') },
+    ...Array.from(new Set(page?.events.map(event => event.type)), type => ({ value: type, label: type }))], [page, t]);
+  const rows = useMemo(() => filter ? page?.events.filter(event => event.type === filter) : page?.events, [page, filter]);
+  const count = rows?.length ?? 0;
+  useEffect(() => {
+    if (shown >= count) return;
+    const timer = setTimeout(() => setShown(n => n + CHUNK), 0);
+    return () => clearTimeout(timer);
+  }, [shown, count]);
+  const clock = useMemo(() => new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'medium' }), [language]);
+
+  return <SidebarScrollArea><PanelSection title={t('agentProtocol')} aside={<Badge>Admin</Badge>}>
+    <Stack gap="md">
+      {page && <>
+        <small>{t('agentLogChat')} · {page.chat_id}</small>
+        <Stack direction="row" gap="sm" wrap>{Object.entries(page.steps).map(([agent, steps]) =>
+          <Badge key={agent}>{agent} · {t('agentStepsCount').replace('{n}', String(steps))}</Badge>)}</Stack>
+        <FilterChips aria-label={t('agentLogFilter')} options={options} value={filter}
+          onValueChange={value => { setFilter(value); setShown(CHUNK); }} />
+        {count ? <Stack asChild gap="md"><ol aria-label={t('agentLogEvents')}>
+          {rows?.slice(0, shown).map(event => <EventRow key={event.id} event={event} clock={clock} />)}
+        </ol></Stack> : <p>{t('agentLogEmpty')}</p>}
+      </>}
+      {loading && <Skeleton aria-label={t('loading')} className="h-20" />}
+      {!!error && <Alert tone="warning">{userErrorMessage(error, t, { fallbackKey: 'agentLogFailed' })}</Alert>}
+      {!loading && (error || page?.next_cursor) ? <Button variant="outline" onClick={() => {
+        setLoading(true);
+        setError(undefined);
+        setRequest({ cursor: page?.next_cursor });
+      }}>
+        {t(error ? 'agentLogRetry' : 'agentLogMore')}</Button> : null}
+    </Stack>
+  </PanelSection></SidebarScrollArea>;
+}

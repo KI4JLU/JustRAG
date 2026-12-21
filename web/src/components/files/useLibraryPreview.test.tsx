@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
+import { Button } from '@ki4jlu/design-system';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import axios from 'axios';
 import { useLibraryPreview } from './useLibraryPreview';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
@@ -11,7 +12,7 @@ const toast = { info: vi.fn(), error: vi.fn(), success: vi.fn() };
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toast }));
 // The dialogs themselves are the sources list's; this tests which one opens with what.
 vi.mock('./LibraryPreviewDialogs', () => ({
-    LibraryPreviewDialogs: ({ open }: { open: unknown }) => <pre data-testid="target">{open ? JSON.stringify(open) : ''}</pre>,
+    LibraryPreviewDialogs: ({ open, canDownload }: { open: unknown; canDownload?: boolean }) => <pre data-testid="target" data-download={canDownload}>{open ? JSON.stringify(open) : ''}</pre>,
 }));
 
 type Opener = (f: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>) => void;
@@ -72,6 +73,18 @@ describe('useLibraryPreview', () => {
         act(() => opener(file('a.pdf', 'application/pdf')));
         await act(async () => { finish({ data: { text: 'spät', markdown: false } }); });
         expect(target()).toEqual({ kind: 'pdf', id: 'u1', name: 'a.pdf' });
+    });
+
+    it('opens the cited PDF page and highlights using preview access alone', () => {
+        const focus = { pages: [4], highlights: [{ page: 4, text: 'Quelle' }] };
+        function Citation() {
+            const { openKbFile, previewHost } = useLibraryPreview({ canDownload: false });
+            return <><Button onClick={() => openKbFile({ id: 'pdf', kbId: 'kb', name: 'Beleg.pdf', mime: '', page: 4, focus })}>Quelle</Button>{previewHost}</>;
+        }
+        render(<Citation />);
+        fireEvent.click(screen.getByRole('button', { name: 'Quelle' }));
+        expect(target()).toMatchObject({ kind: 'pdf', page: 4, focus, downloadPath: '/api/files/pdf/preview' });
+        expect(screen.getByTestId('target')).toHaveAttribute('data-download', 'false');
     });
 
     it('only uses a topic copy where the caller may preview', () => {

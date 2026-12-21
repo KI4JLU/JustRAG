@@ -86,7 +86,7 @@ export function useAllChats({
       const row = byId.get(id);
       if (row) byId.set(id, { ...row, title });
     }
-    return [...byId.values()];
+    return [...byId.values()].filter(row => row.type !== 'agent' || row.canSend !== undefined);
   }, [fetched, topicRows, pages, hidden, titles]);
 
   const { chats, overflow, plainCount } = useMemo(() => {

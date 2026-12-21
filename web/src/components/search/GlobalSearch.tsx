@@ -246,8 +246,10 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
   // Scoped mode drops the Topics group: every hit is in the one topic anyway.
   const topics = results && !scoped ? results.topics : [];
   const sources = results ? (canOpenSource ? results.sources.filter(canOpenSource) : results.sources) : [];
+  const chats = results?.chats ?? [];
+  const messages = results?.messages ?? [];
   const nothingFound = !!results && topics.length + sources.length
-    + results.chats.length + results.messages.length === 0;
+    + chats.length + messages.length === 0;
   // The row is offered once a scoped request has settled, found or not —
   // an empty topic and a vanished one are exactly when it helps most.
   const offerWiden = !showDefaults && scoped && (state.status === 'done' || state.status === 'not-found');
@@ -357,9 +359,9 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
                   ))}
                 </ComboboxGroup>
               ) : null}
-              {results.chats.length > 0 ? (
+              {chats.length > 0 ? (
                 <ComboboxGroup heading={t('globalSearchGroupChats')}>
-                  {results.chats.map((hit) => (
+                  {chats.map((hit) => (
                     <ComboboxItem
                       key={hit.id}
                       value={`chat:${hit.id}`}
@@ -371,9 +373,9 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
                   ))}
                 </ComboboxGroup>
               ) : null}
-              {results.messages.length > 0 ? (
+              {messages.length > 0 ? (
                 <ComboboxGroup heading={t('globalSearchGroupMessages')}>
-                  {results.messages.map((hit) => (
+                  {messages.map((hit) => (
                     <ComboboxItem
                       key={hit.id}
                       value={`message:${hit.id}`}
