@@ -95,11 +95,16 @@ export function useFileManagement({ currentKb, confirmUpload, userId }: UseFileM
       // limit=50 which truncates KBs with large Confluence imports.
       const res = await axios.get(`${API_BASE_URL}/api/kb/${kbId}/files?limit=10000`, { signal });
       if (epoch !== listEpoch.current || kbId !== openKbId.current || seq !== listSeq.current) return;
-      const filesWithSelection = res.data.map((file: FileEntry) => ({
-        ...file,
-        selected: file.selected !== undefined ? file.selected : true
-      }));
-      setFiles(filesWithSelection);
+      // Reading the same topic again (it was re-read in the background) keeps
+      // the user's selection: an excluded source stays excluded.
+      const sameKb = listKbId.current === kbId;
+      setFiles(prev => {
+        const kept = sameKb ? new Map(prev.map(f => [f.id, f.selected])) : undefined;
+        return res.data.map((file: FileEntry) => ({
+          ...file,
+          selected: file.selected ?? kept?.get(file.id) ?? true,
+        }));
+      });
       setFilesKbId(kbId);
       listKbId.current = kbId;
     } catch (err: unknown) {

@@ -541,3 +541,37 @@ describe('useKnowledgeBases kbsStatus', () => {
     expect(result.current.kbsStatus).toBe('loaded');
   });
 });
+
+describe('useKnowledgeBases refreshKb', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedAxios.get.mockResolvedValue({ data: [] });
+  });
+
+  // Oracle: the server's KB payload omits chatReadOnly when false (API.md),
+  // so a released topic must lose the read-only state of the stale row.
+  it('clears fields the re-read topic no longer carries', async () => {
+    const { result } = setup();
+    const staged = { ...joinedGlobalKb, isPublished: false, chatReadOnly: true };
+    const released = { ...joinedGlobalKb, republishedAt: '2026-12-17T10:00:00Z' };
+    mockedAxios.get.mockResolvedValueOnce({ data: released });
+    await act(() => result.current.refreshKb('kb-2'));
+    const updater = setCurrentKb.mock.lastCall![0] as (prev: KnowledgeBase | null) => KnowledgeBase | null;
+    const next = updater(staged);
+    expect(next?.chatReadOnly).toBeUndefined();
+    expect(next).toMatchObject({ isPublished: true, republishedAt: '2026-12-17T10:00:00Z' });
+  });
+
+  // Oracle: the requests sent. Opening a chat passes a max age; a topic read
+  // within it is not read again, a forced read (visibility) always is.
+  it('skips a topic read within the max age', async () => {
+    const { result } = setup();
+    mockedAxios.get.mockResolvedValue({ data: joinedGlobalKb });
+    mockedAxios.get.mockClear();
+    await act(() => result.current.refreshKb('kb-2', 5000));
+    await act(() => result.current.refreshKb('kb-2', 5000));
+    expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+    await act(() => result.current.refreshKb('kb-2'));
+    expect(mockedAxios.get).toHaveBeenCalledTimes(2);
+  });
+});

@@ -47,7 +47,7 @@ vi.mock('../../contexts/KbCoreContext', () => ({
     onViewGraphForMessage: vi.fn(),
     onCloseMindmap: vi.fn(),
     onShowWholeKb: vi.fn(),
-    kbMgmt: { handleRenameKB: vi.fn() },
+    kbMgmt: { handleRenameKB: vi.fn(), refreshKb: vi.fn() },
   }),
 }));
 

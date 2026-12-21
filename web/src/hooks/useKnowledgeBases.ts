@@ -70,7 +70,9 @@ export function useKnowledgeBases({
   const [kbsStatus, setKbsStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
 
   const fetchGeneration = useRef(0);
-  const fetchKBs = useCallback(async (opts?: { silent?: boolean }) => {
+  // Resolves true once this read reached the lists, false when it failed or a
+  // later read replaced it.
+  const fetchKBs = useCallback(async (opts?: { silent?: boolean }): Promise<boolean> => {
     const generation = ++fetchGeneration.current;
     setKbsStatus(prev => (prev === 'failed' ? 'loading' : prev));
     try {
@@ -79,18 +81,20 @@ export function useKnowledgeBases({
         fetchAllPrivateKbs(),
         axios.get(`${API_BASE_URL}/api/kb/global`),
       ]);
-      if (generation !== fetchGeneration.current) return;
+      if (generation !== fetchGeneration.current) return false;
       setKbs(privateKbs);
       setGlobalKbs(Array.isArray(globalRes.data) ? globalRes.data : []);
       setKbsStatus('loaded');
+      return true;
     } catch (err: unknown) {
-      if (generation !== fetchGeneration.current) return;
+      if (generation !== fetchGeneration.current) return false;
       console.error('Failed to fetch KBs:', err);
       // A list already on screen stays; only a first fetch can fail the page.
       setKbsStatus(prev => (prev === 'loaded' ? prev : 'failed'));
       // Suppress the error toast for background polling so a transient network
       // blip while files are processing doesn't spam the user.
       if (!opts?.silent) toast.error(userErrorMessage(err, t, { fallbackKey: 'kbFetchError' }));
+      return false;
     }
   }, [t, toast]);
 
@@ -140,9 +144,12 @@ export function useKnowledgeBases({
   // topic could not be opened — the error has already been toasted here.
   // Resolves to the opened KB (its caller-aware row, capabilities included),
   // or null when it could not be opened.
+  // When each topic was last read whole (GET /api/kb/{id}), for refreshKb's maxAgeMs.
+  const kbReadAt = useRef(new Map<string, number>());
   const fetchAccessibleKb = useCallback(async (id: string): Promise<KnowledgeBase | null> => {
     try {
       const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${encodeURIComponent(id)}`);
+      kbReadAt.current.set(id, Date.now());
       deniedKbIds.current.delete(id);
       return res.data;
     } catch (err: unknown) {
@@ -247,9 +254,13 @@ export function useKnowledgeBases({
 
   // Re-read one KB after its settings changed elsewhere (the admin console):
   // the lists and, when it is the open one, the open topic follow.
-  const refreshKb = useCallback(async (kbId: string) => {
+  // `maxAgeMs` skips a topic read whole within that time (opening it reads it).
+  const refreshKb = useCallback(async (kbId: string, maxAgeMs = 0) => {
+    const readAt = kbReadAt.current.get(kbId);
+    if (maxAgeMs > 0 && readAt !== undefined && Date.now() - readAt < maxAgeMs) return;
     try {
       const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${kbId}`);
+      kbReadAt.current.set(kbId, Date.now());
       const row = res.data;
       const replace = (list: KnowledgeBase[]) => list.map(k => (k.id === row.id ? row : k));
       setKbs(replace);
@@ -258,7 +269,8 @@ export function useKnowledgeBases({
       // file fetch (useKbLifecycle), which would reselect excluded sources.
       setCurrentKb(prev => {
         if (!prev || prev.id !== row.id) return prev;
-        const next = { ...prev, ...row };
+        // Fields the server omits when false or unset clear here too.
+        const next = { ...prev, ...row, chatReadOnly: row.chatReadOnly, republishedAt: row.republishedAt, myRole: row.myRole };
         return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
       });
     } catch (err: unknown) {

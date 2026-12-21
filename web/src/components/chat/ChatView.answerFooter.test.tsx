@@ -58,7 +58,7 @@ vi.mock('../../contexts/KbCoreContext', () => ({
     onViewGraphForMessage: vi.fn(),
     onCloseMindmap: vi.fn(),
     onShowWholeKb: vi.fn(),
-    kbMgmt: { handleRenameKB: vi.fn() },
+    kbMgmt: { handleRenameKB: vi.fn(), refreshKb: vi.fn() },
   }),
 }));
 
@@ -335,6 +335,16 @@ describe('ChatView — message footer', () => {
     }
     expect(screen.queryByText('topicReadOnlyTitle') !== null).toBe('chatReadOnly' in overrides);
   });
+
+  it.each([['2026-12-18T00:00:00Z', true], ['2026-12-16T00:00:00Z', false]])(
+    'says that a topic released again at %s may have changed: %s', (republishedAt, shown) => {
+      messages = [question, { ...answer, createdAt: '2026-12-17T00:00:00Z' }];
+      kbOverrides = { isPublished: true, republishedAt };
+      render(<ChatView />);
+      expect(screen.queryByText('topicReleasedAgain') !== null).toBe(shown);
+      expect(document.getElementById('chat-composer')).not.toBeNull();
+    });
+
   /* Oracle: routes.go — POST /api/kb/{id}/export/docx is on kbUseChain, so a
    * retained chat of a left or read-only topic offers no Word export; the
    * client-side exports (Markdown, PDF) stay. */

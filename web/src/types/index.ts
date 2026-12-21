@@ -466,6 +466,8 @@ export interface KnowledgeBase {
      * with kb_not_published_readonly until it is published again.
      */
     chatReadOnly?: boolean;
+    /** When the public topic was released again after being offline; absent if that never happened. */
+    republishedAt?: string;
 }
 
 export type KbRoleOrigin = 'member' | 'public' | 'systemAdmin' | 'superadmin';
