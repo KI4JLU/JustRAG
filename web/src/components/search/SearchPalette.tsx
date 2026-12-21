@@ -42,9 +42,7 @@ export function SearchPalette({ children }: { children: ReactNode }) {
           e.preventDefault();
           restoreSearchPaletteFocus();
         }}
-        // The field and its list are the dialog's whole surface, so the box
-        // itself paints nothing; a little above the middle, so the list has room below.
-        className="top-[22vh] block w-[calc(100vw-2rem)] max-w-[44rem] translate-y-0 border-0 bg-transparent p-0 shadow-none"
+        size="palette"
       >
         <DialogTitle className="sr-only">{t('searchPaletteTitle')}</DialogTitle>
         {children}
