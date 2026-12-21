@@ -171,6 +171,24 @@ func (r *AgentRetriever) SystemPrompt() string {
 	return r.prompt
 }
 
+// answerWith replaces the system prompt of a floor retrieval that found nothing,
+// which would tell the model to decline.
+func (r *AgentRetriever) answerWith(prompt string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.called, r.prompt = true, prompt
+}
+
+// filesGone corrects a prompt of answerWith for files that cannot be opened now.
+func (r *AgentRetriever) filesGone() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prompt = strings.Replace(r.prompt, filesOnlyInstruction, filesGoneInstruction, 1)
+}
+
 func resultChunks(chunks []vector.SearchChunk) []mcp.ResultChunk {
 	out := make([]mcp.ResultChunk, len(chunks))
 	for i, c := range chunks {
