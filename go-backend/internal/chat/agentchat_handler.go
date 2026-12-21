@@ -701,8 +701,10 @@ type agentChatProps struct {
 	outputs         *codeexec.Turn
 	steps           *agentSteps
 	fileInstruction string
-	attachmentIDs   []string
-	agent           *AgentDefinition // server-selected on the independent route
+	// skillNote answers a /command while no plugin is live (unavailableSkillNote).
+	skillNote     string
+	attachmentIDs []string
+	agent         *AgentDefinition // server-selected on the independent route
 	// book numbers the turn's sources: the retriever, or a bare one in a
 	// chat without a topic. The web tools cite into it.
 	book           *AgentRetriever

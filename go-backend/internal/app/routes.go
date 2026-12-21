@@ -1666,6 +1666,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/upload", rc.pluginUploadChain(agentChat.AdminPluginUpload))
 	rc.mux.Handle("GET /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
 	rc.mux.Handle("PUT /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
+	rc.mux.Handle("GET /api/agents/{agentId}/skills", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserSkills)))
 	rc.mux.Handle("GET /api/admin/agents", rc.adminChain(agentChat.AdminAgents))
 	rc.mux.Handle("PUT /api/admin/agents/{agentId}", rc.adminChain(agentChat.UpdateAgent))
 	rc.mux.Handle("GET /api/chats/{id}/agent-events", rc.adminChain(agentChat.AgentEvents))

@@ -1,13 +1,18 @@
 package chat
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/justrag/go-backend/internal/agentplugin"
+	"github.com/justrag/go-backend/internal/httputil"
 )
 
 type userPlugin struct {
@@ -90,11 +95,95 @@ func (h *AgentChatHandler) UserPlugins(w http.ResponseWriter, r *http.Request) {
 	pluginReply(w, r, 200, list, err)
 }
 
+type userSkill struct {
+	// Command is what follows the slash at the start of a message.
+	Command     string `json:"command"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	PluginID    string `json:"plugin_id"`
+	PluginName  string `json:"plugin_name"`
+	// Platform: the skill ships with Atlas.
+	Platform bool `json:"platform"`
+}
+
+// UserSkills lists the skills a /command at the start of the caller's next
+// message loads: those of the plugins a turn would load, unless the agent
+// blocks load_skill. For the composer's skill picker.
+func (h *AgentChatHandler) UserSkills(w http.ResponseWriter, r *http.Request) {
+	user, def := h.availableAgent(w, r)
+	if def == nil {
+		return
+	}
+	list := []userSkill{}
+	if def.ToolLevel("load_skill") == ToolBlock {
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, list)
+		return
+	}
+	plugins, err := h.d.Store.liveSkillCatalog(r.Context(), user.ID)
+	if err != nil {
+		writeAsyncAgentError(r.Context(), w, fmt.Errorf("list skills: %w", err))
+		return
+	}
+	command := skillCommands(plugins)
+	for _, p := range plugins {
+		for _, s := range p.Content.Skills {
+			list = append(list, userSkill{Command: command(p.ID, s.Name), Name: s.Name, Description: s.Description,
+				PluginID: p.ID, PluginName: p.Name, Platform: p.Platform})
+		}
+	}
+	slices.SortFunc(list, func(a, b userSkill) int {
+		// Atlas's own skills first, then by name.
+		if a.Platform != b.Platform {
+			if a.Platform {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Command, b.Command))
+	})
+	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, list)
+}
+
 type runtimeConnector struct{ Name, URL, Policy, Secret, DefinitionID string }
 type livePlugin struct {
 	ID, Commit, Name string
-	Content          agentplugin.Snapshot
-	Connectors       []runtimeConnector
+	// Platform: the plugin ships with Atlas (harness_plugins.platform_key).
+	Platform   bool
+	Content    agentplugin.Snapshot
+	Connectors []runtimeConnector
+}
+
+// liveSkillCatalog is livePlugins with only what the skill list needs —
+// each plugin's id, name, platform flag and its skills' names and
+// descriptions — under the same filter: no bodies, resources or connectors.
+func (s *PGStore) liveSkillCatalog(ctx context.Context, user string) ([]livePlugin, error) {
+	var plugins []livePlugin
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		sources, err := pluginSources(ctx, tx, false)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT p.id::text,p.name,p.platform_key IS NOT NULL,p.repository_url,COALESCE((
+     SELECT jsonb_agg(jsonb_build_object('name',sk->>'name','description',sk->>'description') ORDER BY ord)
+     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.content->'skills')='array' THEN s.content->'skills' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(sk,ord)),'[]'::jsonb)`+
+			availablePluginsSQL+" AND COALESCE(pref.enabled,true) ORDER BY p.id", user)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p livePlugin
+			var src *string
+			if err := rows.Scan(&p.ID, &p.Name, &p.Platform, &src, &p.Content.Skills); err != nil {
+				return err
+			}
+			if pluginSourceAllowed(sources, src) {
+				plugins = append(plugins, p)
+			}
+		}
+		return rows.Err()
+	})
+	return plugins, err
 }
 
 func (s *PGStore) livePlugins(ctx context.Context, user string) ([]livePlugin, error) {
@@ -105,7 +194,7 @@ func (s *PGStore) livePlugins(ctx context.Context, user string) ([]livePlugin, e
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT p.id::text,p.live_commit,p.name,p.repository_url,s.content,COALESCE((
+		rows, err := tx.Query(ctx, `SELECT p.id::text,p.live_commit,p.name,p.platform_key IS NOT NULL,p.repository_url,s.content,COALESCE((
      SELECT jsonb_agg(jsonb_build_object('name',c.name,'url',c.url,'policy',c.policy,'secret',c.secret,'definitionID',c.definition_id) ORDER BY c.name)
      FROM harness_plugin_connectors c WHERE c.plugin_id=p.id AND c.enabled AND s.content->'connectors'->c.name->>'url'=c.url),'[]'::jsonb)`+
 			availablePluginsSQL+" AND COALESCE(pref.enabled,true) ORDER BY p.id", user)
@@ -116,7 +205,7 @@ func (s *PGStore) livePlugins(ctx context.Context, user string) ([]livePlugin, e
 		for rows.Next() {
 			var p livePlugin
 			var src *string
-			if err := rows.Scan(&p.ID, &p.Commit, &p.Name, &src, &p.Content, &p.Connectors); err != nil {
+			if err := rows.Scan(&p.ID, &p.Commit, &p.Name, &p.Platform, &src, &p.Content, &p.Connectors); err != nil {
 				return err
 			}
 			if pluginSourceAllowed(sources, src) {

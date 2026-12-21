@@ -470,18 +470,22 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		if err != nil {
 			return err
 		}
-		if len(live) > 0 {
-			props.plugins = &pluginTurn{store: h.d.Store, plugins: live, chat: turn.ChatID, user: sc.UserID}
-			if len(in.Resume) == 0 {
-				text := contentTextOf(msg)
-				if props.retry != nil {
-					text = props.retry.question
-				}
-				words := strings.Fields(text)
-				if len(words) > 0 && strings.HasPrefix(words[0], "/") {
-					props.plugins.slash = strings.TrimPrefix(words[0], "/")
-				}
+		var slash string
+		if len(in.Resume) == 0 {
+			text := contentTextOf(msg)
+			if props.retry != nil {
+				text = props.retry.question
 			}
+			words := strings.Fields(text)
+			if len(words) > 0 && strings.HasPrefix(words[0], "/") {
+				slash = strings.TrimPrefix(words[0], "/")
+			}
+		}
+		if len(live) > 0 {
+			props.plugins = &pluginTurn{store: h.d.Store, plugins: live, chat: turn.ChatID, user: sc.UserID, slash: slash}
+		} else {
+			// No plugin is live, so no skill is either: a /command is still answered.
+			props.skillNote = unavailableSkillNote(slash)
 		}
 		sc.ChatApproval = h.chatApproval(sc, props.agent, sink)
 		props.steps = &agentSteps{store: h.d.Store, turn: turn, limit: props.agent.MaxSteps}
