@@ -162,7 +162,8 @@ func TestPolicyDefaults(t *testing.T) {
 	for name, want := range map[string]ToolPolicy{
 		"code_exec":         {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalAlways},
 		"kb_search":         {SideEffect: SideEffectNone, RequiresRole: "view", Approval: ApprovalNever},
-		"web_search":        {SideEffect: SideEffectExternalRead, RequiresRole: "view", Approval: ApprovalAlways},
+		"web_search":        {SideEffect: SideEffectExternalRead, RequiresRole: RoleNone, Approval: ApprovalAlways},
+		"web_fetch":         {SideEffect: SideEffectExternalRead, RequiresRole: RoleNone, Approval: ApprovalAlways},
 		"confluence_import": {SideEffect: SideEffectKBWrite, RequiresRole: "edit", RequiresCapability: "addSources", Approval: ApprovalAlways},
 		"library_add_to_kb": {SideEffect: SideEffectKBWrite, RequiresRole: "edit", RequiresCapability: "addSources", Approval: ApprovalAlways},
 		"unknown_remote":    {SideEffect: SideEffectExternalWrite, RequiresRole: "edit", Approval: ApprovalAlways},
@@ -218,8 +219,9 @@ func TestUnknownApprovalValueTreatedAsAlways(t *testing.T) {
 	}
 }
 
-// plannedKBWriteTools have policies but are not registered built-ins yet.
-var plannedKBWriteTools = map[string]bool{"confluence_import": true, "library_add_to_kb": true}
+// bridgeOnlyTools have policies but are no registered built-ins: the KB
+// write actions and the agent chat's web_fetch.
+var bridgeOnlyTools = map[string]bool{"confluence_import": true, "library_add_to_kb": true, "web_fetch": true}
 
 // TestBuiltinPoliciesCoverKnownTools pins builtinPolicies against
 // chatpolicy.KnownAnswerTools, which internal/mcp/builtin's cross-check test
@@ -234,7 +236,7 @@ func TestBuiltinPoliciesCoverKnownTools(t *testing.T) {
 		}
 	}
 	for n := range builtinPolicies {
-		if !known[n] && !plannedKBWriteTools[n] {
+		if !known[n] && !bridgeOnlyTools[n] {
 			t.Errorf("builtinPolicies key %q names no built-in tool", n)
 		}
 	}
@@ -331,6 +333,50 @@ func TestCodeExecNeedsNoRole(t *testing.T) {
 	acts := VisibleActions(sc, []Action{{ID: "c", Tool: "code_exec"}, {ID: "k", Tool: "kb_search"}}, []string{"code_exec", "kb_search"})
 	if len(acts) != 1 || acts[0].ID != "c" || acts[0].RequiresRole != "" {
 		t.Fatalf("actions = %+v", acts)
+	}
+}
+
+// TestApprovalModesAndChatAllowance pins how each approval mode treats a
+// stored chat allowance (the oracle is the mode's definition in policy.go):
+// never runs at once, always runs on an allowance and asks without one,
+// each asks even with one.
+func TestApprovalModesAndChatAllowance(t *testing.T) {
+	for _, tc := range []struct {
+		approval  Approval
+		allowance bool
+		wantAsk   bool
+		wantRun   bool
+	}{
+		{ApprovalNever, false, false, true},
+		{ApprovalAlways, false, true, false},
+		{ApprovalAlways, true, false, true},
+		{ApprovalEach, true, true, false},
+		{ApprovalEach, false, true, false},
+	} {
+		rec := &recorder{}
+		consulted := false
+		sc := Scope{UserID: "u", ChatApproval: func(context.Context, string, string) (bool, error) {
+			consulted = true
+			return tc.allowance, nil
+		}}
+		tl := NewTool(ToolSpec{Name: "web_search", Policy: PolicyFor("web_search")}, rec.dispatch)
+		tl = WithApproval(tl, tc.approval)
+		evs := runWithScope(t, sc, [][]ai.StreamChunk{toolTurn("c1", "web_search", `{"query":"x"}`), textTurn("done")}, tl)
+		asked, _ := toolOutcome(evs, "web_search")
+		if asked != tc.wantAsk || (rec.n > 0) != tc.wantRun {
+			t.Errorf("%s allowance=%v: asked=%v ran=%v", tc.approval, tc.allowance, asked, rec.n > 0)
+		}
+		if tc.approval == ApprovalEach && consulted {
+			t.Errorf("each consulted the chat allowance")
+		}
+	}
+}
+
+func TestWithApprovalLeavesOtherToolsAndCopies(t *testing.T) {
+	orig := NewTool(ToolSpec{Name: "web_search"}, (&recorder{}).dispatch)
+	changed := WithApproval(orig, ApprovalNever)
+	if ApprovalOf(orig) != ApprovalAlways || ApprovalOf(changed) != ApprovalNever {
+		t.Fatalf("approvals orig=%s changed=%s", ApprovalOf(orig), ApprovalOf(changed))
 	}
 }
 

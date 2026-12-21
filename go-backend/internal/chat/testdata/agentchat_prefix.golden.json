@@ -15,7 +15,7 @@
       "type": "function",
       "function": {
         "name": "kb_search",
-        "description": "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n].",
+        "description": "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n]. Numbers start again with every answer: cite only results from this answer, never a number from an earlier one.",
         "parameters": {
           "type": "object",
           "properties": {

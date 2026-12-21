@@ -33,6 +33,9 @@ type OpenInterrupt struct {
 	ID         string `json:"id"`
 	Reason     string `json:"reason"`
 	ToolCallID string `json:"toolCallId,omitempty"`
+	// Questions are what a user_question interrupt asked, as the server
+	// normalized them: its answer is checked against these.
+	Questions json.RawMessage `json:"questions,omitempty"`
 }
 
 // Run is one agent_runs row.

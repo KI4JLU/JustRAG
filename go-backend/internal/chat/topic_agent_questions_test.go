@@ -769,6 +769,7 @@ func TestTopicAgentQuestionsShowsSearchStepsOnce(t *testing.T) {
 				if modelErr == nil {
 					want = append(want, "decision/agent_dispatch")
 				}
+				want = append(want, AgentWorkedStage+"/") // stored only, last
 				if !slices.Equal(steps, want) {
 					t.Errorf("early %s, complex %v, %v: stored steps %v, want %v", early, complex, modelErr, steps, want)
 				}

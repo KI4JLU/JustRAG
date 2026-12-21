@@ -77,6 +77,13 @@ type AgentFlowDeps struct {
 	// MaxToolCalls caps the answer agent's tool calls per turn
 	// (chat_answer_tools_max_rounds); 0 = no cap.
 	MaxToolCalls int
+	// Todos is the turn's TodoWrite allowance (todoWriteTool); nil when the
+	// flow offers no TodoWrite.
+	Todos *todoAllowance
+	// Agents is the turn's Agent allowance (agentToolFor); nil without the tool.
+	Agents *subagentAllowance
+	// Progress saves the turn's sources and files after a tool call; may be nil.
+	Progress *turnProgress
 	// IncludeAnswerHistory lets the detached answer read the committed transcript.
 	IncludeAnswerHistory bool
 	// Language is the request's forwardedProps.language; it selects the
@@ -104,15 +111,15 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		return nil, errors.New("chat: agent flow needs a model and answer instructions")
 	}
 	retriever := deps.Retriever
-	budget := &toolCallBudget{max: deps.MaxToolCalls}
+	budget := &toolCallBudget{max: deps.MaxToolCalls, todos: deps.Todos, agents: deps.Agents, noAnswer: agentTextsFor(deps.Language).noAnswer, progress: deps.Progress}
 	var history llmagent.IncludeContents
 	if deps.IncludeAnswerHistory {
 		history = llmagent.IncludeContentsDefault
 	}
 	callbacks := []llmagent.BeforeModelCallback{budget.beforeModel}
-	var afterTools []llmagent.AfterToolCallback
+	afterTools := []llmagent.AfterToolCallback{budget.afterTopicTool}
 	if deps.Instruction != "" {
-		afterTools = []llmagent.AfterToolCallback{retriever.recordSearchSources, capAgentToolResult}
+		afterTools = []llmagent.AfterToolCallback{retriever.recordSearchSources, budget.afterTool}
 		callbacks = append(callbacks, retriever.measureContextPrefix)
 	}
 	answerAgent, err := llmagent.New(llmagent.Config{
@@ -128,6 +135,7 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		IncludeContents:      history,
 		Tools:                deps.Tools,
 		BeforeModelCallbacks: callbacks,
+		AfterModelCallbacks:  []llmagent.AfterModelCallback{budget.afterModel},
 		BeforeToolCallbacks:  []llmagent.BeforeToolCallback{budget.beforeTool},
 		AfterToolCallbacks:   afterTools,
 	})
@@ -306,6 +314,43 @@ type toolCallBudget struct {
 	max  int
 	mu   sync.Mutex
 	used int
+	// files counts the file tools' calls, which have a cap of their own
+	// (maxFileToolCalls): they are cheap, and a skill's work takes many.
+	files int
+	// todos is the turn's TodoWrite allowance: the tool counts its calls.
+	todos *todoAllowance
+	// agents is the turn's Agent allowance, counted by that tool.
+	agents *subagentAllowance
+	// child marks a sub-agent's budget.
+	child    bool
+	progress *turnProgress
+	// noAnswer is shown when the agent had to stop and wrote nothing.
+	noAnswer string
+	// refusedByCap: a call of this round was past its cap.
+	refusedByCap bool
+	repeats      toolRepeatGuard
+	ending       wrapUp
+}
+
+// maxAgentToolCalls caps an independent agent's tool calls in one run. The
+// topic chat's chat_answer_tools_max_rounds (1 to 10) is far too low for work
+// in many steps; the web tools keep their own lower caps, the agent's max_steps
+// and the turn's time limit bound the rest.
+const maxAgentToolCalls = 50
+
+// maxFileToolCalls caps one agent's calls of Read, Glob, Grep, Write, Edit,
+// Bash and SendUserFile in one run, whatever the cap of its other calls: long
+// research must still be able to hand over its report.
+const maxFileToolCalls = 100
+
+func fileTool(name string) bool {
+	return skillFileTool(name) || workspaceTool(name) || name == sendFileToolName
+}
+
+func (b *toolCallBudget) filesLeft() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.files < maxFileToolCalls
 }
 
 func (b *toolCallBudget) exhausted() bool {
@@ -315,11 +360,35 @@ func (b *toolCallBudget) exhausted() bool {
 }
 
 // beforeTool counts a call, or refuses it past the cap with a model-visible
-// result (the tool does not run).
-func (b *toolCallBudget) beforeTool(_ agent.Context, _ tool.Tool, _ map[string]any) (map[string]any, error) {
+// result (the tool does not run). TodoWrite and Agent are not counted here:
+// each has its own allowance, which the tool counts.
+func (b *toolCallBudget) beforeTool(ctx agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
+	if t != nil {
+		if !b.ending.dispatch(ctx, t.Name()) {
+			return map[string]any{"error": wrapUpToolText}, nil
+		}
+		if b.repeats.refuse(t.Name(), args) {
+			return map[string]any{"error": repeatRefusedText}, nil
+		}
+	}
+	if t != nil && (t.Name() == todoWriteToolName || t.Name() == agentToolName) {
+		return nil, nil
+	}
+	if t != nil && t.Name() == agui.UserQuestionTool && ctx.ToolConfirmation() != nil {
+		return nil, nil // the user's answer to a question counted when it was asked
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if t != nil && fileTool(t.Name()) {
+		if b.files >= maxFileToolCalls {
+			b.refusedByCap = true
+			return map[string]any{"error": agentToolBudgetExhaustedText}, nil
+		}
+		b.files++
+		return nil, nil
+	}
 	if b.max > 0 && b.used >= b.max {
+		b.refusedByCap = true
 		return map[string]any{"error": agentToolBudgetExhaustedText}, nil
 	}
 	b.used++
@@ -330,10 +399,17 @@ func (b *toolCallBudget) beforeTool(_ agent.Context, _ tool.Tool, _ map[string]a
 // answers instead of asking for more (as the legacy loop forces a no-tool
 // finish). Only the declarations go: the tool map stays, so a call the
 // model emits anyway is still resolved — and refused by beforeTool.
-func (b *toolCallBudget) beforeModel(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
-	if b.exhausted() && req.Config != nil {
-		req.Config.Tools = nil
-		req.Config.ToolConfig = nil
+// TodoWrite stays while its own allowance lasts, so the model can tick
+// off its last task, and goes once that is spent; so do Agent and the file
+// tools.
+func (b *toolCallBudget) beforeModel(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+	if req.Config != nil {
+		b.wrapUp(ctx, req.Config)
+		req.Config.Tools = b.todos.declarations(req.Config.Tools, b.exhausted(), b.agents.left(), b.filesLeft())
+		if len(req.Config.Tools) == 0 {
+			req.Config.Tools = nil
+			req.Config.ToolConfig = nil
+		}
 	}
 	return nil, nil
 }

@@ -31,7 +31,7 @@ type agentChatStore interface {
 	agentTurnQuestion(ctx context.Context, chatID, runID string) (*string, error)
 	addAgentQuestion(ctx context.Context, runID string, p AddMessageParams) (*MessageRow, error)
 	AddMessage(ctx context.Context, p AddMessageParams) (*MessageRow, error)
-	agentSkillSteps(ctx context.Context, chatID string) ([]TrajectoryEvent, error)
+	agentAnswerSteps(ctx context.Context, chatID string) ([]TrajectoryEvent, error)
 }
 
 // agentChatHooks maps AG-UI threads onto chats (threadId = chat id) and
@@ -39,6 +39,10 @@ type agentChatStore interface {
 // request's retriever (whose sources the AI message carries) and the state
 // carried from TurnStarted to TurnFinished.
 type agentChatHooks struct {
+	// resumed are the interrupts a resumed turn claimed; admission sets them.
+	resumed []adkbridge.OpenInterrupt
+	// retry is the failed run a retry took over; admission sets it.
+	retry *agentRetry
 	store agentChatStore
 	usage usage.Recorder // may be nil
 	// historyChanged, when set, re-announces the chat's history state after a
@@ -166,7 +170,16 @@ func (h *agentChatHooks) storeUserMessage(ctx context.Context, sc adkbridge.Scop
 // client. An interrupted, failed or cancelled turn stores nothing more:
 // its user message is already stored.
 func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, threadID string, out agui.TurnOutput) ([]events.Event, error) {
-	if out.Status != adkbridge.RunCompleted || out.Text == "" {
+	if out.Status != adkbridge.RunCompleted {
+		return nil, nil
+	}
+	// The answer is worth more than its step list: a failed read leaves the steps out.
+	steps, err := h.store.agentAnswerSteps(ctx, threadID)
+	if err != nil {
+		logctx.From(ctx).Warn("agentchat: read answer steps", "chat_id", threadID, "error", err)
+	}
+	content, steps := answerOrLastNote(out.Text, steps)
+	if content == "" {
 		return nil, nil
 	}
 	parent, err := h.answerParent(ctx, threadID)
@@ -181,11 +194,6 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 	if h.retriever != nil {
 		sources = h.retriever.Sources()
 	}
-	// The answer is worth more than its step list: a failed read leaves the steps out.
-	steps, err := h.store.agentSkillSteps(ctx, threadID)
-	if err != nil {
-		logctx.From(ctx).Warn("agentchat: read skill steps", "chat_id", threadID, "error", err)
-	}
 	steps = append(steps, workedStep(h.started))
 	var diagnostics *answerDiagnostics
 	if !h.started.IsZero() {
@@ -194,7 +202,7 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 	msg, err := h.store.AddMessage(ctx, AddMessageParams{
 		ChatID:          threadID,
 		Role:            "ai",
-		Content:         out.Text,
+		Content:         content,
 		Sources:         sources,
 		Reasoning:       reasoning,
 		ParentMessageID: parent,
@@ -280,50 +288,47 @@ func workedStep(started time.Time) TrajectoryEvent {
 	return step
 }
 
+// pausedWorkedSQL reads the time the paused runs of an agent answer worked:
+// the agent_worked step of the latest answer to the same question before it.
+// In an agent chat every such sibling is an earlier run of the same turn (a
+// run that stopped for a decision, whether or not it wrote text first):
+// regenerate and edit open a branch chat instead. That step already counts
+// the runs before it (a resumed run that pauses again stores the sum), so
+// only the latest is read.
+const pausedWorkedSQL = `
+SELECT COALESCE((
+	SELECT (e->>'duration_ms')::bigint
+	FROM messages a JOIN messages cur ON cur.id = $1::uuid
+	CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(a.trajectory) = 'array' THEN a.trajectory ELSE '[]'::jsonb END) e
+	WHERE a.chat_id = cur.chat_id AND a.role = 'ai' AND a.id <> cur.id
+	  AND a.parent_message_id IS NOT DISTINCT FROM cur.parent_message_id AND a.created_at < cur.created_at
+	  AND e->>'stage' = '` + AgentWorkedStage + `'
+	ORDER BY a.created_at DESC LIMIT 1), 0)::bigint`
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// pausedWorkedMs is how long the answer's paused runs worked together, so a resumed
+// answer's agent_worked step counts the whole work, not the wait for the decision.
+func pausedWorkedMs(ctx context.Context, db rowQuerier, answerID string) (int64, error) {
+	var ms int64
+	if err := db.QueryRow(ctx, pausedWorkedSQL, answerID).Scan(&ms); err != nil {
+		return 0, fmt.Errorf("agentchat: paused work time: %w", err)
+	}
+	return ms, nil
+}
+
 // AgentSkillLoadStage is the trajectory stage of one skill the agent loaded
 // for an answer; Query carries the skill's name.
 const AgentSkillLoadStage = "agent_skill_load"
 
-// agentSkillSteps lists the skills loaded for the answer that is about to be
-// stored: see skillSteps.
-func (s *PGStore) agentSkillSteps(ctx context.Context, chatID string) ([]TrajectoryEvent, error) {
-	return skillSteps(ctx, s.pool, chatID, nil)
+// agentAnswerSteps lists the skills and tool calls of the answer that is
+// about to be stored: see answerSteps.
+func (s *PGStore) agentAnswerSteps(ctx context.Context, chatID string) ([]TrajectoryEvent, error) {
+	return answerSteps(ctx, s.pool, chatID, nil)
 }
 
 type skillStepQuery interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-// skillSteps lists the skills loaded since the turn's question, one step per
-// skill in loading order. The question is the last user message before the
-// answer row (answerID), or the chat's last one while no answer row exists.
-// Reads of a skill's resource files are not steps.
-func skillSteps(ctx context.Context, db skillStepQuery, chatID string, answerID *string) ([]TrajectoryEvent, error) {
-	rows, err := db.Query(ctx, `
-		SELECT e.details->>'skill'
-		FROM harness_plugin_events e
-		WHERE e.chat_id = $1::uuid AND e.kind = 'agent.skill_load'
-		  AND COALESCE(e.details->>'resource', '') = ''
-		  AND e.ts >= (
-			SELECT max(q.created_at) FROM messages q
-			WHERE q.chat_id = $1::uuid AND q.role = 'user'
-			  AND ($2::uuid IS NULL OR q.created_at <= (SELECT a.created_at FROM messages a WHERE a.id = $2::uuid)))
-		ORDER BY e.ts, e.id`, chatID, answerID)
-	if err != nil {
-		return nil, fmt.Errorf("agentchat: skill steps: %w", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[*string])
-	if err != nil {
-		return nil, fmt.Errorf("agentchat: skill steps: %w", err)
-	}
-	var steps []TrajectoryEvent
-	seen := map[string]bool{}
-	for _, name := range names {
-		if name == nil || *name == "" || seen[*name] {
-			continue
-		}
-		seen[*name] = true
-		steps = append(steps, TrajectoryEvent{Stage: AgentSkillLoadStage, Step: len(steps) + 1, Query: *name})
-	}
-	return steps, nil
 }

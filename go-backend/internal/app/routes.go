@@ -1568,6 +1568,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		AI:            rc.aiResolver,
 		Search:        rc.searchService,
 		Registry:      mcpRegistry,
+		WebSearch:     webClient,
+		WebFetcher:    rc.sharedFetcher,
 		Sessions:      adkbridge.NewPGSessionService(rc.infra.db.Main),
 		Auth:          rc.authMw,
 		Runs:          adkbridge.NewRunStore(rc.infra.db.Main, 24*time.Hour),
@@ -1579,9 +1581,12 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		Importer:        confluence.NewImporter(agentChatConfluence, rc.infra.asynqClient),
 		ConfluenceConns: agentChatConfluence,
 		Library:         rc.filesHandler,
+		LibraryFiles:    userfiles.NewIngester(userfiles.NewStore(rc.infra.db.Main), rc.infra.stor, userFileQuota{reader: rc.chatStore}),
 		Files:           rc.filesStore,
 		FileDates:       &fileDatesAdapter{store: rc.filesStore},
 	})
+
+	installPlatformPlugins(ctx, rc.chatStore)
 
 	// Phase 2 admin UI: load configured remote MCP servers from
 	// site_configs at startup and expose status / reload endpoints so
@@ -1621,6 +1626,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("GET /api/chats", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.ListAllChats)))
 	rc.mux.Handle("GET /api/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetChat)))
 	rc.mux.Handle("GET /api/chats/{id}/messages", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetMessages)))
+	rc.mux.Handle("GET /api/chats/{id}/tool-calls/{callId}/code", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetAgentToolCode)))
 	rc.mux.Handle("DELETE /api/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.DeleteChat)))
 	rc.mux.Handle("PATCH /api/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.RenameChat)))
 	// The user's own sections of the chat history; a chat is filed in one
@@ -1652,6 +1658,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("DELETE /api/admin/agent-plugins/{id}/webhook-secret", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/sync", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/activate", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/admin/agent-plugins/upload", rc.pluginUploadChain(agentChat.AdminPluginUpload))
+	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/upload", rc.pluginUploadChain(agentChat.AdminPluginUpload))
 	rc.mux.Handle("GET /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
 	rc.mux.Handle("PUT /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
 	rc.mux.Handle("GET /api/admin/agents", rc.adminChain(agentChat.AdminAgents))

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"time"
 
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/model"
@@ -32,6 +34,11 @@ type ToolSpec struct {
 	Description       string
 	InputSchema       json.RawMessage
 	Policy            ToolPolicy
+	// Timeout bounds one call; 0 is DefaultToolTimeout.
+	Timeout time.Duration
+	// NoReserve lets a call run up to the run's own deadline, for an agent
+	// whose runs keep no AnswerReserve.
+	NoReserve bool
 }
 
 // ErrForbiddenTool wraps every policy refusal at dispatch.
@@ -48,6 +55,9 @@ func NewTool(spec ToolSpec, dispatch DispatchFunc) tool.Tool {
 	if spec.Policy == (ToolPolicy{}) {
 		spec.Policy = PolicyFor(spec.Name)
 	}
+	if spec.Timeout <= 0 {
+		spec.Timeout = DefaultToolTimeout
+	}
 	return &dispatchTool{spec: spec, dispatch: dispatch}
 }
 
@@ -60,7 +70,7 @@ func RegistryTools(reg *mcp.Registry, kbID string, names []string) ([]tool.Tool,
 		if !ok {
 			return nil, fmt.Errorf("adkbridge: unknown tool %q", n)
 		}
-		out = append(out, NewTool(ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: PolicyFor(n)},
+		out = append(out, NewTool(ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: PolicyFor(n), Timeout: t.Timeout},
 			func(ctx context.Context, kbID, name string, args json.RawMessage) (mcp.ToolResult, error) {
 				return reg.Dispatch(ctx, kbID, name, args)
 			}))
@@ -96,6 +106,11 @@ func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 	if err != nil {
 		return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
 	}
+	// A denial stands even when the tool's approval mode changed to never
+	// while the call was paused.
+	if c := ctx.ToolConfirmation(); c != nil && !c.Confirmed {
+		return map[string]any{"error": "The user denied this tool call. It did not run."}, nil
+	}
 	if t.spec.Policy.Approval != ApprovalNever {
 		key, request := t.spec.Name, args
 		if t.spec.ApprovalRequest != nil {
@@ -104,15 +119,10 @@ func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 				return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
 			}
 		}
-		if c := ctx.ToolConfirmation(); c != nil {
-			if !c.Confirmed {
-				if t.spec.Name == "code_exec" || t.spec.ExternalArguments {
-					return map[string]any{"error": "The user denied this tool call. It did not run."}, nil
-				}
-				return nil, fmt.Errorf("tool %q: %w", t.spec.Name, tool.ErrConfirmationRejected)
-			}
-		} else {
-			if sc.ChatApproval != nil {
+		// A denial returned above: a result, not an error, so the model
+		// explains or goes on without the tool and the turn still answers.
+		if ctx.ToolConfirmation() == nil {
+			if sc.ChatApproval != nil && t.spec.Policy.Approval == ApprovalAlways {
 				approved, err := sc.ChatApproval(ctx, key, ctx.FunctionCallID())
 				if err != nil {
 					return nil, err
@@ -233,9 +243,10 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 	if err != nil {
 		return mcp.ToolResult{}, err
 	}
-	if args == nil {
-		args = map[string]any{}
-	}
+	// A copy: the callbacks around the call keep the model's own arguments.
+	own := map[string]any{}
+	maps.Copy(own, args)
+	args = own
 	// Never trust ids from the model: a prompt-injected document could
 	// otherwise point a tool at another KB or chat.
 	if !t.spec.ExternalArguments {
@@ -245,16 +256,51 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 	if err != nil {
 		return mcp.ToolResult{}, fmt.Errorf("adkbridge: marshal args for %q: %w", t.spec.Name, err)
 	}
+	limit := t.spec.Timeout
+	if !t.spec.NoReserve {
+		limit = WorkTime(ctx, limit)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	if t.spec.Authorize != nil {
-		if err := t.spec.Authorize(ctx); err != nil {
+		if err := t.spec.Authorize(callCtx); err != nil {
 			return mcp.ToolResult{}, err
 		}
 	}
-	return t.dispatch(ctx, sc.KBID, t.spec.Name, raw)
+	res, err := t.dispatch(callCtx, sc.KBID, t.spec.Name, raw)
+	if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
+		if _, ok := visibleMsg(err); !ok {
+			logctx.From(ctx).Warn("adkbridge: tool timed out", "tool", t.spec.Name, "error", err)
+			err = &mcp.VisibleError{Msg: "The tool took too long and was stopped. Go on without it or try a smaller request."}
+		}
+	}
+	return res, err
 }
 
 // injectScopeIDs overwrites kb_id and chat_id with the scope's values; ids
 // from the model or client are never trusted.
 func injectScopeIDs(args map[string]any, sc Scope) {
 	mcp.SetScopeArgs(args, sc.KBID, sc.ChatID)
+}
+
+// WithApproval returns t with its approval mode set to a, for a bridge
+// tool (NewTool, RegistryTools). Any other tool is returned unchanged: its
+// own policy stays in force.
+func WithApproval(t tool.Tool, a Approval) tool.Tool {
+	d, ok := t.(*dispatchTool)
+	if !ok {
+		return t
+	}
+	c := *d
+	c.spec.Policy.Approval = a
+	return &c
+}
+
+// ApprovalOf is the approval mode of a bridge tool, and ApprovalAlways
+// for any other tool (its own code decides; assume it may ask).
+func ApprovalOf(t tool.Tool) Approval {
+	if d, ok := t.(*dispatchTool); ok {
+		return d.spec.Policy.Approval
+	}
+	return ApprovalAlways
 }

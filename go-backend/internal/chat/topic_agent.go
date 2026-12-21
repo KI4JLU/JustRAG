@@ -583,7 +583,7 @@ func (h *Handler) topicAgentToolset(ctx context.Context, kbID string, withCode b
 			policy.Approval = adkbridge.ApprovalNever
 		}
 		tools = append(tools, adkbridge.NewTool(
-			adkbridge.ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: policy},
+			adkbridge.ToolSpec{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Policy: policy, Timeout: t.Timeout, NoReserve: true},
 			files.limit(reg.Dispatch)))
 	}
 	return tools, nil

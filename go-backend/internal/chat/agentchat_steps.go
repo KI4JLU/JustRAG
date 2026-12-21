@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/tool/toolconfirmation"
+	"google.golang.org/adk/v2/workflow"
 	"google.golang.org/genai"
 
 	"github.com/justrag/go-backend/internal/chatturn"
@@ -21,6 +23,8 @@ type agentSteps struct {
 	store *PGStore
 	turn  chatturn.Snapshot
 	limit *int
+	// call, when set, is the limit of one sub-agent call instead of limit.
+	call *callSteps
 }
 
 func checkAgentSteps(ctx context.Context, db agentChatQuery, chatID string, limit *int) error {
@@ -38,6 +42,9 @@ func checkAgentSteps(ctx context.Context, db agentChatQuery, chatID string, limi
 // Reserve before calling the provider, so retries, disconnects and errors still
 // count. Record the final step on its turn in the same statement for recovery.
 func (s *agentSteps) reserve(ctx context.Context) (bool, error) {
+	if s.call != nil {
+		return s.call.reserve(ctx, *s)
+	}
 	var last bool
 	if s.actor != "" {
 		err := s.store.pool.QueryRow(ctx, `INSERT INTO harness_plugin_steps AS p(chat_id,actor,steps)
@@ -87,6 +94,14 @@ func (m *stepModel) GenerateContent(ctx context.Context, req *model.LLMRequest, 
 			// answer but cannot open an approval or trigger another model call.
 			if last && response != nil && response.Content != nil {
 				response.Content.Parts = slices.DeleteFunc(response.Content.Parts, func(p *genai.Part) bool { return p != nil && p.FunctionCall != nil })
+			}
+			// Only the framework asks for a confirmation or an input. A model that
+			// writes such a call itself would pause the turn on a request ADK does
+			// not know, which nobody can answer.
+			if response != nil && response.Content != nil {
+				response.Content.Parts = slices.DeleteFunc(response.Content.Parts, func(p *genai.Part) bool {
+					return p != nil && p.FunctionCall != nil && (p.FunctionCall.Name == toolconfirmation.FunctionCallName || p.FunctionCall.Name == workflow.WorkflowInputFunctionCallName)
+				})
 			}
 			if !yield(response, err) {
 				return

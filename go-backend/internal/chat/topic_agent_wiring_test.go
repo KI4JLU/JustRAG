@@ -810,7 +810,7 @@ func TestTopicAgentStepsPrecedeAnswer(t *testing.T) {
 	for _, s := range storedAnswer(t, tw.h.store).Trajectory {
 		steps = append(steps, s.Stage+"/"+s.Decision)
 	}
-	want := []string{"decision/agent_dispatch", "decision/agent_tool_call", "decision/agent_tool_call_result"}
+	want := []string{"decision/agent_dispatch", "decision/agent_tool_call", "decision/agent_tool_call_result", AgentWorkedStage + "/"}
 	if !slices.Equal(steps, want) {
 		t.Fatalf("stored steps = %v, want %v", steps, want)
 	}

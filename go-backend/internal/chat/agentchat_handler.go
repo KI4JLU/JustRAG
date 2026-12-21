@@ -58,12 +58,16 @@ type AgentChatDeps struct {
 	AI           *ai.ConfigResolver
 	Search       *vector.SearchService
 	Registry     *mcp.Registry // memory_* tools, dead-end web action; may be nil
-	Sessions     *adkbridge.PGSessionService
-	Auth         *auth.Middleware
-	Runs         *adkbridge.RunStore
-	Usage        usage.Recorder // may be nil
-	TurnRunner   *chatturn.Runner
-	TurnReader   *chatturn.Handler
+	// WebSearch and WebFetcher back the agent's web_search and web_fetch
+	// tools; nil leaves the tool out.
+	WebSearch  WebSearcher
+	WebFetcher WebPageFetcher
+	Sessions   *adkbridge.PGSessionService
+	Auth       *auth.Middleware
+	Runs       *adkbridge.RunStore
+	Usage      usage.Recorder // may be nil
+	TurnRunner *chatturn.Runner
+	TurnReader *chatturn.Handler
 	// SessionMemory, when set, enables the memory_* tools on KBs with
 	// chat session memory on.
 	SessionMemory sessionmem.Store
@@ -73,6 +77,8 @@ type AgentChatDeps struct {
 	// offers it.
 	ConfluenceConns ConfluenceConnections
 	Library         LibraryAdder // may be nil
+	// LibraryFiles backs SendUserFile; nil leaves the tool out.
+	LibraryFiles LibraryFileSaver
 	// Files counts a KB's files (empty KB → no_files); nil skips the check.
 	Files *files.PGStore
 	// FileDates resolves source files' dates for the retrieval (as the
@@ -397,7 +403,12 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	}
 	slices.Sort(allowed)
 	maxToolCalls, _ := agentTurnLimits(ctx, reader)
+	if props.agent != nil {
+		maxToolCalls = maxAgentToolCalls
+	}
 	tools := h.answerTools(ctx, kbID, reader, retriever)
+	var todos *todoAllowance
+	var agents *subagentAllowance
 	var instruction string
 	if def := props.agent; def != nil {
 		instruction = def.Instruction
@@ -408,19 +419,51 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 			}
 			tools = append(tools, codeTools...)
 		}
-		tools = slices.DeleteFunc(tools, func(t tool.Tool) bool { return !slices.Contains(def.Tools, t.Name()) })
-		allowed = slices.DeleteFunc(allowed, func(name string) bool { return !slices.Contains(def.Tools, name) })
+		web := h.newWebTurn(def, props)
+		tools = append(tools, h.webTools(ctx, def, web)...)
+		todos = &todoAllowance{mu: &web.mu, uses: web.uses}
+		tools = append(tools, todoWriteTool(todos), &questionTool{})
+		if props.outputs != nil && h.sendsFiles(def) {
+			tools = append(tools, h.sendFileToolFor(props.outputs))
+		}
+		if _, ok := act["web_search"]; ok {
+			switch {
+			case def.WebInvalid:
+				delete(act, "web_search")
+				allowed = slices.DeleteFunc(allowed, func(n string) bool { return n == "web_search" })
+			case web.search != nil:
+				act["web_search"] = web.dispatchAction
+			case web.opts.restricted():
+				// The registry's search knows no domain lists or location.
+				delete(act, "web_search")
+				allowed = slices.DeleteFunc(allowed, func(n string) bool { return n == "web_search" })
+			}
+		}
+		tools = agentToolsAtLevels(def, tools)
+		allowed = slices.DeleteFunc(allowed, func(name string) bool { return def.ToolLevel(name) == ToolBlock })
+		props.todos = todos
+		props.subagents = newSubagentTurn(h.d.Store, props.chatID, props.contextEmit, web)
 		tools, err = h.addPluginTools(ctx, &props, baseModel, tools)
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range props.resumeTools {
-			if (strings.HasPrefix(name, "mcp_") || name == skillScriptTool) && !slices.ContainsFunc(tools, func(t tool.Tool) bool { return t.Name() == name }) {
-				tools = append(tools, disabledConnectorResume{name: name})
-			}
+		if t := h.agentToolFor(&props, baseModel, web, tools); t != nil {
+			tools = append(tools, t)
+			agents = t.allowance
 		}
 		if props.resumeAnswer && !props.codeEnabled {
 			tools = append(tools, disabledCodeResume{})
+		}
+		// A paused call whose tool is gone now (blocked, switched off,
+		// definition changed) still needs a tool to resolve it.
+		for _, name := range props.resumeTools {
+			if !slices.ContainsFunc(tools, func(t tool.Tool) bool { return t.Name() == name }) {
+				if name == agui.UserQuestionTool {
+					tools = append(tools, &questionTool{resumeOnly: true})
+					continue
+				}
+				tools = append(tools, disabledConnectorResume{name: name})
+			}
 		}
 	}
 	var counter FileCounter
@@ -429,8 +472,9 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	}
 	var answerModel model.LLM = baseModel
 	if props.steps != nil {
-		answerModel = &stepModel{LLM: baseModel, steps: props.steps}
+		answerModel = &stepModel{LLM: answerModel, steps: props.steps}
 	}
+	answerModel = &silenceModel{LLM: answerModel}
 	flow, err := NewAgentFlow(AgentFlowDeps{
 		Model:                answerModel,
 		ResumeAnswer:         props.resumeAnswer,
@@ -444,6 +488,9 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		ActDispatch:          act,
 		Available:            h.actionAvailable,
 		MaxToolCalls:         maxToolCalls,
+		Todos:                todos,
+		Agents:               agents,
+		Progress:             props.progress,
 		IncludeAnswerHistory: includeHistory,
 		Language:             props.language,
 	})
@@ -534,24 +581,21 @@ func (h *AgentChatHandler) reasoningLevel(ctx context.Context, kbID, effort stri
 	return kbbehavior.ReasoningLevelFor(effort, required)
 }
 
-// answerTools are the answer agent's tools: kb_search over the turn's
-// retriever (production pipeline, numbered into the turn's sources) and
-// memory_read/memory_write when session memory is on for the KB — only
-// tools whose policy needs no approval (Ruling P2-R15).
+// answerTools are the answer agent's topic tools: kb_search over the
+// turn's retriever (production pipeline, numbered into the turn's sources)
+// and memory_read/memory_write when session memory is on for the KB. They
+// keep their default policy here; an agent's levels apply in runner.
 //
-// Why no approval-gated tools (web_search, remote/unknown tools): in adk-go
-// v2.5.0 a tool confirmation raised inside a workflow AgentNode cannot be
-// resumed. workflowagent's resume detection only handles adk_request_input
-// (the dead-end pause); an adk_request_confirmation reply falls through to
-// a fresh workflow run from Start, so the approved call never runs. Web
-// search stays reachable through the dead-end "web" action.
+// A tool that asks for approval pauses and resumes inside the workflow
+// AgentNode (adk-go v2.9.0 resumes a RequestConfirmation there), so the
+// answer agent may hold such tools.
 func (h *AgentChatHandler) answerTools(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever) []tool.Tool {
 	if kbID == "" {
 		return nil
 	}
 	out := []tool.Tool{adkbridge.NewTool(adkbridge.ToolSpec{
 		Name:        "kb_search",
-		Description: "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n].",
+		Description: "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n]." + citeThisAnswer,
 		InputSchema: json.RawMessage(agentKBSearchSchema),
 		Policy:      adkbridge.PolicyFor("kb_search"),
 	}, retriever.Dispatch)}
@@ -571,35 +615,56 @@ func (h *AgentChatHandler) answerTools(ctx context.Context, kbID string, reader 
 			out = append(out, more...)
 		}
 	}
-	return approvalFreeTools(out)
+	return out
 }
 
-// approvalFreeTools drops every tool whose policy needs approval (see
-// answerTools for why). The single gate for the answer agent's tools.
-func approvalFreeTools(tools []tool.Tool) []tool.Tool {
-	out := tools[:0:0]
+// agentToolsAtLevels applies def's levels to its built-in tools: a blocked
+// or unlisted tool is dropped, every other one gets its level's approval
+// mode. The single gate between the built-in tools and the model.
+func agentToolsAtLevels(def *AgentDefinition, tools []tool.Tool) []tool.Tool {
+	out := make([]tool.Tool, 0, len(tools))
 	for _, t := range tools {
-		if adkbridge.PolicyFor(t.Name()).Approval == adkbridge.ApprovalNever {
-			out = append(out, t)
+		l := def.ToolLevel(t.Name())
+		if l == ToolBlock {
+			continue
 		}
+		out = append(out, adkbridge.WithApproval(t, l.approval()))
 	}
 	return out
 }
 
 // agentChatProps holds validated request options and server-selected turn configuration.
 type agentChatProps struct {
-	parentID, regenerateID    string
+	parentID, regenerateID string
+	// retryID is the failed answer this turn retries; retry is its run, once
+	// admission claimed it.
+	retryID string
+	retry   *agentRetry
+	// progress saves the turn's sources and files while it works.
+	progress                  *turnProgress
 	plugins                   *pluginTurn
 	resumeTools               []string
 	contextEmit               agui.Emit
 	codeEnabled, resumeAnswer bool
-	steps                     *agentSteps
-	fileInstruction           string
-	hasFiles                  bool // attached files the agent can open
-	attachmentIDs             []string
-	agent                     *AgentDefinition // server-selected on the independent route
-	reasoning                 string           // low | medium | high; "" = none
-	language                  string           // a supported language, default otherwise
+	// outputs collects the files the answer hands to the user.
+	outputs         *codeexec.Turn
+	steps           *agentSteps
+	fileInstruction string
+	attachmentIDs   []string
+	agent           *AgentDefinition // server-selected on the independent route
+	// book numbers the turn's sources: the retriever, or a bare one in a
+	// chat without a topic. The web tools cite into it.
+	book   *AgentRetriever
+	chatID string
+	// webUses counts the turn's web tool calls; restored across a pause.
+	webUses   map[string]int
+	reasoning string // low | medium | high; "" = none
+	// todos is the turn's TodoWrite allowance, shared with plugin sub-agents.
+	todos *todoAllowance
+	// subagents is what the turn's sub-agents share.
+	subagents *subagentTurn
+	language  string // a supported language, default otherwise
+	hasFiles  bool   // attached files the agent can open
 }
 
 // agentChatPropsOf reads forwardedProps. Anything malformed or unknown

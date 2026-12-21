@@ -48,7 +48,7 @@ func GenerateAnswer(ctx context.Context, resolver *ConfigResolver, history []Cha
 		if err == nil {
 			return result, nil
 		}
-		if ctx.Err() != nil || attempt == maxAttempts || !retryableCompletionError(err) {
+		if ctx.Err() != nil || attempt == maxAttempts || !RetryableError(err) {
 			return nil, err
 		}
 		t := time.NewTimer(backoff)

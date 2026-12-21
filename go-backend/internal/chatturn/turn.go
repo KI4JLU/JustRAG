@@ -61,7 +61,10 @@ type Snapshot struct {
 	StateSnapshot       *events.StateSnapshotEvent `json:"stateSnapshot,omitempty"`
 	ApprovalPending     bool                       `json:"approvalPending,omitempty"`
 	// Queued marks a running turn that waits for one of the user's slots.
-	Queued           bool `json:"queued,omitempty"`
+	Queued bool `json:"queued,omitempty"`
+	// WorkStartedAt is when a running turn's work started (runFrom): the
+	// work log's clock counts from it after a reload. Unset while queued.
+	WorkStartedAt    *time.Time `json:"workStartedAt,omitempty"`
 	projectedContent *string
 	// dequeuedAt is when a queued turn started; zero for a turn that never waited.
 	dequeuedAt time.Time

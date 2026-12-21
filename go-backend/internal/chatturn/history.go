@@ -47,6 +47,10 @@ const completionOrder = ` FROM chat_turns t
 
 const completedRevision = `COALESCE(last_completion.revision, 0)`
 
+// reachedRevision is the highest revision the chat ever completed, also when a
+// retry has removed that turn (RemoveFailedTx): order must not go backwards.
+const reachedRevision = `GREATEST(` + completedRevision + `, c.turn_revision_floor)`
+
 // HistoryManualUnreadSQL is the owner's explicit unread flag.
 const HistoryManualUnreadSQL = `COALESCE(read_state.manual_unread, false)`
 
@@ -61,7 +65,7 @@ const readRevision = `COALESCE(read_state.read_revision, 0)`
 // HistorySeqSQL orders admissions, completions and changes to either read field.
 // A chat admits one turn at a time: admission increments the phase, and
 // settlement increments the completion revision and clears the phase.
-const HistorySeqSQL = `(2 * ` + completedRevision + ` + ` + readRevision + `
+const HistorySeqSQL = `(2 * ` + reachedRevision + ` + ` + readRevision + `
 	+ ` + HistoryManualUnreadRevisionSQL + `
 	+ CASE WHEN running_turn.turn IS NULL THEN 0 ELSE 1 END)`
 
@@ -73,7 +77,8 @@ const HistoryTurnSQL = `COALESCE(running_turn.turn, last_completion.turn)`
 const approvalPendingSQL = `EXISTS (SELECT 1 FROM agent_runs a WHERE a.chat_turn_id = t.id
 		AND a.status = 'interrupted' AND a.expires_at > statement_timestamp())`
 
-// HistoryJoins adds read state and the latest turn to the chat aliased as c.
+// HistoryJoins adds read state and the latest turn to the chat aliased as c,
+// a row of chats or a selection that has its turn_revision_floor.
 const HistoryJoins = ` LEFT JOIN chat_read_state read_state
 	ON read_state.chat_id = c.id AND read_state.user_id = c.user_id
 	LEFT JOIN LATERAL (
@@ -83,7 +88,7 @@ const HistoryJoins = ` LEFT JOIN chat_read_state read_state
 		` + completionOrder + `
 	) last_completion ON true
 	LEFT JOIN LATERAL (
-		SELECT jsonb_build_object('id', t.id, 'status', t.status, 'reason', t.reason, 'revision', ` + completedRevision + `) AS turn
+		SELECT jsonb_build_object('id', t.id, 'status', t.status, 'reason', t.reason, 'revision', ` + reachedRevision + `) AS turn
 		FROM chat_turns t WHERE t.chat_id = c.id AND t.status = 'running'
 	) running_turn ON true `
 

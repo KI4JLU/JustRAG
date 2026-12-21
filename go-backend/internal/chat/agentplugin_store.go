@@ -30,10 +30,14 @@ type pluginSummary struct {
 	LastSyncStatus  *string    `json:"last_sync_status"`
 	LastSyncError   *string    `json:"last_sync_error"`
 
-	ID             string  `json:"id"`
-	Name           string  `json:"name"`
-	Repository     string  `json:"repository_url"`
-	Branch         string  `json:"branch"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Source is "git" for a tracked branch, "upload" for zip uploads or
+	// "platform" for a plugin that ships with Atlas; the latter two have no
+	// repository and branch.
+	Source         string  `json:"source"`
+	Repository     *string `json:"repository_url"`
+	Branch         *string `json:"branch"`
 	Enabled        bool    `json:"enabled"`
 	AvailableTo    string  `json:"available_to"`
 	LiveCommit     *string `json:"live_commit"`
@@ -68,12 +72,13 @@ const pluginSummarySQL = `SELECT p.id::text,p.name,p.repository_url,p.branch,p.e
  COALESCE(s.content->'manifest'->>'description',''),
  CASE WHEN p.live_commit=p.newest_commit THEN 'synced' ELSE 'draft' END,
  COALESCE(jsonb_array_length(s.content->'agents'),0),COALESCE(jsonb_array_length(s.content->'skills'),0),
- (SELECT count(*) FROM jsonb_object_keys(s.content->'connectors')),p.credential<>'',p.sync_schedule,p.auto_activate,p.webhook_secret<>'',p.last_sync_at,p.last_sync_trigger,p.last_sync_status,p.last_sync_error
+ (SELECT count(*) FROM jsonb_object_keys(s.content->'connectors')),p.credential<>'',p.sync_schedule,p.auto_activate,p.webhook_secret<>'',p.last_sync_at,p.last_sync_trigger,p.last_sync_status,p.last_sync_error,
+ CASE WHEN p.platform_key IS NOT NULL THEN 'platform' WHEN p.repository_url IS NULL THEN 'upload' ELSE 'git' END
  FROM harness_plugins p LEFT JOIN harness_plugin_snapshots s ON s.plugin_id=p.id AND s.commit=p.newest_commit`
 
 func scanPlugin(row pgx.Row) (pluginSummary, error) {
 	var p pluginSummary
-	err := row.Scan(&p.ID, &p.Name, &p.Repository, &p.Branch, &p.Enabled, &p.AvailableTo, &p.LiveCommit, &p.NewestCommit, &p.Description, &p.State, &p.AgentCount, &p.SkillCount, &p.ConnectorCount, &p.HasCredential, &p.SyncSchedule, &p.AutoActivate, &p.WebhookEnabled, &p.LastSyncAt, &p.LastSyncTrigger, &p.LastSyncStatus, &p.LastSyncError)
+	err := row.Scan(&p.ID, &p.Name, &p.Repository, &p.Branch, &p.Enabled, &p.AvailableTo, &p.LiveCommit, &p.NewestCommit, &p.Description, &p.State, &p.AgentCount, &p.SkillCount, &p.ConnectorCount, &p.HasCredential, &p.SyncSchedule, &p.AutoActivate, &p.WebhookEnabled, &p.LastSyncAt, &p.LastSyncTrigger, &p.LastSyncStatus, &p.LastSyncError, &p.Source)
 	p.WebhookPath = "/api/webhooks/agent-plugins/" + p.ID
 	return p, err
 }
@@ -85,7 +90,7 @@ func readPlugin(ctx context.Context, tx pgx.Tx, id string) (pluginDetail, error)
 		return d, err
 	}
 	d.pluginSummary = p
-	rows, err := tx.Query(ctx, `SELECT commit,fetched_at,validation_error,CASE WHEN commit IN ($2,$3) THEN content END FROM harness_plugin_snapshots WHERE plugin_id=$1 AND repository_url=$4 ORDER BY fetched_at DESC,commit`, id, p.LiveCommit, p.NewestCommit, p.Repository)
+	rows, err := tx.Query(ctx, `SELECT commit,fetched_at,validation_error,CASE WHEN commit IN ($2,$3) THEN content END FROM harness_plugin_snapshots WHERE plugin_id=$1 AND repository_url IS NOT DISTINCT FROM $4 ORDER BY fetched_at DESC,commit`, id, p.LiveCommit, p.NewestCommit, p.Repository)
 	if err != nil {
 		return d, err
 	}
@@ -133,6 +138,13 @@ func pluginSources(ctx context.Context, db agentChatQuery, lock bool) ([]string,
 	}
 	return agentplugin.ParseSources(raw)
 }
+
+// pluginSourceAllowed reports whether a plugin's source passes the allowlist.
+// An uploaded plugin (nil source) needs none: a system admin supplied it.
+func pluginSourceAllowed(entries []string, src *string) bool {
+	return src == nil || agentplugin.Allowed(entries, *src)
+}
+
 func checkPluginSource(ctx context.Context, tx pgx.Tx, src string) error {
 	entries, err := pluginSources(ctx, tx, true)
 	if err != nil {
@@ -157,8 +169,7 @@ func (p *pluginTurn) authorize(ctx context.Context, id, commit string, c *runtim
 			AND c.name=$5 AND c.url=$6 AND c.enabled AND c.policy=$7 AND c.definition_id=$8 AND c.secret=$9)`
 		args = append(args, c.Name, c.URL, c.Policy, c.DefinitionID, c.Secret)
 	}
-	var src string
-	var raw *string
+	var src, raw *string
 	err := p.store.pool.QueryRow(ctx, query, args...).Scan(&src, &raw)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -166,9 +177,12 @@ func (p *pluginTurn) authorize(ctx context.Context, id, commit string, c *runtim
 		}
 		return errPluginRevoked
 	}
+	if src == nil {
+		return nil
+	}
 	if raw != nil {
 		sources, err := agentplugin.ParseSources(*raw)
-		if err == nil && agentplugin.Allowed(sources, src) {
+		if err == nil && agentplugin.Allowed(sources, *src) {
 			return nil
 		}
 	}

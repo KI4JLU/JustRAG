@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/ai"
@@ -59,6 +60,27 @@ type WebPage struct {
 	Title   string
 	URL     string
 	Content string // extracted markdown
+	// HitURL is the search result's address when a redirect ended
+	// elsewhere (URL is then the final address); "" otherwise.
+	HitURL string
+	// FetchedAt is when the page was fetched (UTC).
+	FetchedAt time.Time
+}
+
+// SearchOptions narrow SearchWith. The zero value searches as Search.
+type SearchOptions struct {
+	Limit int    // hits to fetch, 1..10; 0 → 5
+	Lang  string // result language; "" → "en"
+	// Country (ISO 3166-1 alpha-2) boosts results from that country.
+	Country string
+	// Allow, when set, drops every hit whose URL it refuses, before the
+	// page is fetched.
+	Allow func(url string) bool
+	// MaxBytes caps each page's content; 0 → 5000.
+	MaxBytes int
+	// Stateless fetches the pages without any shared cookie state
+	// (fetcher.Options.Stateless).
+	Stateless bool
 }
 
 // Search runs a Google Custom Search for query and then fetches each
@@ -67,6 +89,13 @@ type WebPage struct {
 // returns very little content are silently skipped — better to return a
 // shorter list than to synthesize from Google's 160-char snippets.
 func (w *WebClient) Search(ctx context.Context, query string, limit int, lang string) ([]WebPage, error) {
+	return w.SearchWith(ctx, query, SearchOptions{Limit: limit, Lang: lang})
+}
+
+// SearchWith is Search with options: a country, a URL filter applied to
+// the hits before fetching, and a per-page content cap. With a filter it
+// asks Google for the maximum of 10 hits so the filter leaves enough.
+func (w *WebClient) SearchWith(ctx context.Context, query string, opts SearchOptions) ([]WebPage, error) {
 	if w == nil || w.scg == nil || w.fetcher == nil {
 		return nil, fmt.Errorf("web client not configured")
 	}
@@ -76,29 +105,54 @@ func (w *WebClient) Search(ctx context.Context, query string, limit int, lang st
 		return nil, err
 	}
 
+	limit, lang, maxBytes := opts.Limit, opts.Lang, opts.MaxBytes
 	if limit <= 0 || limit > 10 {
 		limit = 5
 	}
 	if lang == "" {
 		lang = "en"
 	}
+	if maxBytes <= 0 {
+		maxBytes = 5000
+	}
+	ask := limit
+	if opts.Allow != nil {
+		ask = 10
+	}
 
-	hits, err := websearch.CallGoogle(ctx, creds.APIKey, creds.CX, query, limit, lang)
+	hits, err := websearch.CallGoogleIn(ctx, creds.APIKey, creds.CX, query, ask, lang, opts.Country)
 	if err != nil {
 		return nil, fmt.Errorf("google search: %w", err)
 	}
 
-	pages := make([]WebPage, 0, len(hits))
+	fetchCtx := ctx
+	if opts.Allow != nil {
+		// Redirects and the browser's requests must pass the filter too.
+		fetchCtx = fetcher.WithURLPolicy(ctx, opts.Allow)
+	}
+	pages := make([]WebPage, 0, limit)
 	for _, h := range hits {
+		if len(pages) >= limit {
+			break
+		}
+		if opts.Allow != nil && !opts.Allow(h.URL) {
+			continue
+		}
 		// Check cancellation between pages — avoid hammering Chromium
 		// when the client has already walked away.
 		if ctx.Err() != nil {
 			break
 		}
-		res, ferr := w.fetcher.Fetch(ctx, h.URL, fetcher.Options{Mode: fetcher.ModeAuto})
+		res, ferr := w.fetcher.Fetch(fetchCtx, h.URL, fetcher.Options{Mode: fetcher.ModeAuto, Stateless: opts.Stateless})
 		if ferr != nil {
 			// Failing one page must not fail the whole research step.
 			continue
+		}
+		if opts.Allow != nil && res.URL != "" && !opts.Allow(res.URL) {
+			continue // redirected to a refused domain
+		}
+		if res.StatusCode >= 400 {
+			continue // an error page is no evidence
 		}
 		content := strings.TrimSpace(res.Markdown)
 		if content == "" {
@@ -107,7 +161,7 @@ func (w *WebClient) Search(ctx context.Context, query string, limit int, lang st
 		// Cap content so a single 200 KB page doesn't blow the LLM
 		// context when we synthesize several hits at once. 5000 chars
 		// matches the legacy TypeScript agent.
-		content = truncateUTF8(content, 5000)
+		content = truncateUTF8(content, maxBytes)
 		if len(content) < 50 {
 			// Extraction yielded nothing useful — skip rather than
 			// pollute synthesis with an empty page.
@@ -117,11 +171,11 @@ func (w *WebClient) Search(ctx context.Context, query string, limit int, lang st
 		if title == "" {
 			title = h.Title
 		}
-		pages = append(pages, WebPage{
-			Title:   title,
-			URL:     h.URL,
-			Content: content,
-		})
+		page := WebPage{Title: title, URL: h.URL, Content: content, FetchedAt: res.FetchedAt}
+		if res.URL != "" && res.URL != h.URL {
+			page.URL, page.HitURL = res.URL, h.URL
+		}
+		pages = append(pages, page)
 	}
 
 	return pages, nil

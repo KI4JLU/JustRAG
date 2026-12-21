@@ -88,6 +88,31 @@ func ctxAllowsPrivate(ctx context.Context) bool {
 	return v
 }
 
+// ErrURLRefused is returned when a URL the fetch would visit fails the
+// caller's URL policy (WithURLPolicy).
+var ErrURLRefused = errors.New("fetcher: url refused by policy")
+
+type urlPolicyCtxKey struct{}
+
+// WithURLPolicy returns a context whose fetches visit only URLs allow
+// accepts: the first request, every redirect hop and, in the browser tier,
+// every navigation and subresource. It narrows the SSRF check, never
+// widens it.
+func WithURLPolicy(ctx context.Context, allow func(rawURL string) bool) context.Context {
+	return context.WithValue(ctx, urlPolicyCtxKey{}, allow)
+}
+
+// checkURLPolicy applies the WithURLPolicy policy of ctx, if any.
+func checkURLPolicy(ctx context.Context, rawURL string) error {
+	if ctx == nil {
+		return nil
+	}
+	if allow, ok := ctx.Value(urlPolicyCtxKey{}).(func(string) bool); ok && allow != nil && !allow(rawURL) {
+		return ErrURLRefused
+	}
+	return nil
+}
+
 // isPrivateIP returns true when ip falls in any of privateBlocks or is nil.
 func isPrivateIP(ip net.IP) bool {
 	if ip == nil {
@@ -112,6 +137,9 @@ func validateURL(ctx context.Context, rawURL string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || u == nil {
 		return fmt.Errorf("ssrf: parse url: %w", err)
+	}
+	if err := checkURLPolicy(ctx, rawURL); err != nil {
+		return err
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("ssrf: scheme %q not allowed", u.Scheme)

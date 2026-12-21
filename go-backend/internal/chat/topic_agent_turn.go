@@ -240,13 +240,18 @@ func (h *Handler) topicFileSelection(ctx context.Context, kbID string, selected 
 	return scope, false
 }
 
+// topicAgentMaxTime caps a run: the setting also holds for the agent chat,
+// whose limit is higher because it ends a stuck run early.
+const topicAgentMaxTime = 20 * time.Minute
+
 // topicAgentTimeLimit is the time limit of a synchronous turn's run, the one
-// the runner gives an async agent turn.
+// the runner gives an async turn (chatturn.maxTopicRuntime).
 func (h *Handler) topicAgentTimeLimit(ctx context.Context) time.Duration {
 	if h.topicAgent.totalLimit > 0 {
 		return h.topicAgent.totalLimit
 	}
-	return time.Duration(readInt(ctx, h.siteConfigReader, "chat_turn_max_runtime_agent_seconds", 1200, 60, 3600)) * time.Second
+	limit := time.Duration(readInt(ctx, h.siteConfigReader, "chat_turn_max_runtime_agent_seconds", 3600, 60, 3600)) * time.Second
+	return min(limit, topicAgentMaxTime)
 }
 
 // topicAgentSystemPrompt is the agent's instruction before the agent block:
