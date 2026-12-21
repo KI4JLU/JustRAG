@@ -143,6 +143,7 @@ func (h *AgentChatHandler) CompactAgentContext(w http.ResponseWriter, r *http.Re
 		writeAsyncAgentError(ctx, w, err)
 		return
 	}
+	c.results = h.newSavedResults(def)
 	if !c.settings.enabled {
 		writeAgentChatError(w, 409, "context_compaction_disabled")
 		return

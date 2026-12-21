@@ -84,6 +84,8 @@ type AgentFlowDeps struct {
 	Agents *subagentAllowance
 	// Progress saves the turn's sources and files after a tool call; may be nil.
 	Progress *turnProgress
+	// Results keeps the full text of shortened tool results; may be nil.
+	Results *savedResults
 	// IncludeAnswerHistory lets the detached answer read the committed transcript.
 	IncludeAnswerHistory bool
 	// Language is the request's forwardedProps.language; it selects the
@@ -111,7 +113,7 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		return nil, errors.New("chat: agent flow needs a model and answer instructions")
 	}
 	retriever := deps.Retriever
-	budget := &toolCallBudget{max: deps.MaxToolCalls, todos: deps.Todos, agents: deps.Agents, noAnswer: agentTextsFor(deps.Language).noAnswer, progress: deps.Progress}
+	budget := &toolCallBudget{max: deps.MaxToolCalls, todos: deps.Todos, agents: deps.Agents, noAnswer: agentTextsFor(deps.Language).noAnswer, progress: deps.Progress, results: deps.Results}
 	var history llmagent.IncludeContents
 	if deps.IncludeAnswerHistory {
 		history = llmagent.IncludeContentsDefault
@@ -327,6 +329,8 @@ type toolCallBudget struct {
 	// child marks a sub-agent's budget.
 	child    bool
 	progress *turnProgress
+	// results keeps the full text of results this caps.
+	results *savedResults
 	// noAnswer is shown when the agent had to stop and wrote nothing.
 	noAnswer string
 	// refusedByCap: a call of this round was past its cap.

@@ -73,11 +73,13 @@ type WebPageFetcher interface {
 // book the pages are numbered into, the call counts and the URLs web_fetch
 // may read.
 type agentWebTurn struct {
-	opts   WebOptions
-	lang   string
-	book   *AgentRetriever
-	search WebSearcher
-	fetch  WebPageFetcher
+	opts WebOptions
+	lang string
+	book *AgentRetriever
+	// results keeps the full text of shortened pages; nil keeps none.
+	results *savedResults
+	search  WebSearcher
+	fetch   WebPageFetcher
 	// seed loads the URLs of the chat so far (user messages and earlier
 	// web sources); called once, on the first web_fetch.
 	seed func(ctx context.Context) ([]string, error)
@@ -100,7 +102,7 @@ func (h *AgentChatHandler) newWebTurn(def *AgentDefinition, props agentChatProps
 	if uses == nil {
 		uses = map[string]int{}
 	}
-	w := &agentWebTurn{opts: def.Web.withDefaults(), lang: props.language, book: props.book, search: h.d.WebSearch, fetch: h.d.WebFetcher,
+	w := &agentWebTurn{opts: def.Web.withDefaults(), lang: props.language, book: props.book, results: props.results, search: h.d.WebSearch, fetch: h.d.WebFetcher,
 		uses: uses, known: map[string]bool{}}
 	if w.book == nil {
 		w.book = &AgentRetriever{}
@@ -183,7 +185,12 @@ func (w *agentWebTurn) dispatchSearch(ctx context.Context, _, _ string, raw json
 	// Out of time, the search returns the pages it has read by then.
 	searchCtx, cancel := context.WithTimeout(ctx, webSearchTimeout)
 	defer cancel()
-	pages, err := w.search.SearchWith(searchCtx, a.Query, w.searchOptions())
+	opts := w.searchOptions()
+	reserve := 0
+	if w.results != nil {
+		opts.MaxBytes, reserve = webSavedPageBytes, fullTextReserve
+	}
+	pages, err := w.search.SearchWith(searchCtx, a.Query, opts)
 	if err != nil {
 		logctx.From(ctx).Warn("agentchat: web_search failed", "error", err)
 		if websearch.IsUnavailable(err) {
@@ -194,33 +201,35 @@ func (w *agentWebTurn) dispatchSearch(ctx context.Context, _, _ string, raw json
 	if len(pages) == 0 {
 		return mcp.ToolResult{Text: "No web results. Try another query."}, nil
 	}
-	pages = fitWebPages(pages)
+	pages, full := fitWebPages(pages, reserve)
 	framed := make([]prompts.WebSearchResultPage, len(pages))
 	for i, p := range pages {
 		framed[i] = w.cite(p.URL, p.HitURL, p.Title, p.Content, p.FetchedAt)
 	}
-	return mcp.ToolResult{Text: prompts.WebSearchResults(framed)}, nil
+	return mcp.ToolResult{Text: w.results.webText(ctx, "web_search", webSavedPageBytes, framed, full)}, nil
 }
 
 // fitWebPages trims each page to an equal share of the tool output cap,
 // measured on the final rendered page (fence-defanged, JSON-escaped, the
 // header counted per page), so every page reaches the model whole in its
 // fence and none is cited unseen. A page whose URL and title alone do not
-// fit its share is dropped.
-func fitWebPages(pages []research.WebPage) []research.WebPage {
+// fit its share is dropped. reserve is kept free per page for a note. full are
+// the untrimmed texts of the returned pages.
+func fitWebPages(pages []research.WebPage, reserve int) (out []research.WebPage, full []string) {
 	if len(pages) == 0 {
-		return pages
+		return pages, nil
 	}
-	share := (webToolOutputCap - webToolOutputSlack) / len(pages)
-	out := make([]research.WebPage, 0, len(pages))
+	share := (webToolOutputCap-webToolOutputSlack)/len(pages) - reserve
+	out = make([]research.WebPage, 0, len(pages))
 	for _, p := range pages {
 		p.Title = truncateBytes(p.Title, webTitleBytes)
-		if content, ok := fitPage(p.URL, p.Title, p.Content, share); ok {
+		if content, ok := fitPage(p.URL, p.Title, truncateBytes(p.Content, webSearchPageBytes), share); ok {
+			full = append(full, p.Content)
 			p.Content = content
 			out = append(out, p)
 		}
 	}
-	return out
+	return out, full
 }
 
 // fitPage returns the longest prefix of content whose rendered result (one
@@ -341,12 +350,12 @@ func (w *agentWebTurn) dispatchFetch(ctx context.Context, _, _ string, raw json.
 		return mcp.ToolResult{}, &mcp.VisibleError{Msg: "The page could not be read."}
 	}
 	title = truncateBytes(title, webTitleBytes)
-	fitted, ok := fitPage(final, title, truncateBytes(content, webFetchPageBytes), webToolOutputCap-webToolOutputSlack)
+	fitted, ok := fitPage(final, title, truncateBytes(content, webFetchPageBytes), webToolOutputCap-webToolOutputSlack-fullTextReserve)
 	if !ok {
 		return mcp.ToolResult{}, &mcp.VisibleError{Msg: "The page could not be read."}
 	}
-	page := w.cite(final, "", title, fitted, fetched)
-	return mcp.ToolResult{Text: prompts.WebSearchResults([]prompts.WebSearchResultPage{page})}, nil
+	pages := []prompts.WebSearchResultPage{w.cite(final, "", title, fitted, fetched)}
+	return mcp.ToolResult{Text: w.results.webText(ctx, webFetchToolName, 0, pages, []string{content})}, nil
 }
 
 // read fetches target: an HTML page as extracted text, a PDF as its text.

@@ -75,7 +75,18 @@ For the admin Agent-Protokoll, read the ADK event with `actions.compaction`. It 
 
 ## Tool output
 
-Before a result enters independent agent history, the complete JSON response is limited to 16 KiB for `kb_search` and the file tools (`Read`, `Glob`, `Grep`, `Bash`, which cut their own output first), 8 KiB for `code_exec` and 8 KiB for other tools, including connector, skill and delegation results. The same caps apply to tools called inside a subagent. This includes structured fields and chunks. Oversized responses become a UTF-8-safe text preview with the original serialized byte size and a truncation notice inside the limit. The floor retrieval's rendered KB excerpt has a 16 KiB text limit. A tool call never archives a full stdout/stderr transcript here. Sizes describe the result received by the agent, after the sandbox's own stream limits. Files explicitly written by a tool follow its normal file contract.
+Before a result enters independent agent history, the complete JSON response is limited to 16 KiB for `kb_search` and the file tools (`Read`, `Glob`, `Grep`, `Bash`, which cut their own output first), 24 KiB for `web_search` and `web_fetch`, 32 KiB for `Agent` reports, and 8 KiB for `code_exec` and all other tools, including connector, skill and delegation results. The same caps apply to tools called inside a subagent. This includes structured fields and chunks. Oversized responses become a UTF-8-safe text preview with the original serialized byte size and a truncation notice inside the limit. The floor retrieval's rendered KB excerpt has a 16 KiB text limit. A tool call never archives a full stdout/stderr transcript here. Sizes describe the result received by the agent, after the sandbox's own stream limits. Files explicitly written by a tool follow its normal file contract.
+
+**Full text.** What a cap takes away is not lost: the complete result is saved and the shortened one ends with `[Shortened: the first N of M bytes. Full text: /results/<file>]`. `Read`, `Glob` and `Grep` open these files; nothing can write there.
+
+- Saved: results over their cap, the pages `web_search` (up to 256 KiB each) and `web_fetch` shorten, and results the batch budget below shortens. Not saved: results of the file tools, which can read on, and results the model saw in full.
+- A saved web page is cited again when it is read: `Read` names its number in the current answer.
+- A compaction summary names the 20 newest files, so the agent still finds them once the results themselves are summarized.
+- Limits: 1 MiB per result, 5 MiB per chat, 50 MiB per user. Over a limit the oldest results go. They also go 30 days after the chat's last activity, and with the chat. A path that is gone says so; the cited sources and the shortened result in the history stay.
+- Access: only the chat's owner, only in that chat. A result from a turn with a topic is readable only while the user may read the topic. A plugin's sub-agent sees the results of its own calls only, in the plugin revision it runs in. A branch starts with the results its source has; they count for both chats.
+- Without object storage access, or with `Read` blocked for the agent, results are only shortened, as before.
+
+**Parallel results.** The results of one response share a budget of a quarter of the model's window (32 KiB to 200,000 bytes). Over it, the largest are shortened first, to the same size, and end with a note that names the files with their full text (one per web page). Answers to `AskUserQuestion` are never cut.
 
 ### Scripted size check
 
