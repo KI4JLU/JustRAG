@@ -103,7 +103,7 @@ type subagentTool struct {
 	plugins map[string]*delegateTool
 	// level is the Agent tool's own approval mode.
 	level adkbridge.Approval
-	start func(ctx agent.Context, prompt string) (map[string]any, error)
+	start func(ctx agent.Context, prompt, resume string) (map[string]any, error)
 }
 
 func (*subagentTool) Name() string        { return agentToolName }
@@ -129,6 +129,7 @@ func (t *subagentTool) Declaration() *genai.FunctionDeclaration {
 			"prompt":            str("The complete task for the sub-agent."),
 			"subagent_type":     str("The sub-agent to use, by default " + generalPurposeType + ". Available: " + t.types() + "."),
 			"run_in_background": map[string]any{"type": "boolean", "description": "Not supported; leave it out."},
+			"resume":            str("Only to go on with a sub-agent whose result says that it was interrupted: the value that result names. It still knows its task and its finished steps; prompt is then what you add to them, or empty."),
 			"model":             str("Ignored: a sub-agent uses your model."),
 		},
 		"required": []string{"description", "prompt"},
@@ -142,7 +143,12 @@ func (t *subagentTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 	m, _ := args.(map[string]any)
 	refuse := func(msg string) (map[string]any, error) { return map[string]any{"error": msg}, nil }
 	prompt, _ := m["prompt"].(string)
-	if strings.TrimSpace(prompt) == "" {
+	resume, ok := m["resume"].(string)
+	if !ok && m["resume"] != nil {
+		return refuse("resume must be the value an interrupted Agent result names.")
+	}
+	// One that goes on knows its task.
+	if strings.TrimSpace(prompt) == "" && resume == "" {
 		return refuse("Agent needs a prompt.")
 	}
 	if b := m["run_in_background"]; b == true || b == "true" {
@@ -173,9 +179,9 @@ func (t *subagentTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 		return out, err
 	}
 	if plugin != nil {
-		return plugin.execute(ctx, agentToolName, prompt)
+		return plugin.execute(ctx, agentToolName, prompt, resume)
 	}
-	return t.start(ctx, prompt)
+	return t.start(ctx, prompt, resume)
 }
 
 // toolModes names each tool with how it asks, for a grant key: a tool that
@@ -275,16 +281,17 @@ func (h *AgentChatHandler) agentToolFor(props *agentChatProps, base model.LLM, w
 			out.plugins[kind] = d
 		}
 	}
-	out.start = func(ctx agent.Context, prompt string) (map[string]any, error) {
+	out.start = func(ctx agent.Context, prompt, resume string) (map[string]any, error) {
 		steps := *props.steps
 		steps.actor, steps.limit = actor, nil
 		steps.call = &callSteps{limit: maxSubagentSteps}
 		if def.MaxSteps != nil {
 			steps.call.limit = min(steps.call.limit, *def.MaxSteps)
 		}
-		run := &subagentRun{turn: props.subagents, tool: agentToolName, agent: generalPurposeType, actor: actor, callID: ctx.FunctionCallID(), steps: steps.call}
+		run := &subagentRun{turn: props.subagents, tool: agentToolName, agent: generalPurposeType, actor: actor, callID: ctx.FunctionCallID(), steps: steps.call, resume: resume}
 		refs := &subagentSources{book: web.book}
-		out, err := run.execute(ctx, prompt, func() (agent.Agent, error) {
+		run.sources = refs
+		out, err := run.execute(ctx, prompt, func(ctx context.Context) (agent.Agent, error) {
 			return h.generalSubagent(ctx, props, &retryModel{LLM: &stepModel{LLM: base, steps: &steps}}, web, prompt, tools, subagentInstruction+skills, refs)
 		})
 		// The main history names the topic sources the result may cite, as
@@ -336,7 +343,17 @@ func (h *AgentChatHandler) generalSubagent(ctx context.Context, props *agentChat
 func (h *AgentChatHandler) ownWebTools(ctx context.Context, props *agentChatProps, web *agentWebTurn, prompt string, tools []tool.Tool) []tool.Tool {
 	own := h.newWebTurn(props.agent, agentChatProps{language: props.language, book: web.book})
 	own.pdf, own.ownURLsOnly = web.pdf, true
-	own.seed = func(ctx context.Context) ([]string, error) { return web.fetchable(ctx, urlsIn(prompt)) }
+	work := subagentWorkFrom(ctx)
+	own.seed = func(ctx context.Context) ([]string, error) {
+		if work == nil {
+			return web.fetchable(ctx, urlsIn(prompt))
+		}
+		urls, err := web.fetchable(ctx, urlsIn(strings.Join(append(slices.Clone(work.tasks), prompt), "\n")))
+		return append(urls, work.urls...), err
+	}
+	if work != nil {
+		work.web = own
+	}
 	fresh := h.webTools(ctx, props.agent, own)
 	out := make([]tool.Tool, 0, len(tools))
 	for _, t := range tools {
@@ -357,32 +374,35 @@ type subagentSources struct {
 	book *AgentRetriever
 	mu   sync.Mutex
 	refs []map[string]any
-	seen map[any]bool
+	seen map[string]bool // by index; a restored one is a JSON number
 }
 
 func (s *subagentSources) record(_ agent.Context, t tool.Tool, _, result map[string]any, err error) (map[string]any, error) {
 	if t.Name() != "kb_search" || err != nil {
 		return nil, err
 	}
-	found := s.book.searchRefs(result)
+	s.add(s.book.searchRefs(result))
+	return nil, nil
+}
+
+func (s *subagentSources) add(found []map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.seen == nil {
-		s.seen = map[any]bool{}
+		s.seen = map[string]bool{}
 	}
 	for _, ref := range found {
-		if !s.seen[ref["index"]] {
-			s.seen[ref["index"]] = true
+		if key := fmt.Sprint(ref["index"]); !s.seen[key] {
+			s.seen[key] = true
 			s.refs = append(s.refs, ref)
 		}
 	}
-	return nil, nil
 }
 
 func (s *subagentSources) all() []map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.refs
+	return slices.Clone(s.refs)
 }
 
 // callSteps is the step limit of one sub-agent call. Only that sub-agent's

@@ -245,13 +245,13 @@ func (t *delegateTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 	if !ok {
 		return map[string]any{"error": "A request is required."}, nil
 	}
-	return t.execute(ctx, t.Name(), fmt.Sprint(request))
+	return t.execute(ctx, t.Name(), fmt.Sprint(request), "")
 }
 
 // execute runs the approved sub-agent for the current call of the tool caller.
-func (t *delegateTool) execute(ctx agent.Context, caller, prompt string) (map[string]any, error) {
-	run := &subagentRun{turn: t.runs, tool: caller, agent: t.name, actor: t.actor, callID: ctx.FunctionCallID(), plugin: t.pluginID, commit: t.commit}
-	return run.execute(ctx, prompt, func() (agent.Agent, error) {
+func (t *delegateTool) execute(ctx agent.Context, caller, prompt, resume string) (map[string]any, error) {
+	run := &subagentRun{turn: t.runs, tool: caller, agent: t.name, actor: t.actor, callID: ctx.FunctionCallID(), plugin: t.pluginID, commit: t.commit, resume: resume}
+	return run.execute(ctx, prompt, func(ctx context.Context) (agent.Agent, error) {
 		// The plugin can be switched off while the call waits for a place.
 		if err := t.turn.authorize(ctx, t.pluginID, t.commit, nil); err != nil {
 			return nil, err

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -503,6 +504,13 @@ func (w *agentWebTurn) mayFetch(ctx context.Context, target string) (bool, error
 		w.seeded = true
 	}
 	return w.known[key], nil
+}
+
+// knownURLs are the addresses this turn may read so far.
+func (w *agentWebTurn) knownURLs() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Sorted(maps.Keys(w.known))
 }
 
 // fetchable returns those of urls this turn may fetch.

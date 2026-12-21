@@ -279,14 +279,21 @@ func TestSubagentsRunInParallelAndReload(t *testing.T) {
 	require.Equal(t, stored, live)
 	require.Equal(t, storedSettled, liveSettled)
 	require.Len(t, storedSettled, 4)
+	callIDs := map[string]bool{}
 	for id, topic := range map[string]string{"a1": "alpha", "a2": "beta", "a3": "gamma"} {
+		require.NotEmpty(t, stored[id])
+		call := stored[id][0].ToolCallID
+		require.False(t, callIDs[call], "the provider's id is used once")
+		callIDs[call] = true
 		require.Equal(t, []TrajectoryEvent{
-			{Stage: "decision", Decision: "agent_tool_call", Reason: "web_search", Query: topic, ToolCallID: "same", ParentCallID: id},
-			{Stage: "decision", Decision: "agent_tool_call_result", Reason: "web_search", ToolCallID: "same", ParentCallID: id},
+			{Stage: "decision", Decision: "agent_tool_call", Reason: "web_search", Query: topic, ToolCallID: call, ParentCallID: id},
+			{Stage: "decision", Decision: "agent_tool_call_result", Reason: "web_search", ToolCallID: call, ParentCallID: id},
 		}, stored[id])
 	}
 	// Nothing of a sub-agent is in the chat's own history.
-	require.Zero(t, f.count(t, `SELECT count(*) FROM adk_events WHERE session_id=$1 AND body::text LIKE '%"same"%'`, f.chatID))
+	for call := range callIDs {
+		require.Zero(t, f.count(t, `SELECT count(*) FROM adk_events WHERE session_id=$1 AND strpos(body::text,$2)>0`, f.chatID, call))
+	}
 	require.Equal(t, map[string]string{"a1": "ok", "a2": "ok", "a3": "ok", "a4": "ok"}, subagentEnds(t, f))
 
 	_, err := f.pool.Exec(t.Context(), `UPDATE users SET role='admin' WHERE id=$1`, f.userID)

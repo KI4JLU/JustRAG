@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,8 +47,56 @@ type Model struct {
 	// firstByte and idle bound the silence of a stream (StreamIdleLimit);
 	// idle 0 = no limit.
 	firstByte, idle time.Duration
+	// callIDs is shared by the copies of a Model (StreamIdleLimit).
+	callIDs *callIDs
 	// watch, when set, observes the streams (WatchStreams).
 	watch *StreamWatch
+}
+
+// callIDs are the tool-call ids this model has seen or given out. A Model lives
+// for one turn, so they outlast what a compaction takes out of the prompt.
+type callIDs struct {
+	mu   sync.Mutex
+	used map[string]bool
+}
+
+// take returns id when no other call has it, else a new one: calls under one id
+// cannot be told apart, and ADK gives both the later one's result. A missing id
+// is replaced too (vLLM's gemma parser has been seen to omit them).
+func (c *callIDs) take(id string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id == "" || c.used[id] {
+		id = "call_" + uuid.NewString()
+	}
+	c.add(id)
+	return id
+}
+
+// ReserveCallIDs keeps m from giving a new call one of ids.
+func (m *Model) ReserveCallIDs(ids ...string) {
+	m.callIDs.mu.Lock()
+	defer m.callIDs.mu.Unlock()
+	for _, id := range ids {
+		m.callIDs.add(id)
+	}
+}
+
+func (c *callIDs) see(history []ai.ChatMessage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, m := range history {
+		for _, tc := range m.ToolCalls {
+			c.add(tc.ID)
+		}
+	}
+}
+
+func (c *callIDs) add(id string) {
+	if c.used == nil {
+		c.used = map[string]bool{}
+	}
+	c.used[id] = true
 }
 
 // Option configures a Model.
@@ -75,7 +124,7 @@ func (m *Model) StreamIdleLimit(first, idle time.Duration) *Model {
 
 // NewModel returns an ADK model backed by client, calling modelName.
 func NewModel(client ChatClient, modelName string, opts ...Option) *Model {
-	m := &Model{client: client, name: modelName, silence: ModelSilence}
+	m := &Model{client: client, name: modelName, silence: ModelSilence, callIDs: &callIDs{}}
 	for _, o := range opts {
 		o(m)
 	}
@@ -100,6 +149,7 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 			yield(nil, err)
 			return
 		}
+		m.callIDs.see(chatReq.Messages)
 		if !stream {
 			var resp *ai.ChatResponse
 			if m.answer != nil {
@@ -111,7 +161,7 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 				yield(nil, err)
 				return
 			}
-			out, err := convertResponse(resp)
+			out, err := convertResponse(resp, m.callIDs)
 			if err == nil {
 				out.ModelVersion = chatReq.Model
 			}
@@ -266,7 +316,7 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 	}
 	final := &model.LLMResponse{
 		ModelVersion: chatReq.Model,
-		Content:      assembleContent(thought.String(), text.String(), ordered),
+		Content:      assembleContent(thought.String(), text.String(), ordered, m.callIDs),
 		FinishReason: mapFinish(finish),
 		TurnComplete: true,
 	}
@@ -283,7 +333,7 @@ func partial(p *genai.Part) *model.LLMResponse {
 	}
 }
 
-func convertResponse(resp *ai.ChatResponse) (*model.LLMResponse, error) {
+func convertResponse(resp *ai.ChatResponse, ids *callIDs) (*model.LLMResponse, error) {
 	if resp == nil || len(resp.Choices) == 0 {
 		return nil, errors.New("adkbridge: empty completion")
 	}
@@ -296,7 +346,7 @@ func convertResponse(resp *ai.ChatResponse) (*model.LLMResponse, error) {
 		text.WriteString(seg.Content)
 	}
 	out := &model.LLMResponse{
-		Content:      assembleContent(thought.String(), text.String(), ch.Message.ToolCalls),
+		Content:      assembleContent(thought.String(), text.String(), ch.Message.ToolCalls, ids),
 		FinishReason: mapFinish(ch.FinishReason),
 		TurnComplete: true,
 	}
@@ -316,7 +366,8 @@ func usageMetadata(u ai.ChatUsage) *genai.GenerateContentResponseUsageMetadata {
 	}
 }
 
-func assembleContent(thought, text string, calls []ai.ToolCall) *genai.Content {
+// assembleContent builds the model's message, each call under an id of its own.
+func assembleContent(thought, text string, calls []ai.ToolCall, ids *callIDs) *genai.Content {
 	c := &genai.Content{Role: genai.RoleModel}
 	if thought != "" {
 		c.Parts = append(c.Parts, &genai.Part{Text: thought, Thought: true})
@@ -324,19 +375,9 @@ func assembleContent(thought, text string, calls []ai.ToolCall) *genai.Content {
 	if text != "" {
 		c.Parts = append(c.Parts, &genai.Part{Text: text})
 	}
-	seen := make(map[string]bool, len(calls))
 	for _, tc := range calls {
-		id := tc.ID
-		// Two calls under one id cannot be told apart either.
-		if id == "" || seen[id] {
-			// vLLM's gemma parser has been seen to omit ids; ADK pairs the
-			// response by id and AG-UI needs toolCallIds unique across the
-			// run, so mint a random one (a per-turn index would repeat).
-			id = "call_" + uuid.NewString()
-		}
-		seen[id] = true
 		c.Parts = append(c.Parts, &genai.Part{FunctionCall: &genai.FunctionCall{
-			ID:   id,
+			ID:   ids.take(tc.ID),
 			Name: tc.Function.Name,
 			Args: parseArgs(tc.Function.Arguments),
 		}})
