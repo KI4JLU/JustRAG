@@ -56,3 +56,15 @@ func TestReplaySnapshotRestoresOpenProtocolState(t *testing.T) {
 		"openToolCallIds": []string{"args-open", "args-ended"}, "openToolArgs": []string{"args-open"},
 	}, state.Snapshot("running", "", false).Snapshot)
 }
+
+func TestCompactionSnapshot(t *testing.T) {
+	s := ReplayState{}
+	s.Track(events.NewCustomEvent(ContextStartedEvent))
+	if s.Snapshot("running", "", false).Snapshot.(map[string]any)["contextCompacting"] != true {
+		t.Fatal("missing live compaction")
+	}
+	s.Track(events.NewCustomEvent(ContextFinishedEvent))
+	if _, ok := s.Snapshot("running", "", false).Snapshot.(map[string]any)["contextCompacting"]; ok {
+		t.Fatal("finished compaction still active")
+	}
+}

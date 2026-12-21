@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"google.golang.org/adk/v2/session"
+	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/toolconfirmation"
 	"google.golang.org/adk/v2/workflow"
@@ -126,7 +126,17 @@ func eventDetail(kind string, details map[string]any) protocolEvent {
 	return protocolEvent{Type: kind, Details: details}
 }
 
-func protocolModel(ev *session.Event) protocolEvent {
+// protocolRowsSQL selects only the compaction count from the stored action
+// and its metadata. The summary text is not part of the admin event.
+type protocolADKEvent struct {
+	model.LLMResponse
+	Author     string `json:"author"`
+	Compaction *struct {
+		Messages *int `json:"messages"`
+	} `json:"compaction"`
+}
+
+func protocolModelDetails(ev *protocolADKEvent) map[string]any {
 	details := map[string]any{}
 	if ev.ModelVersion != "" {
 		details["model"] = truncateRunes(ev.ModelVersion, 256)
@@ -136,7 +146,7 @@ func protocolModel(ev *session.Event) protocolEvent {
 		details["cached_tokens"] = u.CachedContentTokenCount
 		details["completion_tokens"] = u.CandidatesTokenCount
 	}
-	return eventDetail("span.model_request_end", details)
+	return details
 }
 
 func protocolToolUse(fc *genai.FunctionCall) (protocolEvent, bool) {
@@ -196,10 +206,17 @@ func protocolToolResult(fr *genai.FunctionResponse) (protocolEvent, bool) {
 	}), true
 }
 
-func projectProtocol(ev *session.Event, autoApproved []string) []protocolEvent {
+func projectProtocol(ev *protocolADKEvent, autoApproved []string) []protocolEvent {
+	if c := ev.Compaction; c != nil {
+		details := protocolModelDetails(ev)
+		if c.Messages != nil {
+			details["summarized_messages"] = *c.Messages
+		}
+		return []protocolEvent{eventDetail(contextCompactionType, details)}
+	}
 	var out []protocolEvent
 	if ev.ModelVersion != "" || ev.UsageMetadata != nil || ev.FinishReason != "" {
-		out = append(out, protocolModel(ev))
+		out = append(out, eventDetail("span.model_request_end", protocolModelDetails(ev)))
 	}
 	if ev.Content == nil {
 		return out

@@ -14,7 +14,9 @@ import (
 )
 
 func TestAgentRateLimits(t *testing.T) {
-	require.Equal(t, "agentChatChain", routeChains(t)["POST /api/agents/{agentId}/agui/chat"])
+	chains := routeChains(t)
+	require.Equal(t, "AgentGenerateChain", chains["POST /api/chats/{id}/context/compact"])
+	require.Equal(t, "agentChatChain", chains["POST /api/agents/{agentId}/agui/chat"])
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })

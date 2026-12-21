@@ -10,14 +10,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"google.golang.org/adk/v2/session"
 
 	"github.com/justrag/go-backend/internal/agui"
 )
 
 // Model identity on new responses, and the final provider metadata on older rows,
 // distinguish model requests from synthetic ADK tool and workflow events.
-const protocolModelFilter = "(body ? 'modelVersion' OR body ? 'usageMetadata' OR body ? 'finishReason')"
+const protocolCompactionFilter = `body @> '{"actions":{"compaction":{}}}'::jsonb`
+const protocolModelMetadata = "(body ? 'modelVersion' OR body ? 'usageMetadata' OR body ? 'finishReason')"
+const protocolModelFilter = protocolModelMetadata + " AND NOT (" + protocolCompactionFilter + ")"
 const protocolActor = "COALESCE(NULLIF(left(body->'customMetadata'->>'harness_agent_id', 100), ''), $4::text)"
 
 func (s *PGStore) readProtocol(ctx context.Context, user, chat string, cursor protocolCursor, limit int) (protocolPage, error) {
@@ -72,14 +73,16 @@ const protocolRowsSQL = `SELECT ts,source,id,actor,detail,call_ids FROM (
     SELECT ts,0 AS source,id,` + protocolActor + ` AS actor,
         jsonb_build_object('content',body->'content','author',body->'author',
             'modelVersion',body->'modelVersion','usageMetadata',body->'usageMetadata',
-            'finishReason',body->'finishReason') AS detail, grants.call_ids
+            'finishReason',body->'finishReason',
+            'compaction',CASE WHEN ` + protocolCompactionFilter + ` THEN
+                jsonb_build_object('messages',body #> '{customMetadata,justrag.contextCounts,messages}') END) AS detail, grants.call_ids
     FROM adk_events
     LEFT JOIN (SELECT agent_state->>'runId' AS run_id, agent_state->'autoApprovedToolCallIds' AS call_ids
         FROM chat_turns WHERE user_id=$2::text::uuid AND chat_id=$3::text::uuid AND agent_state ? 'autoApprovedToolCallIds'
     ) grants ON grants.run_id=body->'customMetadata'->>'justrag.detachedRunId'
     WHERE app_name=$1 AND user_id=$2 AND session_id=$3
         AND (ts,0,id) >= ($5,$6,$7)
-        AND (body ? 'content' OR ` + protocolModelFilter + `)
+        AND (body ? 'content' OR ` + protocolModelMetadata + ` OR ` + protocolCompactionFilter + `)
     UNION ALL
     SELECT finished_at,1,id::text,$4,
         jsonb_strip_nulls(jsonb_build_object('status',status,'reason',reason,
@@ -147,7 +150,7 @@ func (r protocolRow) project() ([]protocolEvent, error) {
 		}
 		return []protocolEvent{eventDetail("session.turn_end", details)}, nil
 	}
-	var ev session.Event
+	var ev protocolADKEvent
 	if err := json.Unmarshal(r.Body, &ev); err != nil {
 		return nil, fmt.Errorf("read ADK event: %w", err)
 	}

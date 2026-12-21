@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/adk/v2/platform"
 	"google.golang.org/adk/v2/session"
+
+	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
 // PGSessionService is a session.Service on our own Postgres pool (pgx), with
@@ -23,8 +25,12 @@ import (
 // state shared across sessions, temp: state never persisted, optimistic
 // staleness check on append.
 type PGSessionService struct {
-	pool    *pgxpool.Pool
-	history SessionHistory
+	pool interface {
+		pgxutil.Querier
+		Begin(context.Context) (pgx.Tx, error)
+	}
+	fullHistory bool
+	history     SessionHistory
 }
 
 // NewPGSessionService returns a session service on pool.
@@ -135,7 +141,7 @@ func (s *PGSessionService) loadEvents(ctx context.Context, req *session.GetReque
 		q += ` AND (jsonb_path_query_array(e.body, '$.content.parts[*].functionCall.id') ?| $4::text[]
 			OR jsonb_path_query_array(e.body, '$.content.parts[*].functionResponse.id') ?| $4::text[])`
 		args = append(args, lookup)
-	case run.id != "":
+	case run.id != "" && !s.fullHistory:
 		const runTag = `body->'customMetadata'->>'` + sessionRunMetadata + `'`
 		q += ` AND (e.` + runTag + ` IN ($4, NULLIF($5, ''))`
 		args = append(args, run.id, run.parent)
@@ -287,10 +293,12 @@ func (s *PGSessionService) AppendEvent(ctx context.Context, cur session.Session,
 		return fmt.Errorf("unexpected session type %T", cur)
 	}
 	ev = tagSessionEvent(ctx, ev)
-	sess.appendEvent(ev)
+	sess.appendMu.Lock()
+	defer sess.appendMu.Unlock()
+	liveEvent := ev
 	ev = trimTempDelta(ev)
 
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var (
 			stateRaw []byte
 			updated  time.Time
@@ -338,9 +346,12 @@ func (s *PGSessionService) AppendEvent(ctx context.Context, cur session.Session,
 			sess.appName, sess.userID, sess.id, stateBody, ev.Timestamp); err != nil {
 			return fmt.Errorf("update session: %w", err)
 		}
-		sess.setUpdated(ev.Timestamp)
 		return nil
 	})
+	if err == nil {
+		sess.appendEvent(liveEvent)
+	}
+	return err
 }
 
 type querier interface {
@@ -467,6 +478,7 @@ func trimTempDelta(ev *session.Event) *session.Event {
 type pgSession struct {
 	appName, userID, id string
 
+	appendMu  sync.Mutex
 	mu        sync.RWMutex
 	events    []*session.Event
 	state     map[string]any
@@ -498,12 +510,6 @@ func (s *pgSession) LastUpdateTime() time.Time {
 	return s.updatedAt
 }
 
-func (s *pgSession) setUpdated(t time.Time) {
-	s.mu.Lock()
-	s.updatedAt = t
-	s.mu.Unlock()
-}
-
 func (s *pgSession) appendEvent(ev *session.Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -512,6 +518,7 @@ func (s *pgSession) appendEvent(ev *session.Event) {
 	}
 	maps.Copy(s.state, ev.Actions.StateDelta)
 	s.events = append(s.events, trimTempDelta(ev))
+	s.updatedAt = ev.Timestamp
 }
 
 type pgEvents []*session.Event
