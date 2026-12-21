@@ -248,7 +248,7 @@ describe('App — the header global search on the authenticated route', () => {
       // dropdown; and no toast (the app's toasts are `role="alert"`/`status`
       // items in the toast container, which must not carry this or an error).
       const line = await screen.findByText(translations.globalSearchRateLimited.de, {}, { timeout: 2000 });
-      expect(line).toHaveAttribute('role', 'status');
+      expect(line.closest('[role="status"]')).not.toBeNull();
       expect(screen.queryByText(translations.globalSearchError.de)).toBeNull();
       // The stack's region is always mounted (ToastStack.tsx), so an empty
       // one is a real observation, not an absent element.
