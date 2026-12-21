@@ -14,7 +14,6 @@ const themeMock = { t: tMock };
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 vi.mock('../../hooks/useReducedMotion', () => ({ useReducedMotion: () => true, getMotionProps: () => ({}) }));
 vi.mock('./AdminAgentMetricsCard', () => ({ default: () => null }));
-vi.mock('./AdminMCPSection', () => ({ default: () => null }));
 vi.mock('framer-motion', () => ({
     motion: { div: ({ children, ...rest }: { children?: React.ReactNode } & Record<string, unknown>) => <div className={rest.className as string}>{children}</div> },
 }));

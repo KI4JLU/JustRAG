@@ -99,7 +99,7 @@ describe('AdminUI → where each section keeps its actions', () => {
     it.each([
         ['site', 'adminTabSettings', 'saveSettings'],
         ['search', 'adminTabSearch', 'saveSearchProviders'],
-        ['agent', 'adminTabAgents', 'saveSettings'],
+        ['agent', 'adminTabAgentsLegacy', 'saveSettings'],
     ] as const)('puts %s Speichern in the footer, and nowhere else', async (section, label, save) => {
         render(<AdminHarness userRole="superadmin" section={section} />);
         expect(footer().getByRole('button', { name: save })).toBeInTheDocument();
