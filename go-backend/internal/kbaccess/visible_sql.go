@@ -69,23 +69,32 @@ import "github.com/justrag/go-backend/internal/auth"
 // isolation. The caller's own lists (home, shared-with-me, sidebar) are not
 // built on it: they select by membership (internal/kb memberKBPredicate).
 // The global search is, so it finds those topics for them.
-const VisibleKBsCTE = `
+const VisibleKBsCTE = visibleKBsSelect + `
+		CROSS JOIN (SELECT $2::text AS role) caller
+		WHERE ($3::uuid IS NULL OR kb.id = $3::uuid)
+	)`
+
+// UserVisibleKBsCTE resolves the same roles using the user's current system
+// role in Postgres. $1 is the user ID. Consumers join or filter by KB ID.
+const UserVisibleKBsCTE = visibleKBsSelect + `
+		JOIN users caller ON caller.id = $1::uuid
+	)`
+
+const visibleKBsSelect = `
 	visible_kbs AS (
 		SELECT kb.id, kb.name, kb.description, kb.header_text, kb.visibility,
 		       kb.viewer_see_sources, kb.editor_see_sources,
 		       kb.is_published, COALESCE(m.joined_public, false) AS joined_public,
 		       CASE
-		         WHEN $2 = '` + auth.RoleSuperAdmin + `' THEN '` + RoleOwner + `'
-		         WHEN $2 = '` + auth.RoleAdmin + `' AND (kb.visibility = 'public' OR ` + SharedSQL + `) THEN
+		         WHEN caller.role = '` + auth.RoleSuperAdmin + `' THEN '` + RoleOwner + `'
+		         WHEN caller.role = '` + auth.RoleAdmin + `' AND (kb.visibility = 'public' OR ` + SharedSQL + `) THEN
 		           CASE WHEN m.role = '` + RoleOwner + `' THEN '` + RoleOwner + `' ELSE '` + RoleAdmin + `' END
 		         WHEN m.role IN ('` + RoleView + `', '` + RoleEdit + `', '` +
 	RoleAdmin + `', '` + RoleOwner + `') THEN m.role
 		         WHEN kb.visibility = 'public' AND kb.is_published THEN '` + RoleView + `'
 		       END AS role
 		FROM knowledge_bases kb
-		LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid AND ` + activeMember + `
-		WHERE ($3::uuid IS NULL OR kb.id = $3::uuid)
-	)`
+		LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid AND ` + activeMember
 
 // SeeSourcesSQL is the SQL mirror of CapabilitiesFor(kb, role).SeeSources
 // over a visible_kbs row (VisibleKBsCTE) aliased alias: a boolean expression

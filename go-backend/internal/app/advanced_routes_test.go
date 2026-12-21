@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -92,7 +93,8 @@ func TestAdvancedSurfaceIsOnKbAdvancedChain(t *testing.T) {
 // non-test sources, not only the rc.<chain>(...) shape routeChains reads.
 func TestNoAgentTeamRoutes(t *testing.T) {
 	agentRoute := regexp.MustCompile(`"(?:[A-Z]+ )?/api/(?:agents|agent-teams|kb/\{id\}/(?:agents|teams))(?:/[^"]*)?"`)
-	assertNoRouteLiteral(t, agentRoute, "the agents and teams routes were removed")
+	assertNoRouteLiteral(t, agentRoute, "the user-created agents and teams routes were removed",
+		`"GET /api/agents"`, `"GET /api/agents/{agentId}/chats"`, `"POST /api/agents/{agentId}/agui/chat"`)
 	// Self-check: the pattern still catches the forms it guards against.
 	for _, s := range []string{`"GET /api/agents"`, `"/api/agent-teams/"`, `"DELETE /api/kb/{id}/teams/{teamId}"`, `"POST /api/kb/{id}/agents"`} {
 		if !agentRoute.MatchString(s) {
@@ -121,7 +123,7 @@ func TestNoWorkspaceRoutes(t *testing.T) {
 
 // assertNoRouteLiteral fails for every match of pattern in the package's
 // non-test Go sources.
-func assertNoRouteLiteral(t *testing.T, pattern *regexp.Regexp, why string) {
+func assertNoRouteLiteral(t *testing.T, pattern *regexp.Regexp, why string, allowed ...string) {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -138,7 +140,9 @@ func assertNoRouteLiteral(t *testing.T, pattern *regexp.Regexp, why string) {
 		}
 		scanned++
 		for _, m := range pattern.FindAllString(string(src), -1) {
-			t.Errorf("%s registers %s — %s", f, m, why)
+			if !slices.Contains(allowed, m) {
+				t.Errorf("%s registers %s — %s", f, m, why)
+			}
 		}
 	}
 	if scanned == 0 {
