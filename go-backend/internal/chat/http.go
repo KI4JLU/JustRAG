@@ -18,6 +18,7 @@ import (
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatattach"
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
@@ -1022,6 +1023,14 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 
 	row, err := h.store.BranchChat(r.Context(), chatID, messageID, user.ID)
 	if err != nil {
+		if errors.Is(err, chatturn.ErrAccessDenied) {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusForbidden, "knowledge base access required")
+			return
+		}
+		if errors.Is(err, errAgentBranchBusy) {
+			httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusConflict, "agent_branch_busy", "settle the active agent turn or approval before branching")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 			return
@@ -1057,6 +1066,11 @@ func (h *Handler) branchAllowed(w http.ResponseWriter, r *http.Request, chatID s
 	}
 	if parent.KbID == "" {
 		// Not a KB chat: the store refuses it with the same 404.
+		return true
+	}
+	if parent.Type == "agent" {
+		// An agent chat only reads its topic, so read access is enough, as for
+		// its turns. The store checks it under the chat's row lock.
 		return true
 	}
 	var (

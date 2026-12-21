@@ -123,6 +123,10 @@ func (h *AgentChatHandler) SendAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	reader, searcher := h.forKB(ctx, kbID)
 	props := agentChatPropsOf(&in)
+	if err := props.readMessageAnchor(&in); err != nil {
+		writeAsyncAgentError(ctx, w, err)
+		return
+	}
 	props.agent = def
 	h.sendAsyncAgentChat(w, r.WithContext(ctx), access, reader, searcher, in, props)
 }
@@ -157,4 +161,24 @@ func (h *AgentChatHandler) agentResource(ctx context.Context, userID, agentID st
 		return "", errAgentKBMismatch
 	}
 	return kbID, nil
+}
+
+func (p *agentChatProps) readMessageAnchor(in *types.RunAgentInput) error {
+	fp, _ := in.ForwardedProps.(map[string]any)
+	for key, dst := range map[string]*string{"parentId": &p.parentID, "regenerateOfMessageId": &p.regenerateID} {
+		value, ok := fp[key]
+		if !ok {
+			continue
+		}
+		raw, _ := value.(string)
+		id, err := uuid.Parse(raw)
+		if err != nil || in.ThreadID == "" || len(in.Resume) != 0 {
+			return &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_message_anchor"}
+		}
+		*dst = id.String()
+	}
+	if p.regenerateID != "" && (p.parentID != "" || len(in.Messages) != 0 || fp["attachmentIds"] != nil) {
+		return &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_message_anchor"}
+	}
+	return nil
 }
