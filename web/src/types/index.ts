@@ -12,6 +12,9 @@ export interface MessageSource {
     // A web page the agent read (web_search / web_fetch): its address.
     // fileName holds the page title, createdAt the fetch time; no fileId.
     url?: string;
+    // The topic an agent chat's kb_search found it in (Atlas#357): its
+    // preview and download follow that topic's rights.
+    kbId?: string;
     // Freshness (Wave-3 Task 5/6): the underlying file's created_at, and — RSS
     // origins only — its published_at. Both omitted on the wire when unset:
     // old messages predate this enrichment, and non-RSS files have no
@@ -159,6 +162,8 @@ export interface TrajectoryEvent {
     policy_rule?: number;
     /** An answer-time tool call's argument preview (agent_tool_call). */
     args?: string;
+    /** The topic ids a recommend_topic call recommends: join buttons above the composer. */
+    topics?: string[];
     /** An agent chat tool call's id (agent_tool_call and its result): the
      *  step row shows the call's approval by it. */
     tool_call_id?: string;
@@ -653,6 +658,15 @@ export interface TabularFileDetail {
     tables: TabularTable[];
 }
 
+/** One topic of an agent chat (PUT/DELETE /api/chats/{id}/topics/{kbId}). */
+export interface ChatTopic {
+    kbId: string;
+    /** Picked by the user in the composer, or searched by the agent. */
+    addedBy: 'user' | 'agent';
+    /** The user stopped using it: still listed, no longer preferred. */
+    stopped?: boolean;
+}
+
 export interface ChatEntry {
     turn?: ChatTurnSummary | null;
     unread?: boolean;
@@ -665,6 +679,8 @@ export interface ChatEntry {
     title: string;
     agentId?: string;
     agentName?: string;
+    /** An agent chat's topics (Atlas#357), in the order they were added. */
+    topics?: ChatTopic[];
     canSend?: boolean;
     sendDisabledReason?: 'agent_unavailable' | 'step_limit_reached';
     // Research reports are library files since migration 0133; the worker

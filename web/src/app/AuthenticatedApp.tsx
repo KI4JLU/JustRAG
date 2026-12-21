@@ -61,6 +61,7 @@ import { VersionDialogs } from '../components/files/VersionDialogs';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
 import { ChatLoadingStage, ChatLoadingStatus } from '../components/chat/ChatTranscriptSkeleton';
 import { useChatAgent } from '../hooks/useChatAgent';
+import { AgentComposerSourcesProvider, type AgentComposerSources } from '../contexts/AgentComposerSourcesContext';
 import { AgentChatView } from '../components/chat/AgentChatView';
 import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
@@ -508,6 +509,10 @@ function AuthenticatedAppInner() {
 
   const joinedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
   const topics = useMemo(() => new Map([...kbMgmt.kbs, ...kbMgmt.globalKbs].map(kb => [kb.id, kb])), [kbMgmt.kbs, kbMgmt.globalKbs]);
+  const agentId = agent?.id;
+  const composerSources = useMemo<AgentComposerSources | null>(() => (agentId ? {
+    agentId, topics, topicsStatus: kbMgmt.kbsStatus, reloadTopics: kbMgmt.fetchKBs,
+  } : null), [agentId, topics, kbMgmt.kbsStatus, kbMgmt.fetchKBs]);
   const sectionOf = useMemo<ChatHistoryHost['sectionOf']>(() => {
     const ids = new Set(joinedKey.split(','));
     return c => topicSection({
@@ -689,7 +694,7 @@ function AuthenticatedAppInner() {
     main = <ChatCopyRoute route={route} />;
   } else if (onAgent) {
     main = visibleAgent ? <AgentChatView key={agentViewKey} draftStore={draftStore} agent={visibleAgent} entry={agentEntry} topics={topics} onNewChat={agent ? hostActions.newChat : undefined}
-      topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} onJoinTopic={kbMgmt.joinTopic} refreshTopic={kbMgmt.refreshKb} resolveTopic={kbMgmt.resolveKbForRoute}
+      topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} onJoinTopic={kbMgmt.joinTopic} refreshTopic={kbMgmt.refreshKb}
       // A branch is shown by the view that made it (same key), so the turn it then starts keeps its stream.
       onBranch={(entry, open) => {
         // No turn is admitted for a plain fork: the branch joins the history here.
@@ -782,6 +787,7 @@ function AuthenticatedAppInner() {
     <AppNavProvider value={appNav}>
       <ComposerDraftsProvider value={draftStore}>
       <KbSearchProvider value={kbSearch}>
+      <AgentComposerSourcesProvider value={composerSources}>
         <ChatLoadingStatus loading={onTopic && openingChat} />
         <ChatHistoryStore
           host={chatHistory}
@@ -829,6 +835,7 @@ function AuthenticatedAppInner() {
           onClose={joinGlossary.close}
           onOpen={joinGlossary.open}
         />
+      </AgentComposerSourcesProvider>
       </KbSearchProvider>
       </ComposerDraftsProvider>
     </AppNavProvider>

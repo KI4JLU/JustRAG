@@ -1,3 +1,4 @@
+import type { CitedSource } from '../../utils/sourceDisplay';
 import { useState, useCallback, useEffect, useEffectEvent, useMemo, useRef, type ComponentProps, type ReactNode } from 'react';
 import { AppShellSidePanel, Badge, usePersistedWidth } from '@ki4jlu/design-system';
 import { FileText, Files, Quote } from 'lucide-react';
@@ -9,6 +10,7 @@ import { AnswerFilePanel } from './AnswerFilePanel';
 import { SourcePanelContext, type SourcePanelApi, type SourcePanelTarget } from '../../contexts/SourcePanelContext';
 import { IS_APPLE } from '../../utils/searchShortcut';
 import { STORAGE_NAMESPACE } from '../../hooks/useStoredFlag';
+import type { ChatSidePanelState } from '../../hooks/chatViewState';
 import type { FileEntry, Message, MessageAttachment } from '../../types';
 import { CitationsPanel } from '../sources/CitationsPanel';
 import { SourcePanel } from '../sources/SourcePanel';
@@ -42,6 +44,17 @@ export interface ChatPanelEntry {
 }
 
 interface ChatContentPanelProps {
+  /** The chat on screen: its side panel is kept with the chat and comes back as it was left. Null for a new chat. */
+  chatId?: string | null;
+  /** The chat's saved panel (`useChatViewState`): null until read, false when the chat has none. */
+  savedPanel?: ChatSidePanelState | false | null;
+  /** Saves the chat's panel when the user changes it. */
+  onPanelChange?: (panel: ChatSidePanelState) => void;
+  /**
+   * A message is on its way. A new chat gets its id while its first message is sent: it keeps
+   * the panel it shows. An id that arrives otherwise is another chat being opened.
+   */
+  sending?: boolean;
   extraEntries?: readonly ChatPanelEntry[];
   /** An answer is being written: a file it hands over opens beside the chat. */
   answering?: boolean;
@@ -52,9 +65,12 @@ interface ChatContentPanelProps {
   filesPanel: ReactNode;
   seeCitations: boolean;
   sourceProps: Pick<ComponentProps<typeof SourcePanel>, 'canPreview' | 'canDownload' | 'onPdfOpen' | 'onPreviewSource' | 'onPreviewUserFile' | 'onAskAbout'>;
+  /** A chat whose sources come from several topics: the rights of the shown
+   *  source's own topic, in place of sourceProps' (an agent chat). */
+  sourceRights?: (source: CitedSource) => { canPreview: boolean; canDownload: boolean };
 }
 
-export function ChatContentPanel({ children, messages, transcriptKey, files, filesPanel, seeCitations, sourceProps, extraEntries, answering = false }: ChatContentPanelProps) {
+export function ChatContentPanel({ chatId = null, savedPanel = null, onPanelChange, sending = false, children, messages, transcriptKey, files, filesPanel, seeCitations, sourceProps, sourceRights, extraEntries, answering = false }: ChatContentPanelProps) {
   const { t } = useTheme();
   // „In Quelle öffnen": one cited source beside the answers, closed again
   // whenever another chat's transcript is loaded.
@@ -62,10 +78,62 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
   const [answerFile, setAnswerFile] = useState<MessageAttachment | null>(null);
   // The chat's side panel (set up below): whether it is shown, its open
   // tabs in strip order, and the shown one.
+  // Each chat keeps how it was left, on the server (useChatViewState): shown or not, maximised, its
+  // open tabs. Another chat starts closed until its own is read; a new chat that was just saved
+  // keeps what it shows and saves it as its own.
   const [sidePanelOpen, setSidePanelOpen] = useState(false);
   const [sidePanelMaximized, setSidePanelMaximized] = useState(false);
   const [sideTabs, setSideTabs] = useState<string[]>([]);
   const [activeSideTab, setActiveSideTab] = useState<string | null>(null);
+  const [panelChat, setPanelChat] = useState(chatId);
+  // The chat whose saved panel is on screen (or was taken over from the new chat): until then nothing is saved.
+  const [appliedFor, setAppliedFor] = useState<string | null>(null);
+  if (panelChat !== chatId) {
+    setPanelChat(chatId);
+    if (panelChat === null && sending) setAppliedFor(chatId);
+    else {
+      setSidePanelOpen(false);
+      setSidePanelMaximized(false);
+      setSideTabs([]);
+      setActiveSideTab(null);
+      setSourcePanelTarget(null);
+      setAnswerFile(null);
+    }
+  }
+  if (chatId && appliedFor !== chatId && savedPanel !== null && panelChat === chatId) {
+    setAppliedFor(chatId);
+    if (savedPanel) {
+      setSidePanelOpen(savedPanel.open);
+      setSidePanelMaximized(savedPanel.maximized);
+      setSideTabs(savedPanel.tabs);
+      setActiveSideTab(savedPanel.active);
+    }
+  }
+  // A cited source and an answer's file belong to the moment, not to the chat: not kept.
+  const keptTabs = sideTabs.filter(tab => tab !== CITATION_TAB && tab !== ANSWER_FILE_TAB);
+  const keptActive = activeSideTab && keptTabs.includes(activeSideTab) ? activeSideTab : keptTabs[keptTabs.length - 1] ?? null;
+  const panelToSave = JSON.stringify({ open: sidePanelOpen && keptTabs.length > 0, maximized: sidePanelMaximized, tabs: keptTabs, active: keptActive });
+  const lastSaved = useRef<{ chatId: string; panel: string } | null>(null);
+  const savePanel = useEffectEvent((panel: string) => onPanelChange?.(JSON.parse(panel) as ChatSidePanelState));
+  // What the chat had when its panel was applied: showing it again is not a change.
+  const isSaved = useEffectEvent((panel: string) => !!savedPanel && JSON.stringify({
+    open: savedPanel.open && savedPanel.tabs.length > 0, maximized: savedPanel.maximized, tabs: savedPanel.tabs,
+    active: savedPanel.active && savedPanel.tabs.includes(savedPanel.active) ? savedPanel.active : savedPanel.tabs[savedPanel.tabs.length - 1] ?? null,
+  }) === panel);
+  useEffect(() => {
+    if (!chatId || appliedFor !== chatId) return;
+    const before = lastSaved.current;
+    if (before?.chatId === chatId ? before.panel === panelToSave : isSaved(panelToSave)) {
+      lastSaved.current = { chatId, panel: panelToSave };
+      return;
+    }
+    // Debounced: a run of tab clicks is one write.
+    const timer = setTimeout(() => {
+      lastSaved.current = { chatId, panel: panelToSave };
+      savePanel(panelToSave);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [chatId, appliedFor, panelToSave]);
   const [panelTranscriptKey, setPanelTranscriptKey] = useState(transcriptKey);
   if (panelTranscriptKey !== transcriptKey) {
     setPanelTranscriptKey(transcriptKey);
@@ -169,6 +237,7 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
       onPassage={passage => setSourcePanelTarget(prev => prev && { ...prev, passage })}
       onNavigate={setSourcePanelTarget} fileOrigin={sourcePanelFile?.origin} fileType={sourcePanelFile?.type}
       {...sourceProps}
+      {...sourceRights?.(sourcePanelTarget.source)}
     />
   );
   return (

@@ -6,9 +6,10 @@ import { useTheme } from '../../contexts/ThemeContext';
 /**
  * Above the composer of an agent chat whose topic is a published public topic
  * the caller has not joined (kbRequiresJoin): the chat goes on, `agent` only
- * cannot search or cite the topic until they join.
+ * cannot search or cite the topic until they join. `name` names it, for a
+ * chat with several topics.
  */
-export function TopicNotJoinedNotice({ agent, onJoin }: { agent: string; onJoin: () => Promise<unknown> }) {
+export function TopicNotJoinedNotice({ agent, name, onJoin }: { agent: string; name?: string; onJoin: () => Promise<unknown> }) {
   const { t } = useTheme();
   const [joining, setJoining] = useState(false);
   const join = async () => {
@@ -21,7 +22,7 @@ export function TopicNotJoinedNotice({ agent, onJoin }: { agent: string; onJoin:
   };
   return (
     <Alert tone="info" layout="row" icon={<Lock />} live="polite" className="mb-3">
-      <AlertDescription>{t('topicNotJoined').replace('{agent}', agent)}</AlertDescription>
+      <AlertDescription>{(name ? t('topicNotJoinedNamed').replace('{name}', name) : t('topicNotJoined')).replaceAll('{agent}', agent)}</AlertDescription>
       <AlertAction>
         <Button size="sm" onClick={() => void join()} disabled={joining}>
           {joining && <Loader2 className="animate-spin" aria-hidden="true" />}

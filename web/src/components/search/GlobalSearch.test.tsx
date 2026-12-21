@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import { Button } from '@ki4jlu/design-system';
 import { GlobalSearch, type GlobalSearchProps, type SearchDefaultGroup } from './GlobalSearch';
+import { AgentComposerSourcesProvider } from '../../contexts/AgentComposerSourcesContext';
 import { translations } from '../../i18n/translations';
 import type { SearchResponse } from '../../types';
 
@@ -25,6 +26,8 @@ import type { SearchResponse } from '../../types';
  * ------------------------------------------------------------------------- */
 
 vi.mock('axios');
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', role: 'user' } }) }));
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }) }));
 const mockedGet = vi.mocked(axios, true).get;
 
 type Key = keyof typeof translations;
@@ -52,18 +55,22 @@ function deferred<T>() {
 }
 
 /** The real consumer shape: the caller holds the text, as AppChrome does. */
+const composerSources = { agentId: 'atlas', topics: new Map(), topicsStatus: 'loaded' as const, reloadTopics: async () => true };
+
 function Harness(props: Partial<GlobalSearchProps>) {
   const [query, setQuery] = useState('');
   return (
-    <GlobalSearch
-      query={query}
-      onQueryChange={setQuery}
-      onOpenTopic={vi.fn()}
-      onOpenSource={vi.fn()}
-      onOpenChat={vi.fn()}
-      onOpenMessage={vi.fn()}
-      {...props}
-    />
+    <AgentComposerSourcesProvider value={composerSources}>
+      <GlobalSearch
+        query={query}
+        onQueryChange={setQuery}
+        onOpenTopic={vi.fn()}
+        onOpenSource={vi.fn()}
+        onOpenChat={vi.fn()}
+        onOpenMessage={vi.fn()}
+        {...props}
+      />
+    </AgentComposerSourcesProvider>
   );
 }
 
@@ -243,7 +250,9 @@ describe('GlobalSearch', () => {
   /* The chrome is rebuilt after the Discover row, so a FRESH instance can
      hold text it never searched for. ↓ must then fetch rather than open onto
      an empty list. ORACLE: the request log and the options in the DOM. */
-  it('searches for remembered text when ↓ opens a freshly mounted field', async () => {
+  // The palette keeps its text when closed; reopened, it shows that text's results at once
+  // instead of the bare field.
+  it('searches for remembered text as soon as a freshly mounted field takes focus', async () => {
     mockedGet.mockResolvedValueOnce(response({ topics: [TOPIC] }));
     function Remembered() {
       const [query, setQuery] = useState('Prüf');
@@ -254,8 +263,6 @@ describe('GlobalSearch', () => {
     }
     render(<Remembered />);
     field().focus();
-    expect(searchCalls()).toHaveLength(0);
-    await userEvent.keyboard('{ArrowDown}');
     expect(await screen.findByRole('option', { name: /^Prüfungsordnungen/ })).toBeInTheDocument();
     expect(searchCalls()).toHaveLength(1);
     expect(document.activeElement).toBe(field());
@@ -396,5 +403,43 @@ describe('GlobalSearch canOpenSource', () => {
     await userEvent.type(field(), 'PO-');
     const listbox = await screen.findByRole('listbox');
     expect(within(listbox).getAllByRole('option', { name: /\.pdf/ })).toHaveLength(2);
+  });
+
+  // ORACLE: the user's request — Tab switches the field to an agent composer with the same text
+  // and back; only Enter sends. With the agent switched off (admin setting; AppChrome then passes
+  // no `onAskAgent`) Tab is the browser's again.
+  it('switches to an agent composer on Tab, back on Tab, and sends only on Enter', async () => {
+    const ask = vi.fn();
+    const { unmount } = render(<Harness onAskAgent={ask} />);
+    await userEvent.type(field(), 'Was gilt');
+    await userEvent.keyboard('{Tab}');
+    const composer = screen.getByRole('textbox', { name: 'Atlas fragen' });
+    expect(composer).toHaveValue('Was gilt');
+    expect(document.activeElement).toBe(composer);
+    expect(ask).not.toHaveBeenCalled();
+
+    await userEvent.type(composer, ' für Fristen?');
+    await userEvent.keyboard('{Tab}');
+    expect(field()).toHaveValue('Was gilt für Fristen?');
+    expect(document.activeElement).toBe(field());
+
+    await userEvent.keyboard('{Tab}');
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(ask).toHaveBeenCalledWith({ text: 'Was gilt für Fristen?', attachments: [], topicIds: [] }));
+    unmount();
+
+    render(<><Harness /><Button>danach</Button></>);
+    await userEvent.type(field(), 'Was gilt für Fristen?');
+    await userEvent.keyboard('{Tab}');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'danach' }));
+  });
+
+  it('keeps the defaults open while the text is too short to search', async () => {
+    const groups: SearchDefaultGroup[] = [{ heading: 'Navigation', items: [{ id: 'my', label: 'Mein Wissen', icon: null, onSelect: vi.fn() }] }];
+    render(<Harness defaultGroups={groups} />);
+    await userEvent.type(field(), 'KI');
+    expect(field()).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('option', { name: 'Mein Wissen' })).toBeInTheDocument();
+    expect(searchCalls()).toHaveLength(0);
   });
 });

@@ -1,12 +1,12 @@
 import { createElement, useMemo, useState, type ReactNode } from 'react';
-import { Bot, CircleCheck, CircleStop, FileText, Library, Lock, Shapes, SquareSlash, Users } from 'lucide-react';
+import { Bot, CircleCheck, CircleStop, Crown, Eye, Library, Pencil, Shapes, Shield, SquareSlash } from 'lucide-react';
 import {
-  Badge, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, SidebarCard, SidebarCardList, SidebarPanel, SidebarSection, Stack, type SidebarItemStatus,
+  Badge, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, SidebarCard, SidebarCardList, SidebarPanel, SidebarSection, Stack, Tooltip, TooltipContent, TooltipTrigger, type SidebarItemStatus,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useFilePanel } from '../../contexts/FilePanelContext';
-import type { KnowledgeBase, Message, MessageAttachment } from '../../types';
+import type { KbRole, KnowledgeBase, Message, MessageAttachment } from '../../types';
 import { previewKindOf } from '../../utils/previewKind';
 import { userErrorMessage } from '../../utils/userErrors';
 import { toolNoun } from '../agentSteps/buildSteps';
@@ -15,13 +15,21 @@ import { sourceIconFor } from '../sidebar/sourceIconFor';
 import { downloadAnswerFile } from './downloadFile';
 import { chatSkills, chatSubagents, type SubagentState } from './chatCapabilities';
 
+/** One topic of the chat, as the details list it. */
+export interface AgentDetailsTopic {
+  kbId: string;
+  kb?: KnowledgeBase;
+  addedBy: 'user' | 'agent';
+  stopped?: boolean;
+}
+
 export type AgentChatStatus = 'idle' | 'ready' | 'answering' | 'waiting' | 'limit' | 'readOnly';
 
 interface Props {
   status: AgentChatStatus;
   messages: readonly Message[];
-  /** The topic the chat is bound to; `null` while a bound topic cannot be read. */
-  kb?: KnowledgeBase | null;
+  /** The chat's topics (Atlas#357), each with its row when it can be read. */
+  topics?: readonly AgentDetailsTopic[];
   /** A file was opened beside the chat: the card makes room. */
   onFileOpened?: () => void;
 }
@@ -40,6 +48,10 @@ const SUBAGENT_LABEL: Record<SubagentState, string> = {
 const SUBAGENT_GLYPH: Partial<Record<SubagentState, SidebarItemStatus>> = { running: 'running', waiting: 'attention', failed: 'failed' };
 const SUBAGENT_MARK: Partial<Record<SubagentState, typeof CircleCheck>> = { done: CircleCheck, stopped: CircleStop };
 
+// The caller's access to a topic, as in the topic's roles settings; no role of their own reads it.
+const ROLE_ICON: Record<KbRole, typeof Eye> = { owner: Crown, admin: Shield, edit: Pencil, view: Eye };
+const ROLE_LABEL: Record<KbRole, string> = { owner: 'kbRoleOwner', admin: 'kbRoleAdmin', edit: 'kbRoleEdit', view: 'kbRoleView' };
+
 /** The file's type as a glyph (the source lists' icons). */
 function fileIcon(file: MessageAttachment) {
   return createElement(sourceIconFor({ name: file.name, type: file.mime ?? '', origin: '' }), { 'aria-hidden': true });
@@ -54,7 +66,7 @@ function mark(Icon: typeof CircleCheck | undefined, label: string) {
  * The agent chat's details in the frame's card at the top right: what the agent works with (Ressourcen),
  * what it made (Ergebnisse), whom it gave work to (Unteragenten) and which skills it used.
  */
-export function AgentChatDetails({ status, messages, kb, onFileOpened }: Props) {
+export function AgentChatDetails({ status, messages, topics = [], onFileOpened }: Props) {
   const { t } = useTheme();
   const toast = useToast();
   const panel = useFilePanel();
@@ -97,15 +109,20 @@ export function AgentChatDetails({ status, messages, kb, onFileOpened }: Props) 
         indicator={mark(SUBAGENT_MARK[run.state], t(SUBAGENT_LABEL[run.state]))}
         muted={run.state === 'stopped'} />
     ))),
+    // The topic(s) the agent searched; an agent chat is bound to one.
+    // The topics the agent works with in this chat; one it stopped using is left out.
     resources: () => {
-      const scope = kb?.visibility === 'public' || kb?.isGlobal ? t('visibilityPublic') : (kb?.memberCount ?? 1) > 1 ? t('detailsScopeShared') : t('detailsScopePrivate');
-      const access = kb?.myRole === 'owner' ? t('kbRoleOwner') : kb?.myRole === 'admin' ? t('kbRoleAdmin') : kb?.myRole === 'edit' ? t('kbRoleEdit') : t('detailsAccessRead');
-      return section('resources', kb ? 1 : 0, kb && <>
-        <SidebarCard icon={<Library aria-hidden="true" />} title={kb.name} />
-        <SidebarCard icon={<Users aria-hidden="true" />} title={t('detailsScope')} extra={value(scope)} />
-        {kb.fileCount !== undefined && <SidebarCard icon={<FileText aria-hidden="true" />} title={t('detailsDocuments')} extra={value(kb.fileCount)} />}
-        <SidebarCard icon={<Lock aria-hidden="true" />} title={t('detailsAccess')} extra={value(access)} />
-      </>);
+      const used = topics.filter(topic => !topic.stopped);
+      return section('resources', used.length, used.map(topic => {
+        const role = topic.kb?.myRole ?? 'view';
+        const Icon = ROLE_ICON[role];
+        return <SidebarCard key={topic.kbId} icon={<Library aria-hidden="true" />} title={topic.kb?.name ?? t('agentTopicUnknown')}
+          // The access level at the row's end, named on hover and for screen readers.
+          indicator={topic.kb && <Tooltip>
+            <TooltipTrigger asChild><Icon role="img" aria-label={t(ROLE_LABEL[role])} /></TooltipTrigger>
+            <TooltipContent>{t(ROLE_LABEL[role])}</TooltipContent>
+          </Tooltip>} />;
+      }));
     },
     skills: () => section('skills', skills.length, skills.length > 0 && skills.map(skill => (
       <SidebarCard key={skill.name} icon={<SquareSlash aria-hidden="true" />} title={skill.name}

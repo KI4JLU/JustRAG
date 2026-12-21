@@ -83,7 +83,7 @@ export function AppUserMenu() {
                     <LifeBuoy size={16} aria-hidden="true" />
                     {t('help')}
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="w-56">
+                <DropdownMenuSubContent className="min-w-56">
                     {/* The operator's imprint is an external page (imprintUrl),
                         the other three are the app's own legal views. */}
                     <DropdownMenuItem asChild>

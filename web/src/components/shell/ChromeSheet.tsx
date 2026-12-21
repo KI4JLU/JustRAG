@@ -13,12 +13,12 @@ export interface ChromeSheetProps extends ChromeSheetConfig {
  * page's content into it while it is on screen, and renders nothing elsewhere (a wide screen, a
  * story with no frame): the page then shows the same content in its own layout.
  */
-export function ChromeSheet({ label, title, openLabel, closeLabel, icon, wide, children }: ChromeSheetProps) {
+export function ChromeSheet({ label, title, openLabel, closeLabel, icon, wide, open, onOpenChange, children }: ChromeSheetProps) {
   const frame = useContext(ChromeSheetContext);
   const register = frame?.register;
   const config = useMemo<ChromeSheetConfig>(
-    () => ({ label, title, openLabel, closeLabel, icon, wide }),
-    [label, title, openLabel, closeLabel, icon, wide],
+    () => ({ label, title, openLabel, closeLabel, icon, wide, open, onOpenChange }),
+    [label, title, openLabel, closeLabel, icon, wide, open, onOpenChange],
   );
   useEffect(() => {
     register?.(config);

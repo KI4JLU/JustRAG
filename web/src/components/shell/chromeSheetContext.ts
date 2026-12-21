@@ -14,6 +14,12 @@ export interface ChromeSheetConfig {
   icon: ReactNode;
   /** Also on a wide screen, as the card at the top right (the chat's details). Default: phone only. */
   wide?: boolean;
+  /**
+   * The wide card's open state, held by the page (the chat keeps it per chat). Omitted: the frame
+   * holds it. A phone's sheet is always the frame's: it is a pane the user switches to.
+   */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export interface ChromeSheetContextValue {

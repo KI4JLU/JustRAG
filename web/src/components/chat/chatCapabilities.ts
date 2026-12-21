@@ -31,6 +31,12 @@ export function chatSkills(messages: readonly Message[]): SkillUse[] {
   return [...uses].map(([name, count]) => ({ name, count }));
 }
 
+/** Whether the agent searched the chat's topic (a `kb_search` call), its own or a subagent's. */
+export function chatSearchedTopic(messages: readonly Message[]): boolean {
+  return messages.some(message => message.role === 'ai' && (message.trajectory ?? [])
+    .some(event => event.decision === 'agent_tool_call' && event.reason === 'kb_search'));
+}
+
 export type SubagentState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 
 export interface SubagentRun {

@@ -7,7 +7,6 @@ import { createComposerDraftStore } from '../../hooks/composerDraft';
 import type { AgentContextSnapshot, ContextCompaction } from '../../hooks/useAgentContext';
 import { ChatTurnStore } from '../../chatTurns/store';
 import { ChatTurnContext } from '../../chatTurns/context';
-import { setKbPreview, PREVIEW_ROLE_HEADER } from '../../preview/kbPreview';
 import { translations } from '../../i18n/translations';
 import type { ChatEntry, KnowledgeBase, Message } from '../../types';
 import { AgentChatView } from './AgentChatView';
@@ -60,7 +59,7 @@ const onJoinTopic = vi.fn(async () => undefined);
 function mount(chat = entry, topics: ReadonlyMap<string, KnowledgeBase> = new Map(), reloadTopics: () => Promise<boolean> = vi.fn(async () => true)) {
   return render(<ChatTurnContext.Provider value={store}>
     <AgentChatView draftStore={draftStore} agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={topics}
-      topicsStatus="loaded" reloadTopics={reloadTopics} onJoinTopic={onJoinTopic} refreshTopic={refreshTopic} resolveTopic={async () => null} onEntry={vi.fn()} onBranch={vi.fn()} onNewChat={vi.fn()} />
+      topicsStatus="loaded" reloadTopics={reloadTopics} onJoinTopic={onJoinTopic} refreshTopic={refreshTopic} onEntry={vi.fn()} onBranch={vi.fn()} onNewChat={vi.fn()} />
   </ChatTurnContext.Provider>);
 }
 const action = () => screen.getByRole('button', { name: 'Jetzt zusammenfassen' });
@@ -208,18 +207,19 @@ describe('agent chat context', () => {
   // Oracle: kbaccess.StagedReadOnly / kbaccess.RequiresJoin and the copy
   // agreed for them. Only the topic payload differs between the cases.
   it.each([
-    ['offline for a self-joined reader', { myRole: 'view', isPublished: false, chatReadOnly: true }, 'topicWithdrawn'],
+    ['offline for a self-joined reader', { myRole: 'view', isPublished: false, chatReadOnly: true }, 'topicWithdrawnNamed'],
     ['offline for an explicit member', { myRole: 'view', isPublished: false }, null],
-    ['released again since the last message', { myRole: 'view', isPublished: true, republishedAt: '2026-12-08T00:00:00Z' }, 'topicReleasedAgain'],
+    ['released again since the last message', { myRole: 'view', isPublished: true, republishedAt: '2026-12-08T00:00:00Z' }, 'topicReleasedAgainNamed'],
     ['released again before the last message', { myRole: 'view', isPublished: true, republishedAt: '2026-12-01T00:00:00Z' }, null],
-    ['the caller has not joined', { isPublished: true, republishedAt: '2026-12-08T00:00:00Z' }, 'topicNotJoined'],
+    ['the caller has not joined', { isPublished: true, republishedAt: '2026-12-08T00:00:00Z' }, 'topicNotJoinedNamed'],
   ] as const)('a chat on a topic %s', async (_name, overrides, text) => {
     request.mockResolvedValue(Response.json({ ...initial, enabled: false }));
     const kb = { id: 'kb', name: 'Mensa', visibility: 'public', isGlobal: true, ...overrides } as KnowledgeBase;
-    mount({ ...entry, kbId: 'kb' }, new Map([['kb', kb]]));
+    mount({ ...entry, topics: [{ kbId: 'kb', addedBy: 'user' }] }, new Map([['kb', kb]]));
     expect(await screen.findByText('Dritte Nachricht')).toBeVisible();
-    for (const key of ['topicWithdrawn', 'topicReleasedAgain', 'topicNotJoined'] as const) {
-      expect(screen.queryByText(translations[key].de.replace('{agent}', 'Atlas')) !== null, key).toBe(key === text);
+    // Each notice names its topic (a chat can have several).
+    for (const key of ['topicWithdrawnNamed', 'topicReleasedAgainNamed', 'topicNotJoinedNamed'] as const) {
+      expect(screen.queryByText(translations[key].de.replace('{name}', 'Mensa').replaceAll('{agent}', 'Atlas')) !== null, key).toBe(key === text);
     }
     expect(screen.getByRole('textbox')).toBeEnabled();
     expect(refreshTopic.mock.calls).toEqual([['kb', 5000]]);
@@ -230,7 +230,7 @@ describe('agent chat context', () => {
   it('joins an unjoined topic from its notice', async () => {
     request.mockResolvedValue(Response.json({ ...initial, enabled: false }));
     const kb = { id: 'kb', name: 'Mensa', visibility: 'public', isGlobal: true, isPublished: true } as KnowledgeBase;
-    mount({ ...entry, kbId: 'kb' }, new Map([['kb', kb]]));
+    mount({ ...entry, topics: [{ kbId: 'kb', addedBy: 'user' }] }, new Map([['kb', kb]]));
     fireEvent.click(await screen.findByRole('button', { name: translations.joinTopic.de }));
     expect(onJoinTopic).toHaveBeenCalledWith('kb');
   });
@@ -315,27 +315,6 @@ describe('agent chat context', () => {
     expect(screen.queryByText(note)).not.toBeInTheDocument();
   });
 
-  it('scopes delayed context results and manual requests to the attached topic preview', async () => {
-    let finish!: (result: Response) => void;
-    request.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
-      .mockResolvedValueOnce(Response.json({ ...initial, usedPercent: 51 }))
-      .mockResolvedValueOnce(Response.json({ error: 'not_available_in_preview' }, { status: 409 }));
-    const view = mount({ ...entry, kbId: 'topic' });
-    try {
-      act(() => setKbPreview({ kbId: 'topic', role: 'view', ownRole: 'owner' }));
-      await screen.findByRole('button', { name: 'Kontext: 51 % belegt' });
-      await act(async () => finish(Response.json({ ...initial, compactions: [card] })));
-      expect(screen.queryByRole('button', { name: /zusammengefasst/ })).not.toBeInTheDocument();
-      await open();
-      fireEvent.click(action());
-      expect(await screen.findByRole('alert')).toHaveTextContent(translations.agentPreviewUnavailable.de);
-      expect(request.mock.calls.slice(1).map(([, init]) => new Headers(init?.headers).get(PREVIEW_ROLE_HEADER))).toEqual(['view', 'view']);
-    } finally {
-      view.unmount();
-      setKbPreview(null);
-    }
-  });
-
   it('restores the note from a running checkpoint, follows live events and refreshes on settlement', async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     let contextReads = 0;
@@ -382,7 +361,7 @@ describe('agent chat context', () => {
     Element.prototype.scrollIntoView ??= vi.fn(); // cmdk scrolls the active option
     mount(entry, topics, reloadTopics);
     await userEvent.click(screen.getByRole('button', { name: translations.attachFiles.de }));
-    await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: translations.agentTopic.de }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: translations.agentTopic.de }));
     const dialog = await screen.findByRole('dialog');
     expect(reloadTopics).toHaveBeenCalledTimes(1);
     expect(within(dialog).queryByRole('option', { name: 'Mensa' })).toBeNull();
@@ -392,5 +371,23 @@ describe('agent chat context', () => {
     expect(reloadTopics).toHaveBeenCalledTimes(2);
     await act(async () => finish(true));
     expect(within(dialog).getByRole('option', { name: 'Mensa' })).toBeInTheDocument();
+  });
+
+  // Oracle: the join buttons shown. The last answer recommends one topic the
+  // user has not joined and one they have: only the first gets a button, and
+  // it joins that topic.
+  it('offers to join a topic the last answer recommends', async () => {
+    const topics = new Map([
+      ['open', { id: 'open', name: 'Mensa Speiseplan', visibility: 'public', isPublished: true, isGlobal: true } as KnowledgeBase],
+      ['mine', { id: 'mine', name: 'Mensa intern', myRole: 'view' } as KnowledgeBase],
+    ]);
+    answering = [...messages, { id: 'reply', role: 'ai', content: 'Tritt bei.', createdAt: '2026-12-07T10:03:00Z',
+      trajectory: [{ stage: 'decision', decision: 'agent_tool_call', reason: 'recommend_topic', topics: ['open', 'mine'] }] }];
+    mount(entry, topics);
+    const notices = screen.getAllByText(/empfiehlt das Thema/);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toHaveTextContent('Atlas empfiehlt das Thema „Mensa Speiseplan“.');
+    await userEvent.click(screen.getByRole('button', { name: 'Beitreten' }));
+    expect(onJoinTopic).toHaveBeenCalledWith('open');
   });
 });

@@ -155,7 +155,7 @@ const SLOW = { timeout: 15000 };
 // „Thema anhängen" sits in the composer's + menu.
 async function openTopicPicker() {
   await userEvent.click(await screen.findByRole('button', { name: translations.attachFiles.de }, SLOW));
-  await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: translations.agentTopic.de }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: translations.agentTopic.de }));
 }
 
 const heading = (key: keyof typeof translations) =>
@@ -1287,10 +1287,10 @@ describe('Atlas agent chat in the shell', () => {
     const data = JSON.parse(posts[0].body as string);
     expect(data.threadId).toBeUndefined();
     expect(data.messages).toEqual([{ id: expect.any(String), role: 'user', content: 'Was bedeutet das?' }]);
-    expect(data.forwardedProps).toEqual(attach ? { language: 'de', kbId: KB_ID } : { language: 'de' });
+    expect(data.forwardedProps).toEqual(attach ? { language: 'de', topicIds: [KB_ID] } : { language: 'de' });
     if (attach) {
-      expect(await screen.findByText(translations.agentBoundTopic.de.replace('{name}', KB1.name))).toBeVisible();
-      expect(screen.queryByRole('button', { name: translations.agentTopic.de })).toBeNull();
+      // The admitted chat keeps the topic as the user's, a chip in the composer.
+      expect(await screen.findByRole('button', { name: translations.agentTopicStopNamed.de.replace('{name}', KB1.name) })).toBeInTheDocument();
     }
     await userEvent.click(screen.getByText(entry.title, { selector: '[data-testid="history-item-title"] > span' }));
     expect(await screen.findByText(ANSWERS[C9])).toBeVisible();
@@ -1384,7 +1384,7 @@ describe('Atlas agent chat in the shell', () => {
     await userEvent.type(input, '449');
     expect(screen.getAllByRole('option')).toHaveLength(1);
     await userEvent.keyboard('{ArrowDown}{Enter}');
-    expect(await screen.findByText(translations.agentBoundTopic.de.replace('{name}', 'Topic 449'))).toBeVisible();
+    expect(await screen.findByRole('button', { name: translations.agentTopicStopNamed.de.replace('{name}', 'Topic 449') })).toBeInTheDocument();
   });
 
   it('lists both kinds of chat from the paged history and opens a KB-less agent chat by its own URL', async () => {
@@ -1429,31 +1429,26 @@ describe('Atlas agent chat in the shell', () => {
     expect(cancel).toHaveBeenCalledWith('POST');
   });
 
-  it('keeps the draft and recovers the permanent binding after a competing topic attachment', async () => {
-    let bound = false;
+  it('attaches a topic to a saved chat and stops using it from its chip', async () => {
     const other = { ...KB1, id: KB_GONE, name: 'Anderes Thema' };
-    enable(url => {
-      if (url.endsWith('/api/kb')) return [KB1, other];
-      if (url.endsWith(`/api/chats/${C9}`) && bound) return { ...entry, kbId: KB_ID };
-    });
-    const fallback = globalThis.fetch;
-    const post = vi.fn();
-    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
-      if (!url.endsWith('/api/agents/atlas/agui/chat')) return fallback(url, init);
-      post(JSON.parse(String(init?.body)));
-      bound = true;
-      return Promise.resolve(Response.json({ error: 'thread_kb_mismatch' }, { status: 409 }));
-    });
+    enable(url => url.endsWith('/api/kb') ? [KB1, other] : undefined);
+    const request = vi.fn();
+    const answer = (method: string) => async (url: string) => {
+      request(method, url);
+      return { data: { topics: [{ kbId: other.id, addedBy: 'user', ...(method === 'DELETE' && { stopped: true }) }] } };
+    };
+    (axios.put as unknown as Mock).mockImplementation(answer('PUT'));
+    (axios.delete as unknown as Mock).mockImplementation(answer('DELETE'));
     window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
-    const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+    await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
     await openTopicPicker();
     await userEvent.click(await screen.findByRole('option', { name: other.name }));
-    await userEvent.type(input, 'Neue Frage{Enter}');
-    expect(await screen.findByText(translations.agentTopicMismatch.de)).toBeVisible();
-    expect(post).toHaveBeenCalledWith(expect.objectContaining({ threadId: C9, forwardedProps: { kbId: other.id, language: 'de' } }));
-    expect(input).toHaveValue('Neue Frage');
-    expect(await screen.findByText(translations.agentBoundTopic.de.replace('{name}', KB1.name))).toBeVisible();
+    const stop = await screen.findByRole('button', { name: translations.agentTopicStopNamed.de.replace('{name}', other.name) });
+    expect(request).toHaveBeenCalledWith('PUT', expect.stringMatching(new RegExp(`/api/chats/${C9}/topics/${other.id}$`)));
+    await userEvent.click(stop);
+    expect(request).toHaveBeenCalledWith('DELETE', expect.stringMatching(new RegExp(`/api/chats/${C9}/topics/${other.id}$`)));
+    await waitFor(() => expect(screen.queryByRole('button', { name: translations.agentTopicStopNamed.de.replace('{name}', other.name) })).toBeNull());
   });
 
   it('refreshes available topics and keeps the question when the chosen topic disappears', async () => {
@@ -1474,7 +1469,7 @@ describe('Atlas agent chat in the shell', () => {
     expect(await screen.findByText(translations.agentTopicGone.de)).toBeVisible();
     expect(input).toHaveValue('Was nun?');
     await openTopicPicker();
-    expect(await screen.findByRole('option', { name: translations.agentNoTopic.de })).toBeVisible();
+    expect(await screen.findByText(translations.filesNoTopicMatch.de)).toBeVisible();
     expect(screen.queryByRole('option', { name: KB1.name })).toBeNull();
   });
 
