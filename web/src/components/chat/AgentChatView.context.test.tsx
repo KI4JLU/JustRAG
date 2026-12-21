@@ -53,7 +53,7 @@ let store: ChatTurnStore;
 function mount(chat = entry) {
   return render(<ChatTurnContext.Provider value={store}>
     <AgentChatView agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={new Map()}
-      topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} onNewChat={vi.fn()} />
+      topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} onBranch={vi.fn()} onNewChat={vi.fn()} />
   </ChatTurnContext.Provider>);
 }
 const action = () => screen.getByRole('button', { name: 'Jetzt zusammenfassen' });

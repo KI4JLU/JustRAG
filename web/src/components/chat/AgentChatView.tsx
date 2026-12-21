@@ -48,6 +48,8 @@ interface Props {
   resolveTopic: (id: string) => Promise<KnowledgeBase | null>;
   onNewChat?: () => void;
   onEntry: (entry: ChatEntry) => void;
+  /** A branch of this chat was made; the frame shows it in this view. */
+  onBranch: (entry: ChatEntry, open: boolean) => void;
 }
 
 const NO_FILES: FileEntry[] = [];
@@ -83,7 +85,7 @@ function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: {
 }
 
 /** One mounted view owns one chat or one blank draft. Its first admission replaces the draft URL. */
-export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onNewChat }: Props) {
+export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onBranch, onNewChat }: Props) {
   const { t } = useTheme();
   const { user } = useAuth();
   const isAdmin = user.role === 'admin' || user.role === 'superadmin';
@@ -104,23 +106,31 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   }, [kbId, topics, topicsStatus, resolveTopic]);
 
   const mounted = useRef(false);
+  const entryRef = useRef(entry);
+  useEffect(() => { entryRef.current = entry; }, [entry]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const target = useMemo(() => ({
     agentId: agent.id, kbId,
+    // A turn sent into a branch keeps the handlers of the chat it was branched from: the row
+    // says which chat was admitted, and the entry on screen by then is the branch's.
     onAdmitted: (row: ChatEntry) => {
-      if (mounted.current && (!entry || entry.kbId !== row.kbId)) onEntry(entry ? { ...entry, kbId: row.kbId } : { ...row, agentName: agent.name, canSend: true });
+      const shown = entryRef.current;
+      if (!mounted.current || (shown?.id === row.id && shown.kbId === row.kbId)) return;
+      onEntry(shown?.id === row.id ? { ...shown, kbId: row.kbId } : { ...row, type: 'agent', agentId: agent.id, agentName: agent.name, canSend: true });
     },
+    onBranched: (row: ChatEntry, open: boolean) => onBranch({ ...row, type: 'agent', agentId: agent.id, agentName: agent.name, canSend: true }, open && mounted.current),
     onKbUnavailable: () => {
       if (!mounted.current) return;
       setPicked(undefined);
       reloadTopics();
     },
     onKbMismatch: () => {
-      if (entry) void fetchChat(entry.id).then(result => {
+      const shown = entryRef.current;
+      if (shown) void fetchChat(shown.id).then(result => {
         if (mounted.current && result.kind === 'found') onEntry(result.entry);
       });
     },
-  }), [agent.id, agent.name, kbId, entry, onEntry, reloadTopics]);
+  }), [agent.id, agent.name, kbId, onEntry, onBranch, reloadTopics]);
   const chat = useChat({ agent: target, currentKb: kb ?? null, files: NO_FILES, enhance: null,
     reasoningEnabled: false, webSearchEnabled: undefined, reasoningLevel: 'low' });
   const select = useEffectEvent((row: ChatEntry | null) => {
@@ -129,6 +139,15 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   });
   const initialEntry = useRef(entry);
   useEffect(() => { select(initialEntry.current); }, []);
+  // A branch keeps this view and changes its chat. Going back to the chat it came from
+  // changes the entry again, to one the hook no longer holds: load it.
+  const activeChat = chat.activeChatId;
+  const followEntry = useEffectEvent((row: ChatEntry) => { if (activeChat && activeChat !== row.id) void chat.handleSelectChat(row); });
+  const entryId = entry?.id;
+  useEffect(() => { if (entry && entryId !== initialEntry.current?.id) followEntry(entry); initialEntry.current = entry; },
+    // Only a changed chat, not a refreshed row of the same one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entryId]);
   const loading = !!entry && (chat.activeChatId !== entry.id || chat.chatLoadStatus === 'loading');
   useVisibleTurnRead(loading, chat.markShownTurnRead);
   const marker = useChatTurnMarker(chat.activeChatId);
@@ -155,6 +174,9 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
     const cards = dividers.get(boundary);
     return cards && <AgentSummaryCards cards={cards} fresh={context.summarized} seeCitations={!kbId || (!!kb && rights.seeCitations)} />;
   };
+  // A branch copies settled history: not while an approval is open, and not from a chat that takes no more turns.
+  const branchable = !readOnly && !paused;
+  const cancelEdit = useCallback(() => chat.setEditingMessageId(null), [chat]);
   const { openKbFile, previewHost } = useLibraryPreview({ canDownload: !!kb && rights.downloadSources });
   const openSource = useCallback((id: string, name: string, page?: number, focus?: PdfFocus) => {
     if (kbId && kb && rights.previewSources) openKbFile({ id, name, mime: '', kbId, page, focus });
@@ -219,7 +241,12 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                               {activity && <span role="status">{t(pluginActivityLabels[activity.kind])}{activity.name && ' · ' + activity.name}</span>}
                             </Stack> :
                             <AgentWorkContext.Provider value={latest && chat.loading && message.role === 'ai' ? workStart : null}>
-                              <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
+                              <MessageBubble message={message} blockRemoteMedia noSourcesNote={false} isLatest={latest} isStreaming={latest && chat.loading}
+                                onEdit={branchable && message.role === 'user' ? (chat.editingMessageId === message.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
+                                isEditing={chat.editingMessageId === message.id} onEditCancel={cancelEdit}
+                                onFork={branchable && message.role === 'ai' ? chat.handleForkFromMessage : undefined}
+                                onRegenerate={branchable && message.role === 'ai' && !chat.detachedTurnPending ? chat.handleRegenerate : undefined}
+                                onRetrySend={message.retryRegenerate && !chat.detachedTurnPending && !chat.loading ? chat.handleRegenerate : undefined}
                                 kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
                                 sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />
                             </AgentWorkContext.Provider>}

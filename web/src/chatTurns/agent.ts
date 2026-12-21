@@ -65,7 +65,7 @@ export interface AgentResume {
 export function postAgentTurn(agentId: string, key: string, signal: AbortSignal, input: {
   threadId?: string;
   messages: { id: string; role: 'user'; content: string }[];
-  forwardedProps: { language: string; kbId?: string; attachmentIds?: string[] };
+  forwardedProps: { language: string; kbId?: string; attachmentIds?: string[]; parentId?: string; regenerateOfMessageId?: string };
   resume?: AgentResume[];
 }, kbId = input.forwardedProps.kbId) {
   const preview = getKbPreview();

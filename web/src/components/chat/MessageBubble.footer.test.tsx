@@ -84,6 +84,15 @@ describe('answer footer — when it shows', () => {
     }
   });
 
+  it('leaves out the no-sources note when the chat asks for it', () => {
+    const plain = { id: 'ai9', role: 'ai' as const, content: 'Antwort' };
+    const { unmount } = render(<MessageBubble message={plain} isLatest />);
+    expect(screen.getByTestId('no-sources')).toBeInTheDocument();
+    unmount();
+    render(<MessageBubble message={plain} isLatest noSourcesNote={false} />);
+    expect(screen.queryByTestId('no-sources')).toBeNull();
+  });
+
   it('keeps the last message\'s footer shown at rest', () => {
     const { container } = render(<MessageBubble message={answer} isLatest onFeedback={vi.fn()} />);
     expect(footer()).toHaveAttribute('data-revealed', 'true');
