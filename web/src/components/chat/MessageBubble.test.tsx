@@ -159,3 +159,30 @@ describe('MessageBubble — queued answer', () => {
     expect(screen.queryByText('chatTurnQueued')).toBeNull();
   });
 });
+
+describe('MessageBubble — a question that called a skill', () => {
+  const question = (content: string): Message => ({ id: 'q1', role: 'user', content });
+
+  it('shows the skill as a chip above the bubble and the text without it', () => {
+    render(<MessageBubble agentChat message={question('/deep-research Wie hoch ist der Beitrag?')} />);
+    const chips = screen.getByRole('list', { name: 'agentSkills' });
+    expect(chips).toHaveTextContent('deep-research');
+    expect(screen.getByText('Wie hoch ist der Beitrag?')).toBeInTheDocument();
+    expect(screen.queryByText(/\/deep-research/)).toBeNull();
+  });
+
+  it('shows only the chip for a bare command', () => {
+    const { container } = render(<MessageBubble agentChat message={question('/deep-research')} />);
+    expect(screen.getByRole('list', { name: 'agentSkills' })).toHaveTextContent('deep-research');
+    expect(container.querySelector('.message-user')).toBeNull();
+  });
+
+  it('keeps text that is no skill command, and plain chats, as text', () => {
+    const { unmount } = render(<MessageBubble agentChat message={question('/etc/passwd zeigen')} />);
+    expect(screen.getByText('/etc/passwd zeigen')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'agentSkills' })).toBeNull();
+    unmount();
+    render(<MessageBubble message={question('/deep-research Frage')} />);
+    expect(screen.getByText('/deep-research Frage')).toBeInTheDocument();
+  });
+});

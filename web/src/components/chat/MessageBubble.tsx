@@ -3,10 +3,10 @@ import { answerWorkState } from '../agentSteps/workState';
 import { isQueuedAnswer } from './queuedAnswer';
 import { memo, useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { FileText, ChevronDown, Check, AlertTriangle, Info } from 'lucide-react';
+import { FileText, ChevronDown, Check, AlertTriangle, Info, SquareSlash } from 'lucide-react';
 import {
     Alert, AlertAction, AlertDescription, Badge, Button,
-    HoverPreviewGroup, MessageToolbar, Sources, SourcesContent, SourcesTrigger,
+    HoverPreviewGroup, MessageToolbar, PromptInputChip, Sources, SourcesContent, SourcesTrigger,
 } from '@ki4jlu/design-system';
 import type { FeedbackDetails, Message, MessageAttachment, MessageVerification, MessageConflict } from '../../types';
 import { flaggedClaimsFor } from '../../utils/verification';
@@ -31,6 +31,7 @@ import { previewKindOf } from '../../utils/previewKind';
 import { AgentFiles } from './AgentFiles';
 import { AttachmentChipItem } from './AttachmentChipItem';
 import { InjectionBadge } from '../files/InjectionBadge';
+import { sentSkill } from '../../hooks/useAgentSkills';
 
 interface MessageBubbleProps {
     /** The message belongs to an agent chat (MessageContent's agentChat). */
@@ -390,14 +391,18 @@ function MessageBubble({ agentChat, blockRemoteMedia, literalBrackets, noSources
 
     // Files attached to this question (chat attachments as context): the
     // composer's chips (DS AttachmentChip), read-only, above the bubble.
-    const attachmentChips = message.attachments && message.attachments.length > 0 && (
+    // An agent chat question that called a skill (`/<command> …`): the skill
+    // shows as the composer's chip above the bubble, the text without it.
+    const skill = agentChat && isQuestion ? sentSkill(message.content) : null;
+    const attachmentChips = ((message.attachments && message.attachments.length > 0) || skill) && (
         <ul
-            aria-label={t('chatAttachmentsLabel')}
+            aria-label={t(message.attachments?.length ? 'chatAttachmentsLabel' : 'agentSkills')}
             className="m-0 mb-1.5 flex max-w-full list-none flex-wrap justify-end gap-2 p-0"
         >
+            {skill && <li className="flex min-w-0 max-w-full"><PromptInputChip icon={<SquareSlash />} label={skill.command} /></li>}
             {/* One preview card for the message's chips: it moves from chip to chip. */}
             <HoverPreviewGroup>
-                {message.attachments.map(a => (
+                {message.attachments?.map(a => (
                     <li key={a.userFileId} className="flex min-w-0 max-w-full flex-col items-end gap-0.5">
                         <AttachmentChipItem attachment={a} onOpen={onPreviewAttachment} />
                         {a.injectionFlag && <InjectionBadge detail={a.injectionDetail} />}
@@ -409,7 +414,7 @@ function MessageBubble({ agentChat, blockRemoteMedia, literalBrackets, noSources
 
     const questionBody = (
         <>
-            {message.content}
+            {skill ? skill.rest : message.content}
         </>
     );
 
@@ -509,9 +514,9 @@ function MessageBubble({ agentChat, blockRemoteMedia, literalBrackets, noSources
                 ) : isQuestion ? (
                     <>
                         {attachmentChips}
-                        <div className="message-bubble message-user">
+                        {(!skill || skill.rest) && <div className="message-bubble message-user">
                             {questionBody}
-                        </div>
+                        </div>}
                         {/* Under the bubble, shown with the other controls (hover,
                             focus, tap): the question's time and actions. */}
                         {((actionsReady && !isMobile) || message.createdAt) && (
