@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { Kbd } from '@ki4jlu/design-system';
+import { DialogPaletteHints } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAgentComposerSources, type AgentComposerSources } from '../../contexts/AgentComposerSourcesContext';
 import { createComposerDraft } from '../../hooks/composerDraft';
@@ -70,10 +70,10 @@ function PaletteAgentComposer({ value, onValueChange, onSend, onSearch, sources 
         )) : undefined}
         menuItems={topicMenu.menuItem} />
       {topicMenu.picker}
-      <p aria-hidden="true" className="mt-3 flex justify-end gap-3 px-6 text-xs text-on-surface-variant">
-        <span className="inline-flex items-center gap-1.5"><Kbd>Tab</Kbd>{t('searchFooterSearch')}</span>
-        <span className="inline-flex items-center gap-1.5"><Kbd>esc</Kbd>{t('searchFooterClose')}</span>
-      </p>
+      <DialogPaletteHints hints={[
+        { keys: ['Tab'], label: t('searchFooterSearch') },
+        { keys: ['esc'], label: t('searchFooterClose') },
+      ]} />
     </div>
   );
 }

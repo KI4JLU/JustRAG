@@ -7,9 +7,12 @@ import {
   ComboboxGroup,
   ComboboxInput,
   ComboboxItem,
+  ComboboxItemLabel,
   ComboboxList,
   ComboboxLoading,
   ComboboxSeparator,
+  ComboboxStatus,
+  Highlight,
   Kbd,
   KbdGroup,
 } from '@ki4jlu/design-system';
@@ -126,24 +129,12 @@ function Snippet({ text }: { text: string }) {
     <>
       {splitSnippet(text).map((part, i) =>
         part.highlight ? (
-          <mark key={i} className="rounded-sm bg-primary-container text-on-primary-container">
-            {part.text}
-          </mark>
+          <Highlight key={i}>{part.text}</Highlight>
         ) : (
           <span key={i}>{part.text}</span>
         ),
       )}
     </>
-  );
-}
-
-/** Name on top, one muted line under it. Layout lives on the span, not the DS item. */
-function HitText({ primary, secondary }: { primary: ReactNode; secondary?: ReactNode }) {
-  return (
-    <span className="flex min-w-0 flex-1 flex-col">
-      <span className="truncate">{primary}</span>
-      {secondary ? <span className="truncate text-xs text-on-surface-variant">{secondary}</span> : null}
-    </span>
   );
 }
 
@@ -339,26 +330,26 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
           <ComboboxLoading label={t('globalSearchLoading')}>{t('globalSearchLoading')}</ComboboxLoading>
         ) : null}
         {!showDefaults && state.status === 'rate-limited' ? (
-          <p role="status" className="m-0 px-3 py-6 text-center text-sm text-on-surface-variant">
+          <ComboboxStatus>
             {t('globalSearchRateLimited')}
-          </p>
+          </ComboboxStatus>
         ) : null}
         {!showDefaults && state.status === 'not-found' ? (
-          <p role="status" className="m-0 px-3 py-6 text-center text-sm text-on-surface-variant">
+          <ComboboxStatus>
             {t('topicSearchTopicUnavailable')}
-          </p>
+          </ComboboxStatus>
         ) : null}
         {/* Scoped and empty: the widen row is still an option, so the DS
             `ComboboxEmpty` (which renders only for zero options) cannot say it. */}
         {offerWiden && nothingFound ? (
-          <p role="status" className="m-0 px-3 py-6 text-center text-sm text-on-surface-variant">
+          <ComboboxStatus>
             {t('topicSearchNoResults').replace('{query}', trimmed)}
-          </p>
+          </ComboboxStatus>
         ) : null}
         {!showDefaults && state.status === 'error' ? (
-          <p role="status" className="m-0 px-3 py-6 text-center text-sm text-on-surface-variant">
+          <ComboboxStatus>
             {t('globalSearchError')}
-          </p>
+          </ComboboxStatus>
         ) : null}
         {results && !offerWiden ? (
           <ComboboxEmpty>{t('globalSearchNoResults').replace('{query}', trimmed)}</ComboboxEmpty>
@@ -369,7 +360,7 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
               {group.items.map((item) => (
                 <ComboboxItem key={item.id} value={`default:${item.id}`} onSelect={item.onSelect}>
                   {item.icon}
-                  <HitText primary={item.label} />
+                  <ComboboxItemLabel title={item.label} />
                 </ComboboxItem>
               ))}
             </ComboboxGroup>
@@ -385,7 +376,7 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
                       onSelect={() => leaveWith(() => onOpenTopic(hit))}
                     >
                       <BookOpen aria-hidden="true" />
-                      <HitText primary={hit.name} secondary={hit.description ?? undefined} />
+                      <ComboboxItemLabel title={hit.name} description={hit.description ?? undefined} />
                     </ComboboxItem>
                   ))}
                   {onShowAllTopics ? (
@@ -394,7 +385,7 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
                       onSelect={() => onShowAllTopics(trimmed)}
                     >
                       <Compass aria-hidden="true" />
-                      <HitText primary={t('globalSearchShowAllInDiscover')} />
+                      <ComboboxItemLabel title={t('globalSearchShowAllInDiscover')} />
                     </ComboboxItem>
                   ) : null}
                 </ComboboxGroup>
@@ -408,7 +399,7 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
                       onSelect={() => leaveWith(() => onOpenSource(hit))}
                     >
                       <FileText aria-hidden="true" />
-                      <HitText primary={hit.name} secondary={hit.kbName} />
+                      <ComboboxItemLabel title={hit.name} description={hit.kbName} />
                     </ComboboxItem>
                   ))}
                 </ComboboxGroup>
@@ -422,7 +413,7 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
                       onSelect={() => leaveWith(() => onOpenChat(hit))}
                     >
                       <MessageSquare aria-hidden="true" />
-                      <HitText primary={hit.title} secondary={hit.kbName} />
+                      <ComboboxItemLabel title={hit.title} description={hit.kbName} />
                     </ComboboxItem>
                   ))}
                 </ComboboxGroup>
@@ -436,7 +427,7 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
                       onSelect={() => leaveWith(() => onOpenMessage(hit))}
                     >
                       <TextQuote aria-hidden="true" />
-                      <HitText primary={hit.chatTitle} secondary={<Snippet text={hit.snippet} />} />
+                      <ComboboxItemLabel title={hit.chatTitle} description={<Snippet text={hit.snippet} />} />
                     </ComboboxItem>
                   ))}
                 </ComboboxGroup>
@@ -448,7 +439,7 @@ export const GlobalSearch = forwardRef<HTMLInputElement, GlobalSearchProps>(func
               {!nothingFound ? <ComboboxSeparator alwaysRender /> : null}
               <ComboboxItem value="scope:all-topics" onSelect={widen}>
                 <Globe aria-hidden="true" />
-                <HitText primary={t('topicSearchAllTopics')} />
+                <ComboboxItemLabel title={t('topicSearchAllTopics')} />
               </ComboboxItem>
             </>
           ) : null}

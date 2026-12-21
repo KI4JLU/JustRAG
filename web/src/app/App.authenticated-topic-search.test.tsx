@@ -432,7 +432,7 @@ describe('App — the topic header search, scoped to the open topic', () => {
     await userEvent.type(field, 'Modul');
 
     const line = await screen.findByText(translations.topicSearchTopicUnavailable.de, {}, { timeout: 2000 });
-    expect(line).toHaveAttribute('role', 'status');
+    expect(line.closest('[role="status"]')).not.toBeNull();
     expect(screen.queryByText(translations.globalSearchError.de)).toBeNull();
     // The combobox registers its items after mount; on a slow runner the
     // option can land a tick after the status line.
