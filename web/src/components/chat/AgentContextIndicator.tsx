@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
-  Alert, AlertDescription, Badge, Button, Popover, PopoverAction, PopoverBody, PopoverContent, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger, ProgressRing, SegmentedMeter, SegmentedMeterLegend,
+  Alert, AlertDescription, Badge, Button, InfoHint, Popover, PopoverAction, PopoverBody, PopoverContent, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger, ProgressRing, SegmentedMeter, SegmentedMeterLegend,
   Skeleton, Spinner, Stack, type SegmentedMeterShare,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -61,7 +61,12 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
           tone={warning ? 'warning' : 'default'} format={formatPercent} aria-label={title} />
       </Button>
     </PopoverTrigger>
-    <PopoverContent side="top" align="end" collisionPadding={16} padding="none" size="lg" aria-label={t('contextTitle')}
+    <PopoverContent side="top" align="end" collisionPadding={16} padding="none" size="md" aria-label={t('contextTitle')}
+      onOpenAutoFocus={event => {
+        // Otherwise the info button takes the focus and opens its tooltip.
+        event.preventDefault();
+        (event.currentTarget as HTMLElement).focus();
+      }}
       onCloseAutoFocus={event => {
         // The trigger can disappear below 31% once the summary is done. Return to the message field.
         if (composer.current?.isConnected && (summarizing.current || !trigger.current)) {
@@ -72,6 +77,7 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
       }}>
       <PopoverHeader>
         <PopoverTitle>{t('contextTitle')}</PopoverTitle>
+        <InfoHint label={t('contextInfo')}>{t('contextExplanation')}</InfoHint>
         <PopoverAction><Badge appearance="text" tone={warning ? 'warning' : 'neutral'}>{t('contextUsed').replace('{n}', used)}</Badge></PopoverAction>
       </PopoverHeader>
       <PopoverBody>
@@ -80,7 +86,6 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
             threshold={{ value: data.thresholdPercent, label: t('contextThreshold').replace('{n}', String(data.thresholdPercent)) }}>
             <SegmentedMeterLegend format={formatPercent} />
           </SegmentedMeter>
-          <Alert icon={null}><AlertDescription>{t('contextExplanation')}</AlertDescription></Alert>
           {canCompact && (error || reason) && <Alert id={reasonId} tone={error ? 'warning' : 'neutral'} live={error ? 'assertive' : 'off'}>
             <AlertDescription>{error || reason}</AlertDescription>
           </Alert>}

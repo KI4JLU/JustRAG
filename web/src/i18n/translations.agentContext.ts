@@ -37,6 +37,7 @@ export const agentContextTranslations = {
   contextCalls: { de: '{n} Aufrufe', en: '{n} calls' },
   contextCall: { de: '1 Aufruf', en: '1 call' },
   contextFree: { de: 'Frei', en: 'Free' },
+  contextInfo: { de: 'Erklärung zum Kontext', en: 'About the context' },
   contextExplanation: {
     de: 'Bei langen Chats fasst Atlas ältere Nachrichten zusammen. Quellen, Dateien und offene Aufgaben bleiben erhalten. Du kannst nahtlos weiterschreiben.',
     en: 'In long chats, Atlas summarizes older messages. Sources, files and open tasks are preserved. You can keep writing seamlessly.',
