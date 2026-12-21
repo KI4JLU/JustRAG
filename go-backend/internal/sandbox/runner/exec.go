@@ -29,9 +29,18 @@ const (
 // execute runs the code in the work dir and fills everything but the files.
 // An error means the code never started.
 func (h *handler) execute(ctx context.Context, meta sandbox.RunMeta) (sandbox.RunResult, error) {
-	script := filepath.Join(h.cfg.WorkDir, "main.py")
-	if _, err := writeNew(script, strings.NewReader(meta.Code)); err != nil {
-		return sandbox.RunResult{}, err
+	args := []string{"main.py"}
+	dir := h.cfg.WorkDir
+	var stdin io.Reader
+	if s := meta.SkillScript; s != nil {
+		dir = filepath.Join(dir, "in", "skills", s.Skill)
+		args = append([]string{"--", s.Path}, s.Args...)
+		stdin = strings.NewReader(s.Stdin)
+	} else {
+		script := filepath.Join(h.cfg.WorkDir, "main.py")
+		if _, err := writeNew(script, strings.NewReader(meta.Code)); err != nil {
+			return sandbox.RunResult{}, err
+		}
 	}
 	limit := h.cfg.MaxRun
 	// Compared in seconds: a huge value would overflow as a Duration.
@@ -43,11 +52,12 @@ func (h *handler) execute(ctx context.Context, meta sandbox.RunMeta) (sandbox.Ru
 
 	stdout, stderr := &capped{max: h.cfg.MaxStream}, &capped{max: h.cfg.MaxStream}
 	killed := false
-	cmd, err := h.command(ctx)
+	cmd, err := h.command(ctx, args)
 	if err != nil {
 		return sandbox.RunResult{}, err
 	}
-	cmd.Dir = h.cfg.WorkDir
+	cmd.Dir = dir
+	cmd.Stdin = stdin
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=/tmp",
@@ -58,6 +68,11 @@ func (h *handler) execute(ctx context.Context, meta sandbox.RunMeta) (sandbox.Ru
 		// own, and a thread pool runs into MaxMemory without using it.
 		"MALLOC_ARENA_MAX=2",
 		"PYTHONUNBUFFERED=1",
+	}
+	if s := meta.SkillScript; s != nil {
+		// Python resolves the sealed script file before choosing sys.path[0].
+		// Keep imports beside the named script available at their snapshot paths.
+		cmd.Env = append(cmd.Env, "PYTHONPATH="+filepath.Dir(filepath.Join(dir, s.Path)), "PYTHONDONTWRITEBYTECODE=1")
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -97,11 +112,11 @@ func (h *handler) execute(ctx context.Context, meta sandbox.RunMeta) (sandbox.Ru
 	return res, nil
 }
 
-// command runs main.py with MaxMemory as its address space limit. prlimit sets
+// command runs Python on args with MaxMemory as its address space limit. prlimit sets
 // it on itself and then becomes Python, so the code never runs without it.
-func (h *handler) command(ctx context.Context) (*exec.Cmd, error) {
+func (h *handler) command(ctx context.Context, args []string) (*exec.Cmd, error) {
 	if h.cfg.MaxMemory == 0 || runtime.GOOS != "linux" {
-		return exec.CommandContext(ctx, h.cfg.Python, "main.py"), nil
+		return exec.CommandContext(ctx, h.cfg.Python, args...), nil
 	}
 	// Looked up here: prlimit would report a missing Python as a failed run.
 	python, err := exec.LookPath(h.cfg.Python)
@@ -109,7 +124,7 @@ func (h *handler) command(ctx context.Context) (*exec.Cmd, error) {
 		return nil, err
 	}
 	limit := "--as=" + strconv.FormatInt(h.cfg.MaxMemory, 10)
-	return exec.CommandContext(ctx, "prlimit", limit, python, "main.py"), nil
+	return exec.CommandContext(ctx, "prlimit", append([]string{limit, python}, args...)...), nil
 }
 
 // killLeftovers kills what the run left behind, so nothing writes to the

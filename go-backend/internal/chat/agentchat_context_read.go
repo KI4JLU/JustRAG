@@ -36,7 +36,10 @@ func (s *PGStore) contextSnapshot(ctx context.Context, sc adkbridge.Scope) (cont
 		if err := snap.loadCards(ctx, tx, sc, indexed, ids); err != nil {
 			return err
 		}
-		return snap.loadActiveEvents(ctx, tx, sc)
+		if err := snap.loadActiveEvents(ctx, tx, sc); err != nil {
+			return err
+		}
+		return snap.loadToolUse(ctx, tx, sc)
 	})
 	return snap, err
 }
@@ -96,6 +99,26 @@ func uncoveredEvents(timestamp, invocation string, r *session.EventCompaction, a
 	holes := fmt.Sprintf("%s = ANY($%d::timestamptz[]) AND (%s, %s) IN (SELECT * FROM unnest($%d::timestamptz[], $%d::text[]))",
 		timestamp, n+2, timestamp, invocation, n+2, n+3)
 	return fmt.Sprintf(" AND (%s < $%d OR %s > $%d OR (%s))", timestamp, n, timestamp, n+1, holes)
+}
+
+// loadToolUse counts the tool calls of the whole thread, summarized history
+// included, in the order the tools were first called. Calls, not responses: a
+// call that waits for approval answers twice. ADK's own calls (the approval
+// request) are no tool of the agent. Only names leave the database.
+func (s *contextSnapshot) loadToolUse(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope) error {
+	rows, err := tx.Query(ctx, `
+		SELECT p #>> '{functionCall,name}', count(*)
+		FROM adk_events e
+		CROSS JOIN LATERAL jsonb_array_elements(e.body #> '{content,parts}') p
+		WHERE e.app_name=$1 AND e.user_id=$2 AND e.session_id=$3
+			AND jsonb_typeof(e.body #> '{content,parts}') = 'array'
+			AND p #>> '{functionCall,name}' <> '' AND NOT starts_with(p #>> '{functionCall,name}', 'adk_')
+		GROUP BY 1 ORDER BY min(e.ts), 1`, agentChatApp, sc.UserID, sc.ChatID)
+	if err != nil {
+		return err
+	}
+	s.tools, err = pgx.CollectRows(rows, pgx.RowToStructByPos[contextTool])
+	return err
 }
 
 func (s *contextSnapshot) loadActiveEvents(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope) error {

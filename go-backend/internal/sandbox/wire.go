@@ -57,9 +57,10 @@ type File struct {
 
 // RunMeta is the head of a run request.
 type RunMeta struct {
-	Code           string     `json:"code"`
-	TimeoutSeconds int        `json:"timeoutSeconds"`
-	Files          []FileInfo `json:"files"`
+	SkillScript    *SkillScript `json:"skillScript,omitempty"`
+	Code           string       `json:"code"`
+	TimeoutSeconds int          `json:"timeoutSeconds"`
+	Files          []FileInfo   `json:"files"`
 }
 
 // RunResult is the head of a run response.

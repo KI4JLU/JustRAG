@@ -173,6 +173,8 @@ func (s *Sweeper) enqueue(kind, id string) {
 	case "git_repo":
 		payload, _ := json.Marshal(jobs.GitRepoSyncPayload{SourceID: id})
 		task = asynq.NewTask(jobs.TypeGitRepoSync, payload)
+	case "agent_plugin":
+		task = jobs.NewPluginSyncTask(id, "nightly", "")
 	case "eval":
 		payload, _ := json.Marshal(jobs.EvalScheduledPayload{GoldenSetID: id})
 		task = asynq.NewTask(jobs.TypeEvalScheduled, payload)

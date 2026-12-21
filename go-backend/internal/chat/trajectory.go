@@ -107,6 +107,9 @@ type TrajectoryEvent struct {
 	// the length in runes of the repeated run that tripped it.
 	Limit     int `json:"limit,omitempty"`
 	RunLength int `json:"run_length,omitempty"`
+	// DurationMs is how long the agent worked on the answer, on the
+	// agent_worked event of an agent chat answer.
+	DurationMs int64 `json:"duration_ms,omitempty"`
 	// PolicyRule is the 0-based chat_orchestrator_policy rule index that
 	// matched, on the orchestrator_policy event (W6-R6). A POINTER, not a
 	// plain int: rule 0 is a perfectly ordinary rule, and omitempty would

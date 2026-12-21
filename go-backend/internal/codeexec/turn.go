@@ -132,9 +132,10 @@ type Mount struct {
 }
 
 // Mounts returns the names the turn's files are mounted under, in the order
-// of inputs; it shares inputs' code, so the names always agree.
+// of inputs; it shares inputs' code, so the names agree with every run but a
+// skill script's, which keeps "skills" for itself.
 func (t *Turn) Mounts() []Mount {
-	ins := t.inputs()
+	ins := t.inputs("")
 	out := make([]Mount, len(ins))
 	files, budget := 0, int64(maxInputBytes)
 	for i, in := range ins {
@@ -152,7 +153,7 @@ func (t *Turn) Mounts() []Mount {
 // inputs returns the turn's files, newest first: outputs, then attachments,
 // then derived files.
 // The newest file of a name keeps it, older ones get a number.
-func (t *Turn) inputs() []input {
+func (t *Turn) inputs(reserved string) []input {
 	var ins []input
 	type key struct{ id, name string }
 	seen := map[key]bool{}
@@ -176,7 +177,7 @@ func (t *Turn) inputs() []input {
 	t.mu.Unlock()
 
 	// Plain names first, so a numbered name never takes a real one.
-	taken := map[string]bool{}
+	taken := map[string]bool{reserved: true}
 	var again []int
 	for i, in := range ins {
 		if taken[in.name] {

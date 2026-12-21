@@ -132,11 +132,11 @@ func TestStalledErrorBody(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
-	if _, _, rerr := c.run(ctx, "owner", "print(1)", nil, t.TempDir()); rerr == nil || rerr.msg != msgCancelled || rerr.outcome != "" {
+	if _, _, rerr := c.run(ctx, "owner", sandbox.RunMeta{Code: "print(1)"}, nil, t.TempDir()); rerr == nil || rerr.msg != msgCancelled || rerr.outcome != "" {
 		t.Errorf("cancelled call: %+v", rerr)
 	}
 	c.timeout = 50 * time.Millisecond
-	if _, _, rerr := c.run(context.Background(), "owner", "print(1)", nil, t.TempDir()); rerr == nil || rerr.outcome != outcomeUnavailable {
+	if _, _, rerr := c.run(context.Background(), "owner", sandbox.RunMeta{Code: "print(1)"}, nil, t.TempDir()); rerr == nil || rerr.outcome != outcomeUnavailable {
 		t.Errorf("hung sandbox: %+v", rerr)
 	}
 }
@@ -155,7 +155,7 @@ func TestNotConnected(t *testing.T) {
 		"newline in token":    NewClient(srv.URL, testToken+"\n"),
 		"https to plain http": NewClient("https://"+host, testToken),
 	} {
-		_, _, rerr := c.run(context.Background(), "owner", "print(1)", nil, t.TempDir())
+		_, _, rerr := c.run(context.Background(), "owner", sandbox.RunMeta{Code: "print(1)"}, nil, t.TempDir())
 		if rerr == nil || rerr.outcome != outcomeUnavailable || rerr.msg != msgUnavailable || rerr.class != "not_connected" {
 			t.Errorf("%s: %+v", name, rerr)
 		}

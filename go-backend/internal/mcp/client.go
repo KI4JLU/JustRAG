@@ -45,10 +45,11 @@ func (e jsonRPCError) Error() string {
 // `tools/call`. We hand-roll the subset the registry needs — full SDK
 // integration is overkill for the v1 tool-call path.
 type Client struct {
-	httpClient *http.Client
-	url        string
-	headers    map[string]string
-	id         atomic.Uint64
+	maxResponse int64
+	httpClient  *http.Client
+	url         string
+	headers     map[string]string
+	id          atomic.Uint64
 	// initialized is set after a successful `initialize` call so subsequent
 	// operations don't re-handshake on every request.
 	initialized atomic.Bool
@@ -64,6 +65,11 @@ func NewClient(url string, headers map[string]string) *Client {
 		url:        url,
 		headers:    headers,
 	}
+}
+
+// NewBoundedClient uses the caller's egress policy and caps remote responses.
+func NewBoundedClient(url string, headers map[string]string, client *http.Client, limit int64) *Client {
+	return &Client{url: url, headers: headers, httpClient: client, maxResponse: limit}
 }
 
 // Initialize performs the MCP `initialize` handshake. The response
@@ -204,7 +210,14 @@ func (c *Client) call(ctx context.Context, method string, params json.RawMessage
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return nil, fmt.Errorf("http %d: %s", resp.StatusCode, string(raw))
 	}
-	raw, err := io.ReadAll(resp.Body)
+	var reader io.Reader = resp.Body
+	if c.maxResponse > 0 {
+		reader = io.LimitReader(reader, c.maxResponse+1)
+	}
+	raw, err := io.ReadAll(reader)
+	if c.maxResponse > 0 && int64(len(raw)) > c.maxResponse {
+		return nil, fmt.Errorf("MCP response too large")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read body: %w", err)
 	}

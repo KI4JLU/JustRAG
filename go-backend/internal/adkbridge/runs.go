@@ -27,6 +27,8 @@ const (
 
 // OpenInterrupt is one pending interrupt of a paused run.
 type OpenInterrupt struct {
+	ScriptPath string `json:"scriptPath,omitempty"`
+	GrantKey   string `json:"grantKey,omitempty"`
 	Tool       string `json:"tool,omitempty"`
 	ID         string `json:"id"`
 	Reason     string `json:"reason"`
