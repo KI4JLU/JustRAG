@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -302,5 +303,66 @@ func TestUnpublishForgetsFiltersOfUsersWhoLoseAccess(t *testing.T) {
 		if len(got) != 1 || got[0] != owner {
 			t.Errorf("%s users = %v, want only the owner %s", table, got, owner)
 		}
+	}
+}
+
+// republished_at (migration 0156) is when a topic that had been live before is
+// live again. A first publication and other edits of the topic leave it empty.
+func TestRepublishIsDated(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbvisibility.NewStore(pool)
+	owner := insertUser(t, pool, "kbvis-republish")
+	kbID := insertOwnedKB(t, pool, "kbvis-republish", owner)
+
+	live := func(on bool) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE knowledge_bases SET is_published = $2 WHERE id = $1::uuid`, kbID, on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	republished := func() *time.Time {
+		t.Helper()
+		var at *time.Time
+		if err := pool.QueryRow(ctx, `SELECT republished_at FROM knowledge_bases WHERE id = $1::uuid`, kbID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	publish := func() {
+		t.Helper()
+		if err := store.Publish(ctx, kbID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	publish()
+	live(true)
+	if at := republished(); at != nil {
+		t.Fatalf("republished_at = %v after the first publication, want none", at)
+	}
+	live(false)
+	if at := republished(); at != nil {
+		t.Fatalf("republished_at = %v while offline, want none", at)
+	}
+	live(true)
+	first := republished()
+	if first == nil {
+		t.Fatal("republished_at is empty after the topic was released again")
+	}
+	live(true)
+	if at := republished(); at == nil || !at.Equal(*first) {
+		t.Fatalf("republished_at = %v after saving a live topic, want %v", at, first)
+	}
+	if err := store.Unpublish(ctx, kbID, owner); err != nil {
+		t.Fatal(err)
+	}
+	publish()
+	if at := republished(); at == nil || !at.Equal(*first) {
+		t.Fatalf("republished_at = %v while staged again, want %v", at, first)
+	}
+	live(true)
+	if at := republished(); at == nil || !at.After(*first) {
+		t.Fatalf("republished_at = %v after the second release, want later than %v", at, first)
 	}
 }

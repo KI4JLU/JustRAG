@@ -79,14 +79,88 @@ func (s *PGStore) GetAgentChats(ctx context.Context, userID, agentID string) ([]
 	return chats, nil
 }
 
-// canSearchAgentKB reads the current system and membership roles in one
-// statement scoped by the KB and user primary keys.
-func (s *PGStore) canSearchAgentKB(ctx context.Context, userID, kbID string) (bool, error) {
-	const sql = `WITH ` + kbaccess.UserVisibleKBsCTE + `
-		SELECT EXISTS (SELECT 1 FROM visible_kbs WHERE id = $2 AND role IS NOT NULL)`
-	var allowed bool
-	if err := s.pool.QueryRow(ctx, sql, userID, kbID).Scan(&allowed); err != nil {
-		return false, fmt.Errorf("check agent retrieval access: %w", err)
+// topicState is whether an agent may search a topic it can open.
+type topicState uint8
+
+const (
+	topicAvailable topicState = iota
+	// topicWithdrawn: a public topic taken offline, for a reader who joined
+	// it themselves (kbaccess.StagedReadOnly).
+	topicWithdrawn
+	// topicNotJoined: a published public topic the user holds no membership
+	// of (kbaccess.RequiresJoin). The agent may recommend it, but neither
+	// searches nor cites it until the user joins.
+	topicNotJoined
+)
+
+// errTopicWithdrawn and errTopicNotJoined refuse a search in a topic the
+// user can open but the agent may not search. The turn goes on without it.
+var (
+	errTopicWithdrawn = errors.New("topic withdrawn")
+	errTopicNotJoined = errors.New("topic not joined")
+)
+
+// err is the refusal of a search in a topic in state s, nil when available.
+func (s topicState) err() error {
+	switch s {
+	case topicWithdrawn:
+		return errTopicWithdrawn
+	case topicNotJoined:
+		return errTopicNotJoined
 	}
-	return allowed, nil
+	return nil
+}
+
+// topicUnavailable reports whether err refuses a search in a topic the turn
+// goes on without.
+func topicUnavailable(err error) bool {
+	return errors.Is(err, errTopicWithdrawn) || errors.Is(err, errTopicNotJoined)
+}
+
+// canSearchAgentKB reads the current system and membership roles in one
+// statement scoped by the KB and user primary keys. A withdrawn or unjoined
+// topic is not searched either.
+func (s *PGStore) canSearchAgentKB(ctx context.Context, userID, kbID string) (bool, error) {
+	visible, state, err := s.agentKBAccess(ctx, userID, kbID)
+	return visible && state == topicAvailable, err
+}
+
+// agentKBAccess reports whether the user may open the topic and whether the
+// agent may search it for them.
+func (s *PGStore) agentKBAccess(ctx context.Context, userID, kbID string) (visible bool, state topicState, err error) {
+	sql := `WITH ` + kbaccess.UserVisibleKBsCTE + `
+		SELECT v.visibility = 'public', v.is_published, v.joined_public, u.role,
+		       COALESCE((SELECT m.role FROM kb_members m
+		                 WHERE m.kb_id = v.id AND m.user_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m") + `), '')
+		FROM visible_kbs v JOIN users u ON u.id = $1::uuid
+		WHERE v.id = $2 AND v.role IS NOT NULL`
+	var memberRole, sysRole string
+	var kb kbaccess.KnowledgeBase
+	var joined bool
+	err = s.pool.QueryRow(ctx, sql, userID, kbID).Scan(&kb.IsGlobal, &kb.IsPublished, &joined, &sysRole, &memberRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, topicAvailable, nil
+	}
+	if err != nil {
+		return false, topicAvailable, fmt.Errorf("check agent topic access: %w", err)
+	}
+	switch {
+	case kbaccess.RequiresJoin(&kb, memberRole):
+		return true, topicNotJoined, nil
+	case kbaccess.StagedReadOnly(&kb, sysRole, memberRole, joined):
+		return true, topicWithdrawn, nil
+	}
+	return true, topicAvailable, nil
+}
+
+// topicUpdatedSince reports whether the topic was released again (republished_at)
+// after one of the chat's answers.
+func (s *PGStore) topicUpdatedSince(ctx context.Context, chatID, kbID string) (bool, error) {
+	var updated bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages m JOIN knowledge_bases kb ON kb.id = $2
+		WHERE m.chat_id = $1 AND m.role = 'ai' AND m.created_at < kb.republished_at)`, chatID, kbID).Scan(&updated)
+	if err != nil {
+		return false, fmt.Errorf("check topic update: %w", err)
+	}
+	return updated, nil
 }

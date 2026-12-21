@@ -106,6 +106,15 @@ Consequences:
   `chatReadOnly` so the web app shows the chat read-only. The `/api/v1` and MCP routes that
   use the KB (`POST …/chat`, `…/research`, `…/mcp`) refuse such a reader the same way
   (`kbaccess.RequireKBAgentUse`); their read-only listings (chats, messages) keep serving them.
+  Atlas Agent chats are not read-only: they go on without the topic. It is not searched
+  (`errTopicWithdrawn`), the agent is told that it is being revised (`topicWithdrawnInstruction`),
+  and the web app says so above the composer. A published public topic the user has not joined
+  (`kbaccess.RequiresJoin`, e.g. left with chats kept) is not searched or cited either
+  (`errTopicNotJoined`): the agent recommends it and asks the user to join (`topicNotJoinedInstruction`).
+- `knowledge_bases.republished_at` (migration 0156, set by a trigger, `republishedAt` on the KB
+  payload) is when a topic that had been live was released again. Chats last used before that
+  show a notice until the next message, and the Atlas Agent is told that its earlier answers there
+  may be outdated (`topicUpdatedInstruction`). A first publication does not set it.
 - The API-key surfaces under `/api/v1` and MCP accept implicit public view: they do not apply
   the join rule (`RequireKBAgentUse` = view role + the staged read-only refusal).
   `GET /api/v1/kb` combines all published public topics with the caller’s

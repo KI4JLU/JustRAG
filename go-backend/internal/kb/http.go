@@ -23,20 +23,24 @@ import (
 
 // KBRow is the full knowledge-base shape returned to API consumers.
 type KBRow struct {
-	ID             string    `json:"id"             db:"id"`
-	Name           string    `json:"name"           db:"name"`
-	UserID         *string   `json:"userId"         db:"user_id"`
-	Description    *string   `json:"description"    db:"description"`
-	IsGlobal       bool      `json:"isGlobal"       db:"is_global"`
-	Visibility     string    `json:"visibility"     db:"visibility"`
-	IsPublished    bool      `json:"isPublished"    db:"is_published"`
-	Language       string    `json:"language"       db:"language"`
-	SystemPrompt   *string   `json:"systemPrompt"   db:"system_prompt"`
-	HeaderText     *string   `json:"headerText"     db:"header_text"`
-	ExamplePrompts *string   `json:"examplePrompts" db:"example_prompts"`
-	ChunkSize      *int      `json:"chunkSize"      db:"chunk_size"`
-	ChunkOverlap   *int      `json:"chunkOverlap"   db:"chunk_overlap"`
-	CreatedAt      time.Time `json:"createdAt"      db:"created_at"`
+	ID          string  `json:"id"             db:"id"`
+	Name        string  `json:"name"           db:"name"`
+	UserID      *string `json:"userId"         db:"user_id"`
+	Description *string `json:"description"    db:"description"`
+	IsGlobal    bool    `json:"isGlobal"       db:"is_global"`
+	Visibility  string  `json:"visibility"     db:"visibility"`
+	IsPublished bool    `json:"isPublished"    db:"is_published"`
+	// RepublishedAt is when the public topic was released again after it had
+	// been taken offline, nil if that never happened (migration 0156). A chat
+	// whose last message is older says that new answers can differ.
+	RepublishedAt  *time.Time `json:"republishedAt,omitempty" db:"republished_at"`
+	Language       string     `json:"language"       db:"language"`
+	SystemPrompt   *string    `json:"systemPrompt"   db:"system_prompt"`
+	HeaderText     *string    `json:"headerText"     db:"header_text"`
+	ExamplePrompts *string    `json:"examplePrompts" db:"example_prompts"`
+	ChunkSize      *int       `json:"chunkSize"      db:"chunk_size"`
+	ChunkOverlap   *int       `json:"chunkOverlap"   db:"chunk_overlap"`
+	CreatedAt      time.Time  `json:"createdAt"      db:"created_at"`
 
 	// Source permissions (migration 0089): the flags a KB admin sets through
 	// PATCH /api/kb/{id} to decide what viewers (viewer*) and editors

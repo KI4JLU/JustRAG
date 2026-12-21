@@ -60,7 +60,7 @@ type savedResults struct {
 	// cite numbers a web page into the answer's sources.
 	cite func(url, title, content string, fetched time.Time) int
 	// mayReadKB checks the user's current access to a topic.
-	mayReadKB func(ctx context.Context, user, kbID string) bool
+	mayReadKB func(ctx context.Context, user, kbID string) (bool, error)
 
 	mu sync.Mutex
 	// paths are the files of the calls whose result was saved, by call id.
@@ -112,12 +112,12 @@ func (h *AgentChatHandler) newSavedResults(def *AgentDefinition) *savedResults {
 	if h.d.Results == nil || def.ToolLevel(readToolName) == ToolBlock {
 		return nil
 	}
-	return &savedResults{store: h.d.Results, agent: def.ID, mayReadKB: func(ctx context.Context, user, kbID string) bool {
+	return &savedResults{store: h.d.Results, agent: def.ID, mayReadKB: func(ctx context.Context, user, kbID string) (bool, error) {
 		ok, err := h.d.Store.canSearchAgentKB(ctx, user, kbID)
 		if err != nil {
 			logctx.From(ctx).Warn("agentchat: topic of a saved result", "error", err)
 		}
-		return err == nil && ok
+		return ok, err
 	}}
 }
 
@@ -133,9 +133,23 @@ func (r *savedResults) save(ctx context.Context, items ...agentresults.Item) []s
 		return out
 	}
 	sc, _ := adkbridge.ScopeFrom(ctx)
+	kbID := sc.KBID // it can quote the topic, and a query can come from it
+	// A web result made while the topic cannot be searched (withdrawn, not
+	// joined) holds nothing of it beyond what the chat shows, so it stays
+	// readable. Every other result keeps the topic: it can be one found
+	// before, saved late (shortened in parallel, restored by a retry).
+	unbindWeb := false
+	if kbID != "" && r.mayReadKB != nil {
+		if ok, err := r.mayReadKB(ctx, user, kbID); err == nil && !ok {
+			unbindWeb = true
+		}
+	}
 	for i := range items {
 		items[i].Actor, items[i].Revision = r.actor(ctx)
-		items[i].KBID = sc.KBID // it can quote the topic, and a query can come from it
+		items[i].KBID = kbID
+		if unbindWeb && webTool(items[i].Tool) {
+			items[i].KBID = ""
+		}
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resultSaveTimeout)
 	defer cancel()
@@ -206,7 +220,8 @@ func (r *savedResults) readable(ctx context.Context) ([]agentresults.Result, err
 		}
 		ok, checked := allowed[res.KBID]
 		if !checked {
-			ok = r.mayReadKB(ctx, user, res.KBID)
+			readable, err := r.mayReadKB(ctx, user, res.KBID)
+			ok = err == nil && readable
 			allowed[res.KBID] = ok
 		}
 		return !ok

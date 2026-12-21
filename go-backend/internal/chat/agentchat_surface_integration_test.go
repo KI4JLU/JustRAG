@@ -9,6 +9,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -260,4 +262,133 @@ func TestIndependentAgentRevocationDuringRetrieval(t *testing.T) {
 			require.Equal(t, want, models.Load())
 		})
 	}
+}
+
+// A topic taken offline is read-only for a reader who joined it themselves
+// (kbaccess.StagedReadOnly): the chat stays readable and deletable, nothing is
+// sent into it, and a running turn no longer searches the topic. Explicit
+// members and system admins go on, and so does the reader once it is released.
+func TestIndependentAgentOfflineTopic(t *testing.T) {
+	var mu sync.Mutex
+	var prompts []string // the answer model's system prompt, one per call
+	var found string     // what its last tool call returned
+	var sent string      // everything its last request carried
+	var search func()    // runs before the model calls kb_search; nil = it answers
+	provider := &asyncAgentProvider{stream: func(_ context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		prompts = append(prompts, req.Messages[0].Content)
+		var all strings.Builder
+		for _, m := range req.Messages {
+			all.WriteString(m.Content + "\n")
+		}
+		sent = all.String()
+		out := make(chan ai.StreamChunk, 1)
+		if last := req.Messages[len(req.Messages)-1]; last.Role == "tool" {
+			found = last.Content
+		} else if search != nil {
+			search()
+			out <- ai.StreamChunk{FinishReason: "tool_calls", Done: true, ToolCallDeltas: []ai.ToolCallDelta{{ID: "call-1", Name: "kb_search", Arguments: `{"query":"more"}`}}}
+			close(out)
+			return out, nil
+		}
+		out <- ai.StreamChunk{Content: "An answer."}
+		close(out)
+		return out, nil
+	}}
+	lastPrompt := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		require.NotEmpty(t, prompts)
+		return prompts[len(prompts)-1]
+	}
+	f := newAsyncAgentFixture(t, provider, func(d *AgentChatDeps) {
+		d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
+		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+			return &ai.CompletionResult{Content: `{"summary":"Summary."}`}, nil
+		}
+	})
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), sql, args...)
+		require.NoError(t, err)
+	}
+	const route = "/api/agents/atlas/agui/chat"
+	reader := agentChatUser(t, f.pool)
+	exec("UPDATE knowledge_bases SET visibility='public', is_published=true WHERE id=$1", f.kbID)
+	exec("INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES ($1, $2, 'view', true)", f.kbID, reader)
+	question := agentUserMsg("", "What's in the topic?")
+	question["forwardedProps"] = map[string]any{"kbId": f.kbID}
+	resp, wire := surfaceRequest(t, f.server, route, reader, question)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	id := resp.Header.Get("X-Chat-Id")
+	require.NotContains(t, lastPrompt(), topicUpdatedInstruction)
+	next := agentUserMsg(id, "And now?")
+	mayUse := func(want bool) {
+		t.Helper()
+		ok, err := f.messages.canSearchAgentKB(t.Context(), reader, f.kbID)
+		require.NoError(t, err)
+		require.Equal(t, want, ok)
+	}
+	mayUse(true)
+
+	exec("UPDATE knowledge_bases SET is_published=false WHERE id=$1", f.kbID)
+	mayUse(false)
+	// The chat stays usable without the topic: no search, and the agent is told.
+	for name, body := range map[string]map[string]any{"follow-up": next, "new chat": question} {
+		resp, wire = surfaceRequest(t, f.server, route, reader, body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "%s: %s", name, wire)
+		require.Contains(t, wire, "An answer.", name)
+		require.Contains(t, lastPrompt(), topicWithdrawnInstruction, name)
+		require.False(t, strings.HasPrefix(lastPrompt(), "SYSTEM"), "%s: the floor retrieval's prompt", name)
+	}
+	resp, wire = surfaceRequest(t, f.server, "/api/chats/"+id+"/branch", reader, map[string]any{})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, wire)
+	resp, wire = surfaceRequest(t, f.server, "/api/chats/"+id+"/context/compact", reader, map[string]any{})
+	require.NotContains(t, wire, kbaccess.NotPublishedReadOnlyCode)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+
+	// Withdrawn while the agent works: its next search says so, the turn goes on.
+	exec("UPDATE knowledge_bases SET is_published=true WHERE id=$1", f.kbID)
+	mu.Lock()
+	search = func() { exec("UPDATE knowledge_bases SET is_published=false WHERE id=$1", f.kbID) }
+	mu.Unlock()
+	resp, wire = surfaceRequest(t, f.server, route, reader, question)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	require.Contains(t, wire, "An answer.")
+	mu.Lock()
+	require.Contains(t, found, agentTopicWithdrawnText)
+	// What the floor found before goes too: the prompt and the request.
+	require.NotContains(t, sent, agentChunk[0].Content)
+	search = nil
+	mu.Unlock()
+	require.Contains(t, lastPrompt(), topicWithdrawnInstruction)
+	require.False(t, strings.HasPrefix(lastPrompt(), "SYSTEM"), "the floor retrieval's prompt")
+
+	// A system admin, then an explicit member: both use it while it is offline.
+	exec("UPDATE users SET role='admin' WHERE id=$1", reader)
+	mayUse(true)
+	exec("UPDATE users SET role='user' WHERE id=$1", reader)
+	exec("UPDATE kb_members SET joined_public=false WHERE kb_id=$1 AND user_id=$2", f.kbID, reader)
+	mayUse(true)
+	exec("UPDATE kb_members SET joined_public=true WHERE kb_id=$1 AND user_id=$2", f.kbID, reader)
+
+	exec("UPDATE knowledge_bases SET is_published=true WHERE id=$1", f.kbID)
+	resp, wire = surfaceRequest(t, f.server, route, reader, next)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	require.Contains(t, lastPrompt(), topicUpdatedInstruction, "the history has an answer from before the release")
+	resp, wire = surfaceRequest(t, f.server, route, reader, question)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	require.NotContains(t, lastPrompt(), topicUpdatedInstruction, "a chat begun after the release has nothing outdated")
+
+	// Left (kbaccess.RequiresJoin): the chat goes on, the topic is neither
+	// searched nor cited, and the agent is told to recommend joining it.
+	exec("DELETE FROM kb_members WHERE kb_id=$1 AND user_id=$2", f.kbID, reader)
+	mayUse(false)
+	resp, wire = surfaceRequest(t, f.server, route, reader, next)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	require.Contains(t, wire, "An answer.")
+	require.Contains(t, lastPrompt(), topicNotJoinedInstruction)
+	require.False(t, strings.HasPrefix(lastPrompt(), "SYSTEM"), "the floor retrieval's prompt")
+	require.NotContains(t, wire, agentChunk[0].Content)
 }
