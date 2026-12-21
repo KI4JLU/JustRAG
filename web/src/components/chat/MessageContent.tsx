@@ -18,7 +18,8 @@ import { CITED_BLOCK_SELECTOR, CitationChipContext, passageFor, type ChipSheet, 
 import { citingRange } from '../../utils/citingRange';
 import { useSourcePanel } from '../../contexts/SourcePanelContext';
 import { SourcePreview } from '../sources/SourcePreview';
-import { AgentSteps } from '../agentSteps/AgentSteps';
+import { WorkLog } from '../agentSteps/WorkLog';
+import { logOpenByDefault, mayBeInterim, type WorkState } from '../agentSteps/workState';
 import {
     Button, CodeBlock, Drawer, DrawerClose, DrawerContent, DrawerTitle,
 } from '@ki4jlu/design-system';
@@ -33,9 +34,8 @@ interface MessageContentProps {
     content: string;
     reasoning?: string;
     isThinking?: boolean;
-    /** The answer is streaming: the step timeline's header names the current
-     *  step until the answer text starts. */
-    isStreaming?: boolean;
+    /** The answer's turn state: the work log's header and folding follow it. */
+    workState?: WorkState;
     sources?: MessageSource[];
     /**
      * Raw citation numbers the deterministic n-gram validator marked as
@@ -80,7 +80,11 @@ interface MessageContentProps {
      * back with a different open state would change the row's height.
      */
     reasoningOpen?: boolean;
+    /** Whether the turn's own answer text started; default: any content. A resumed agent answer shows the paused runs' text before its own. */
+    answerStarted?: boolean;
     onToggleReasoning?: () => void;
+    /** An agent chat's answer: its text can still turn out to be a progress message (mayBeInterim). */
+    agentChat?: boolean;
 }
 
 // escapeAttr keeps tooltip text safe to inline as an HTML attribute. The
@@ -280,7 +284,7 @@ function buildMarkdownComponents(language: 'de' | 'en', blockRemoteMedia: boolea
     };
 }
 
-const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false, content, reasoning, isThinking, isStreaming, sources, suspectCitations, citationSpans, citationModel, trajectory, flaggedClaims, onOpenPanel, onShowAllSources, activeCitation, reasoningOpen = false, onToggleReasoning }: MessageContentProps) => {
+const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false, content, reasoning, isThinking, workState = 'done', sources, suspectCitations, citationSpans, citationModel, trajectory, flaggedClaims, onOpenPanel, onShowAllSources, activeCitation, reasoningOpen = false, onToggleReasoning, answerStarted, agentChat }: MessageContentProps) => {
     const { language, t } = useTheme();
     const markdownComponents = useMemo(() => buildMarkdownComponents(language, blockRemoteMedia), [language, blockRemoteMedia]);
     const finePointer = useFinePointer();
@@ -341,18 +345,19 @@ const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false
         return () => { highlights.delete('citation-focus'); };
     }, [activeRaw, activeOcc, content]);
 
-    // The step timeline is expanded while the answer is being prepared and
-    // collapses as soon as its text starts streaming, so the answer does not
-    // move under the reader. Collapsing it before that holds for this turn
-    // only (local state) and never flips the stored open state the answer
-    // continues from; that one is caller-owned (useMessageSections).
-    const preparing = !!isStreaming && !content;
-    const [collapsedWhilePreparing, setCollapsedWhilePreparing] = useState(false);
-    const stepsOpen = preparing ? !collapsedWhilePreparing : reasoningOpen;
+    // The work log is open while the turn works on the answer (until its
+    // text starts) and while it waits for a decision, and folds under its
+    // header otherwise (workState.logOpenByDefault), so the answer does not
+    // move under the reader. Folding it while it is open by default holds for
+    // this turn only (local state) and never flips the stored open state the
+    // answer continues from; that one is caller-owned (useMessageSections).
+    const openByDefault = logOpenByDefault(workState, (answerStarted ?? !!content) && !mayBeInterim(trajectory, content, agentChat));
+    const [foldedWhileLive, setFoldedWhileLive] = useState(false);
+    const stepsOpen = openByDefault ? !foldedWhileLive : reasoningOpen;
     const setStepsOpen = useCallback((open: boolean) => {
-        if (preparing) setCollapsedWhilePreparing(!open);
+        if (openByDefault) setFoldedWhileLive(!open);
         else if (open !== reasoningOpen) onToggleReasoning?.();
-    }, [preparing, reasoningOpen, onToggleReasoning]);
+    }, [openByDefault, reasoningOpen, onToggleReasoning]);
 
     const closeSheet = useCallback(() => setSheet(null), []);
     const sheetPassage = sheet && sheetSource ? passageFor(sheetSource, sheet.raw) : undefined;
@@ -360,10 +365,10 @@ const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false
     const citing = useMemo(() => citingTextByRaw(content), [content]);
     // The thinking row's detail. Reasoning models often think in English
     // whatever the UI language; mark it so it is read out in English.
-    const renderReasoning = useCallback(() => (
-        <div className="markdown-content reasoning-markdown" lang={reasoning && /[äöüß]/i.test(reasoning) ? undefined : 'en'}>
+    const renderReasoning = useCallback((text = reasoning ?? '', said = false) => (
+        <div className="markdown-content reasoning-markdown" lang={said || /[äöüß]/i.test(text) ? undefined : 'en'}>
             <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={markdownComponents}>
-                {normalizeMathDelimiters(reasoning ?? '')}
+                {normalizeMathDelimiters(text)}
             </ReactMarkdown>
         </div>
     ), [reasoning, markdownComponents]);
@@ -371,10 +376,10 @@ const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false
     const markdown = normalizeMathDelimiters(content);
     return (
         <>
-            <AgentSteps
+            <WorkLog
                 trajectory={trajectory}
                 reasoning={reasoning}
-                working={preparing}
+                state={workState}
                 thinkingLive={!!isThinking}
                 open={stepsOpen}
                 onOpenChange={setStepsOpen}

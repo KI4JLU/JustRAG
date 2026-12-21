@@ -94,6 +94,18 @@ describe('stripCitationMarkers', () => {
 // Oracle: a caller without seeCitations sees nothing that names or quotes the
 // KB's sources (backend contract 2026-10-16); the rest of the answer stays.
 describe('withoutCitations', () => {
+  // Oracle: the server's redactTrajectory — a reader without citations sees no tool arguments, live or stored.
+  it('drops tool call queries, argument previews and chunks from the steps', () => {
+    const out = withoutCitations({ role: 'ai', content: 'x', trajectory: [
+      { stage: 'decision', decision: 'agent_tool_call', reason: 'kb_search', query: 'PO Informatik.pdf', args: '{"q":1}', tool_call_id: 'c1' },
+      { stage: 'retrieval', query: 'Frage', chunks: [{ idx: 1, file_name: 'a.pdf', score: 1 }] },
+    ] });
+    expect(out.trajectory).toEqual([
+      { stage: 'decision', decision: 'agent_tool_call', reason: 'kb_search', tool_call_id: 'c1' },
+      { stage: 'retrieval', query: 'Frage' },
+    ]);
+  });
+
   const message: Message = {
     id: 'ai1', role: 'ai', content: 'A [1].',
     sources: [{ fileName: 'a.pdf', content: 'x', score: 1 }],

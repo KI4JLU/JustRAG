@@ -39,7 +39,10 @@ describe('MessageContent', () => {
     // the open timeline shows the thinking row with the rendered reasoning.
     it('renders reasoning as the thinking step of the timeline', async () => {
         render(<MessageContent content="Hello" reasoning="Thinking process" reasoningOpen onToggleReasoning={() => {}} />);
-        expect(screen.getByText('Thought')).toBeInTheDocument();
+        // The header says what the log did (stored without a time); the row is titled with the trace.
+        expect(screen.getByRole('button', { name: 'Analyzed' })).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Analyzed' }));
+        fireEvent.click(screen.getByText('Thinking process').closest('[data-stage]')!.querySelector('button')!);
         expect(await screen.findByText('Thinking process', { selector: 'p' })).toBeInTheDocument();
     });
 
@@ -49,12 +52,14 @@ describe('MessageContent', () => {
             t: (k: string) => translations[k as keyof typeof translations]?.de ?? k,
         } as unknown as ReturnType<typeof ThemeContext.useTheme>);
         render(<MessageContent content="Hallo" reasoning="Denkprozess" />);
-        expect(screen.getByRole('button', { name: 'Nachgedacht' })).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getByRole('button', { name: 'Analysiert' })).toHaveAttribute('aria-expanded', 'false');
     });
 
-    it('names the live thinking in the header while the answer is prepared', () => {
-        render(<MessageContent content="" reasoning="Thinking..." isThinking isStreaming />);
-        expect(screen.getByRole('button', { name: 'Thinking …' })).toBeInTheDocument();
+    it('heads a working answer with the time; the live thinking is its running row', () => {
+        render(<MessageContent content="" reasoning="Thinking..." isThinking workState="working" />);
+        expect(screen.getByRole('button', { name: /^Working for 1s$/ })).toHaveAttribute('aria-expanded', 'true');
+        // The live row is titled with the trace's latest line.
+        expect(screen.getByText('Thinking...').closest('[data-stage]')).toHaveAttribute('data-step-status', 'running');
     });
 
     // Oracle: expanded while the answer is prepared, collapsed as soon as its
@@ -63,8 +68,8 @@ describe('MessageContent', () => {
     it('keeps the steps expanded while preparing and collapses them when the answer text starts', () => {
         const onToggle = vi.fn();
         const steps: TrajectoryEvent[] = [{ stage: 'plan', queries: ['a'] }];
-        const { rerender } = render(<MessageContent content="" trajectory={steps} isStreaming reasoningOpen={false} onToggleReasoning={onToggle} />);
-        const header = () => screen.getByRole('button', { name: /^Made a plan$|^Plan$/ });
+        const { rerender } = render(<MessageContent content="" trajectory={steps} workState="working" reasoningOpen={false} onToggleReasoning={onToggle} />);
+        const header = () => screen.getByRole('button', { name: /^Working for|^Made a plan$/ });
         expect(header()).toHaveAttribute('aria-expanded', 'true');
 
         fireEvent.click(header());
@@ -73,7 +78,7 @@ describe('MessageContent', () => {
         expect(header()).toHaveAttribute('aria-expanded', 'true');
         expect(onToggle).not.toHaveBeenCalled();
 
-        rerender(<MessageContent content="Answer so far" trajectory={steps} isStreaming reasoningOpen={false} onToggleReasoning={onToggle} />);
+        rerender(<MessageContent content="Answer so far" trajectory={steps} workState="working" reasoningOpen={false} onToggleReasoning={onToggle} />);
         expect(header()).toHaveAttribute('aria-expanded', 'false');
 
         rerender(<MessageContent content="Answer." trajectory={steps} reasoningOpen={false} onToggleReasoning={onToggle} />);
@@ -83,7 +88,7 @@ describe('MessageContent', () => {
     it('toggles the caller-owned open state from the header', () => {
         const onToggle = vi.fn();
         render(<MessageContent content="Hello" reasoning="x" reasoningOpen={false} onToggleReasoning={onToggle} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Thought it over' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Analyzed' }));
         expect(onToggle).toHaveBeenCalledTimes(1);
     });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildCitationModel, cleanSourceTitle, isConfluenceUrl, originUrlOf, parseTableChunk, recordForSpan, sourceKind, withoutOriginLine } from './sourceDisplay';
+import { buildCitationModel, cleanSourceTitle, isConfluenceUrl, originUrlOf, parseTableChunk, recordForSpan, sourceKind, sourceMeta, webHost, withoutOriginLine } from './sourceDisplay';
 
 const src = (index: number, fileName: string, fileId = fileName, pages?: number[]) => ({ index, fileName, fileId, content: '', score: 0.5, pages });
 
@@ -90,4 +90,15 @@ describe('isConfluenceUrl', () => {
     // http and https of one host are the same system.
     expect(isConfluenceUrl('http://confluence.example.com/docs/page', 'https://confluence.example.com/docs')).toBe(true);
   });
+});
+
+describe('web sources', () => {
+    it('groups a web page by its address, keeps its title and names its host', () => {
+        const web = { fileName: 'Wetter Gießen | wetter.com', url: 'https://www.wetter.com/x', content: 'Regen', score: 0, createdAt: '2026-12-14T09:00:00Z' };
+        const model = buildCitationModel('A [1] B [2] C [3]', [web, { ...web, content: 'Wind' }, { ...web, url: 'https://other.de/', fileName: 'Other' }]);
+        expect(model.cited).toHaveLength(2);
+        expect(model.cited[0]).toMatchObject({ title: 'Wetter Gießen | wetter.com', kind: 'web', url: 'https://www.wetter.com/x', dateIso: web.createdAt });
+        expect(sourceMeta(k => k, model.cited[0])).toContain('wetter.com');
+        expect(webHost('not a url')).toBe('not a url');
+    });
 });

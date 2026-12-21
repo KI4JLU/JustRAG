@@ -1,4 +1,5 @@
 import { turnNoticeKey } from '../../chatTurns/notice';
+import { answerWorkState } from '../agentSteps/workState';
 import { isQueuedAnswer } from './queuedAnswer';
 import { memo, useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
@@ -32,10 +33,14 @@ import { AttachmentChipItem } from './AttachmentChipItem';
 import { InjectionBadge } from '../files/InjectionBadge';
 
 interface MessageBubbleProps {
+    /** The message belongs to an agent chat (MessageContent's agentChat). */
+    agentChat?: boolean;
     blockRemoteMedia?: boolean;
     message: Message;
     readOnly?: boolean;
     isStreaming?: boolean;
+    /** An agent answer paused for the user's decision: it is not finished, so it has no footer. */
+    awaitingDecision?: boolean;
     /** The last message of the transcript: its action row stays visible at rest. */
     isLatest?: boolean;
     onPdfOpen?: (fileId: string, fileName: string, page: number) => void;
@@ -228,7 +233,7 @@ function ConflictsDetails({ conflicts, t }: { conflicts: MessageConflict[]; t: (
     );
 }
 
-function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true, message: rawMessage, readOnly = false, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
+function MessageBubble({ agentChat, blockRemoteMedia, literalBrackets, noSourcesNote = true, message: rawMessage, readOnly = false, showCitations = true, isStreaming, awaitingDecision, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
     const { t, language } = useTheme();
     // An answer without its citations for a caller who may not see them.
     // Everything below — rendering, copy and export — reads this one object.
@@ -239,9 +244,12 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
     const stopped = message.turnStatus === 'stopped';
     const turnNotice = turnNoticeKey(message.turnStatus, message.turnReason);
     const regenerate = message.turnStatus === 'failed' ? undefined : onRegenerate;
-    const isThinking = Boolean(isStreaming && message.reasoning && !message.content);
-    // Nothing works on a queued answer yet, so it shows no step timeline.
+    // The turn's own text: a resumed agent answer shows the paused runs' text (carriedText) before it.
+    const answerStarted = message.carriedText === undefined ? !!message.content : message.content.length > message.carriedText.length;
+    const isThinking = Boolean(isStreaming && message.reasoning && !answerStarted);
+    // A queued answer's work log says so in its header; nothing works on it yet.
     const queued = isQueuedAnswer(message);
+    const workState = answerWorkState({ queued, waiting: awaitingDecision, streaming: isStreaming, turnStatus: message.turnStatus });
     const isMobile = useIsMobileContext();
     const reducedMotion = useReducedMotion();
     const [isHovered, setIsHovered] = useState(false);
@@ -302,6 +310,9 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
     // end of the turn — the checks after it (citations, fact check) can take
     // a while and join the footer when they finish.
     const actionsReady = !!message.id && !isTempMessageId(message.id);
+    // A working agent's text is not the answer yet: it can still move into the
+    // work log, and more follows. Its actions wait for the turn's end.
+    const unfinished = !!agentChat && !!isStreaming && message.role === 'ai';
     // A question carries its bubble inside the row, with its action row below it.
     const isQuestion = message.role === 'user' && !message.isEnhanced;
     const revealClass = 'transition-[opacity,visibility] duration-150 motion-reduce:transition-none data-[revealed=false]:invisible data-[revealed=false]:opacity-0';
@@ -410,7 +421,7 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
     return (
         <MessageContextMenu
             message={message}
-            enabled={!readOnly && actionsReady && !message.isEnhanced}
+            enabled={!readOnly && actionsReady && !unfinished && !message.isEnhanced}
             onOpenChange={handleMenuOpenChange}
             onOpenNegativeFeedback={onFeedback ? () => {
                 if (isMobile) setTouchFeedbackRequested(true);
@@ -465,9 +476,7 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
                 onBlur={isMobile || readOnly ? undefined : () => setIsFocused(false)}
                 tabIndex={readOnly ? undefined : 0}
             >
-                {queued ? (
-                    <p role="status" className="text-sm text-on-surface-variant">{t('chatTurnQueued')}</p>
-                ) : message.role === 'ai' ? (
+                {message.role === 'ai' ? (
                     // Inert wrapper. It used to be role="button" tabIndex={0} purely to
                     // carry the citation click/keydown delegation, which made screen
                     // readers announce the entire answer as a single button. Citation
@@ -478,9 +487,11 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
                             literalBrackets={literalBrackets}
                             blockRemoteMedia={blockRemoteMedia}
                             content={message.content}
+                            answerStarted={answerStarted}
+                            agentChat={agentChat}
                             reasoning={message.reasoning}
                             isThinking={isThinking}
-                            isStreaming={!!isStreaming}
+                            workState={workState}
                             sources={message.sources}
                             citationModel={citationModel}
                             suspectCitations={suspect}
@@ -537,12 +548,13 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
                     </Button>
                 )}
 
-                {message.role === 'ai' && turnNotice && (
-                    <Alert tone={stopped ? 'warning' : 'error'} role="status">
+                {/* A failed answer says why and offers a retry, outside the work log's fold.
+                    A stopped one needs no notice: its work log's header says so
+                    ("Nach 12 Sek. gestoppt"), and the user writes a follow-up. */}
+                {message.role === 'ai' && turnNotice && !stopped && (
+                    <Alert tone="error" role="status">
                         <AlertDescription>{t(turnNotice)}</AlertDescription>
-                        {/* A stopped answer has no action: the user writes a
-                            follow-up, the stopped text is in its history. */}
-                        {message.id && !stopped && (
+                        {message.id && (
                             <AlertAction>
                                 <Button type="button" size="sm" variant="outline" disabled={!onRegenerate}
                                     onClick={() => onRegenerate?.(message.id!)}>
@@ -556,7 +568,7 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
                 {/* §8 answer footer: shown on hover, focus inside the answer or a tap,
                     keeping its space while hidden. The source list and the actions wait for
                     the saved answer; checks join as they arrive. */}
-                {message.role === 'ai' && !message.isEnhanced && (!isStreaming || message.content || message.reasoning) && (
+                {message.role === 'ai' && !message.isEnhanced && !awaitingDecision && (!isStreaming || message.content || message.reasoning) && (
                     <Sources
                         className="mb-0"
                         open={sourcesExpanded}
@@ -602,8 +614,9 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true
                             {/* Shown once the answer is saved — not during generation;
                                 sources and checks join the footer as they
                                 arrive. While the turn's checks still run, the actions
-                                that start a new turn wait for it. */}
-                            {!readOnly && actionsReady && (!isMobile || touchFeedbackRequested) && (
+                                that start a new turn wait for it. An answer with a
+                                stored id but no text yet (a detached turn) has none. */}
+                            {!readOnly && actionsReady && (!isMobile || touchFeedbackRequested) && !unfinished && !(isStreaming && !message.content) && (
                                 <div data-testid="answer-actions" className="min-w-0">
                                     <MessageActions
                                         message={message}

@@ -1,6 +1,6 @@
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Upload } from 'lucide-react';
 import { Alert, Badge, Button, PanelSection, SettingsRow, Skeleton, Stack, Switch } from '@ki4jlu/design-system';
 import { useAdminAgentSettings, type PluginForm } from '../../../contexts/AdminAgentSettingsContext';
 import { useTheme } from '../../../contexts/ThemeContext';
@@ -14,6 +14,8 @@ import { useRepositoryCredential } from '../../../hooks/useRepositoryCredential'
 import { PluginSourceFields, PluginSyncStatus } from './PluginSourceFields';
 import { PluginWebhook } from './PluginWebhook';
 import { PluginSnapshotView } from './PluginSnapshotView';
+import { PluginZipDropzone } from './PluginUpload';
+import { usePluginZipUpload } from '../../../hooks/usePluginZipUpload';
 
 interface EditorProps extends PluginPageProps {
     form: Extract<PluginForm, { kind: 'edit' }>;
@@ -49,13 +51,13 @@ export function PluginEditor(props: EditorProps) {
     </Stack>;
 }
 
-const RevisionRow = memo(function RevisionRow({ revision, live, newest, blocked, onActivate }: {
-    revision: PluginDetail['revisions'][number]; live: boolean; newest: boolean; blocked: boolean; onActivate: (commit: string) => void;
+const RevisionRow = memo(function RevisionRow({ revision, live, newest, blocked, liveLabel, onActivate }: {
+    revision: PluginDetail['revisions'][number]; live: boolean; newest: boolean; blocked: boolean; liveLabel: string; onActivate: (commit: string) => void;
 }) {
     const { t, language } = useTheme();
     return <SettingsRow label={<code className="break-all">{revision.commit}</code>}
         description={<time dateTime={revision.fetched_at}>{new Date(revision.fetched_at).toLocaleString(language)}</time>}>
-        <Stack align="start">{live ? <Badge>{t('pluginLive')}</Badge> : newest ? <Badge>{t('pluginDraft')}</Badge>
+        <Stack align="start">{live ? <Badge>{t(liveLabel)}</Badge> : newest ? <Badge>{t('pluginDraft')}</Badge>
             : <Button variant="outline" disabled={blocked} onClick={() => onActivate(revision.commit)}><span className="whitespace-normal">{t('pluginRollback')}</span></Button>}</Stack>
     </SettingsRow>;
 });
@@ -75,9 +77,16 @@ function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: Ed
     const sourceForm = useRef<HTMLFormElement>(null);
     const credential = useRepositoryCredential();
     const dirty = pluginDirty || hasPendingToken || credential.pending;
-    const repository = (form.repository ?? detail.repository_url).trim();
-    const branch = (form.branch ?? detail.branch).trim();
-    const changingSource = repository !== detail.repository_url;
+    // Both have no repository; what ships with Atlas can only be switched and limited.
+    const platform = detail.source === 'platform';
+    const uploaded = detail.source === 'upload' || platform;
+    // An upload's revisions are versions (content hashes), not commits.
+    const liveLabel = uploaded ? 'pluginLiveVersion' : 'pluginLive';
+    const noRevision = t(uploaded ? 'pluginNoVersion' : 'pluginNoCommit');
+    const repository = (form.repository ?? detail.repository_url ?? '').trim();
+    const branch = (form.branch ?? detail.branch ?? '').trim();
+    const changingSource = !uploaded && repository !== detail.repository_url;
+    const sourceReady = uploaded || (!!repository && !!branch);
     const [error, setError] = useState<ErrorInfo | null>(null);
     const bindCredentialForm = useCallback((node: HTMLFormElement | null) => {
         credentialForm.current = node;
@@ -120,12 +129,13 @@ function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: Ed
         setPluginForm(current => current?.kind === 'edit' && current.item.id === detail.id
             ? { ...current, generation: current.generation + 1 } : current);
     }, [setPluginForm, detail.id]);
+    const zip = usePluginZipUpload(detail.id, refreshDetail, dirty);
     const activate = useCallback((commit: string) => {
         void run(() => axios.post(url + '/activate', { commit }), refreshDetail);
     }, [run, url, refreshDetail]);
 
     async function save() {
-        if (busy || !dirty || !repository || !branch) return;
+        if (busy || !dirty || !sourceReady) return;
         const auth = credential.take();
         const changes = { ...edits };
         for (const [name, { url }] of Object.entries(snapshot?.connectors ?? {})) {
@@ -146,7 +156,7 @@ function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: Ed
             ...(form.enabled !== undefined && { enabled }),
             ...(form.availability !== undefined && { available_to: availability }),
             ...(changingSource && { repository_url: repository }),
-            ...(branch !== detail.branch && { branch }),
+            ...(!uploaded && branch !== detail.branch && { branch }),
             ...(form.schedule !== undefined && { sync_schedule: form.schedule }),
             ...(form.autoActivate !== undefined && { auto_activate: form.autoActivate }),
             ...(!changingSource && auth && { credential: auth }),
@@ -160,7 +170,7 @@ function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: Ed
     }
 
     const overview = <Stack>
-        <p className="m-0 text-sm text-on-surface-variant">{t('pluginFooterHint')}</p>
+        <p className="m-0 text-sm text-on-surface-variant">{t(platform ? 'pluginPlatformHint' : uploaded ? 'pluginUploadFooterHint' : 'pluginFooterHint')}</p>
         <PanelSection title={t('pluginAvailability')}>
             <SettingsRow label={t('pluginEnabled')} labelId={id + '-enabled'} description={<span id={id + '-enabled-help'}>{t('pluginEnabledHelp')}</span>}
                 control={<Switch aria-labelledby={id + '-enabled'} aria-describedby={id + '-enabled-help'} checked={enabled} disabled={busy}
@@ -170,19 +180,21 @@ function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: Ed
                 onValueChange={value => setPluginForm({ ...form, availability: value === detail.available_to ? undefined : value as PluginDetail['available_to'] })} />
         </PanelSection>
         <form id={id} method="post" noValidate ref={sourceForm} onSubmit={event => { event.preventDefault(); void save(); }}>
-            <Stack><PluginSourceFields form={form} detail={detail} busy={busy} credential={credential} /></Stack>
+            {!uploaded && <Stack><PluginSourceFields form={form} detail={detail} busy={busy} credential={credential} /></Stack>}
         </form>
-        <PluginWebhook item={detail} url={url} changingSource={changingSource} />
-        <PanelSection title={t('pluginHistory')}>
+        {platform ? null : uploaded ? <PanelSection title={t('pluginUploadVersion')} hint={t('pluginUploadVersionHelp')}>
+            <PluginZipDropzone zip={zip} showError={false} title={t('pluginUploadVersionTitle')} hint={t('pluginUploadHint')} />
+        </PanelSection> : <PluginWebhook item={detail} url={url} changingSource={changingSource} />}
+        {!platform && <PanelSection title={t('pluginHistory')}>
             <PluginSyncStatus item={detail} />
-            <SettingsRow label={t('pluginLive')}><code className="break-all">{detail.live_commit ?? t('pluginNoCommit')}</code></SettingsRow>
-            <SettingsRow label={t('pluginNewest')}><code className="break-all">{detail.newest_commit ?? t('pluginNoCommit')}</code></SettingsRow>
+            <SettingsRow label={t(liveLabel)}><code className="break-all">{detail.live_commit ?? noRevision}</code></SettingsRow>
+            <SettingsRow label={t(uploaded ? 'pluginNewestVersion' : 'pluginNewest')}><code className="break-all">{detail.newest_commit ?? noRevision}</code></SettingsRow>
             {detail.draft && detail.newest_commit && <SettingsRow label={t('pluginDraft')} description={t('pluginWaiting')}>
                 <Stack align="start"><Button disabled={busy || dirty || review !== 'draft' || !!revisions.find(r => r.commit === detail.newest_commit)?.validation_error} onClick={() => activate(detail.newest_commit!)}>{t('pluginActivate')}</Button></Stack></SettingsRow>}
             {revisions.slice(0, count).map(revision =>
                 <RevisionRow key={revision.commit} revision={revision} live={revision.commit === detail.live_commit}
-                    newest={revision.commit === detail.newest_commit} blocked={busy || dirty || !!revision.validation_error} onActivate={activate} />)}
-        </PanelSection>
+                    newest={revision.commit === detail.newest_commit} blocked={busy || dirty || !!revision.validation_error} liveLabel={liveLabel} onActivate={activate} />)}
+        </PanelSection>}
     </Stack>;
 
     return <Stack className="break-words" gap="lg">
@@ -191,16 +203,19 @@ function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: Ed
         {syncError && (!detail.last_sync_error || detail.last_sync_error !== syncError.code) &&
             <Alert tone="error">{userErrorMessage(syncError, t)}</Alert>}
         {error != null && <Alert tone="error">{userErrorMessage(error, t)}</Alert>}
+        {zip.error && <Alert tone="error">{zip.error}</Alert>}
         {detail.draft && detail.live && <SelectFieldRow label={t('pluginReview')} value={review} onValueChange={setReview}
-            options={[{ value: 'draft', label: t('pluginDraft') }, { value: 'live', label: t('pluginLive') }]} />}
+            options={[{ value: 'draft', label: t('pluginDraft') }, { value: 'live', label: t(liveLabel) }]} />}
         <PluginSnapshotView key={review} overview={overview} snapshot={snapshot} settings={settings} edits={edits} onChange={editConnector} disabled={busy || changingSource}
-            otherSnapshot={review === 'draft' ? detail.live : detail.draft} otherLabel={t(review === 'draft' ? 'pluginLive' : 'pluginDraft')}
+            otherSnapshot={review === 'draft' ? detail.live : detail.draft} otherLabel={t(review === 'draft' ? liveLabel : 'pluginDraft')}
             credentialFormRef={bindCredentialForm} onTokenChange={updatePendingTokens} onSave={save} />
         <FooterActions slot={footerSlot}>
-            <Button variant="ghost" className="text-error" onClick={remove} disabled={busy}>{t('pluginDelete')}</Button>
+            {!platform && <Button variant="ghost" className="text-error" onClick={remove} disabled={busy}>{t('pluginDelete')}</Button>}
             <Button variant="outline" onClick={onBack} disabled={busy}>{t(dirty ? 'cancel' : 'done')}</Button>
-            <Button variant="outline" disabled={busy || dirty} onClick={onSync}><RefreshCw aria-hidden="true" />{t('pluginSync')}</Button>
-            <Button type="submit" form={id} disabled={!dirty || busy || !repository || !branch}>{t('saveSettings')}</Button>
+            {platform ? null : uploaded
+                ? <Button variant="outline" disabled={busy || dirty} onClick={zip.browse}><Upload aria-hidden="true" />{t('pluginUploadVersion')}</Button>
+                : <Button variant="outline" disabled={busy || dirty} onClick={onSync}><RefreshCw aria-hidden="true" />{t('pluginSync')}</Button>}
+            <Button type="submit" form={id} disabled={!dirty || busy || !sourceReady}>{t('saveSettings')}</Button>
         </FooterActions>
     </Stack>;
 }

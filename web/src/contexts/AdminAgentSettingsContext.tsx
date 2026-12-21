@@ -5,8 +5,8 @@ import { useTheme } from './ThemeContext';
 import { useToast } from './ToastContext';
 import { useFormValidation } from '../hooks/useFormValidation';
 import {
-    agentDraft, sameDraft, trimSetting, validAgentText, validStepLimit,
-    type AdminAgent, type AgentDraft, type AgentSettings,
+    agentDraft, sameDraft, trimSetting, validAgentText, validCountry, validDomains, validPlace, validStepLimit, validUses, webChanged, webPayload,
+    type AdminAgent, type AgentDraft, type AgentSettings, type ToolLevel, type WebDraft,
 } from '../components/admin/agentSettings';
 import type { ConnectorEdit, PluginSummary } from '../hooks/useAgentPlugins';
 import { userErrorMessage } from '../utils/userErrors';
@@ -63,7 +63,21 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
         name: (v: string) => !validAgentText(v, 1, 100) && t('admAgentNameError'),
         description: (v: string) => !validAgentText(v, 0, 1000) && t('admAgentDescriptionError'),
         max_steps: (v: string) => !validStepLimit(v) && t('admAgentStepsError'),
+        search_max_uses: (v: string) => !validUses(v) && t('admAgentUsesError'),
+        fetch_max_uses: (v: string) => !validUses(v) && t('admAgentUsesError'),
+        domains: (v: string) => !validDomains(v) && t('admAgentDomainsError'),
+        country: (v: string) => !validCountry(v) && t('admAgentCountryError'),
+        city: (v: string) => !validPlace(v) && t('admAgentPlaceError'),
+        region: (v: string) => !validPlace(v) && t('admAgentPlaceError'),
     };
+    /** The draft's validated fields by input name. Web fields pass while the server sends no web options. */
+    const fields = (d: AgentDraft): Record<keyof typeof rules, string> => ({
+        name: d.name, description: d.description, max_steps: d.max_steps,
+        search_max_uses: d.web?.search_max_uses ?? '1', fetch_max_uses: d.web?.fetch_max_uses ?? '1',
+        // "All domains" needs no list; the two other modes need one.
+        domains: d.web && d.web.domain_mode !== 'none' ? d.web.domains : 'example.org', country: d.web?.country ?? '',
+        city: d.web?.city ?? '', region: d.web?.region ?? '',
+    });
     const { errors, validate, clearError, clearAll } = useFormValidation(rules);
     const enabled = savedFlags?.agent_chat_enabled;
     const loadFlags = active && !savedFlags;
@@ -132,16 +146,26 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
         if (active) return () => releaseCleanForm();
     }, [active]);
 
-    function edit<K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) {
+    function edit<K extends 'name' | 'description' | 'max_steps' | 'availability'>(key: K, value: AgentDraft[K]) {
         setDraft(prev => prev && ({ ...prev, [key]: value }));
         if (!(key in rules) || !rules[key as keyof typeof rules](value)) clearError(key);
     }
+    function editWeb<K extends keyof WebDraft>(key: K, value: WebDraft[K]) {
+        setDraft(prev => prev?.web ? { ...prev, web: { ...prev.web, [key]: value, touched: true } } : prev);
+        const field = key === 'domain_mode' ? 'domains' : key;
+        if (field in rules) clearError(field);
+    }
+    /** Sets the level of the named tools (one row, or every row of a group). */
+    const setToolLevels = (names: readonly string[], level: ToolLevel) => {
+        setDraft(prev => prev && ({ ...prev, tools: { ...prev.tools, ...Object.fromEntries(names.map(name => [name, level])) } }));
+    };
 
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!dirty || saving || !flags || !savedFlags) return;
-        if (agentDirty && draft && !validate(draft)) {
-            const first = (Object.keys(rules) as (keyof typeof rules)[]).find(key => rules[key](draft[key]));
+        if (agentDirty && draft && !validate(fields(draft))) {
+            const values = fields(draft);
+            const first = (Object.keys(rules) as (keyof typeof rules)[]).find(key => rules[key](values[key]));
             event.currentTarget.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
             return;
         }
@@ -151,12 +175,24 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
             // The agent route still needs the old gate when this save also switches chat off.
             if (agentDirty && agent && draft) {
                 const { data } = await axios.put<AgentSettings>(agentsUrl + '/' + encodeURIComponent(agent.id), {
-                    ...draft, name: trimSetting(draft.name), description: trimSetting(draft.description),
+                    name: trimSetting(draft.name), description: trimSetting(draft.description), availability: draft.availability,
                     max_steps: draft.max_steps === '' ? null : Number(draft.max_steps),
+                    // An older server without tool levels refuses unknown fields: send them only when it reported them.
+                    ...(agent.settings.tools && { tools: draft.tools }),
+                    // Only changed web options: stored options the server could not
+                    // read stay off until an admin sets them on purpose.
+                    ...(draft.web && webChanged(draft.web, agent.settings.web) && { web: webPayload(draft.web) }),
                 });
                 discoveryChanged = true;
                 setAgent({ ...agent, settings: data });
                 setDraft(agentDraft(data));
+                // Which tools can run follows the saved levels: read the list again.
+                // The PUT's answer stays the saved truth for the form. A failed
+                // re-read keeps the old status rows; the save itself succeeded.
+                try {
+                    const fresh = (await axios.get<AdminAgent[]>(agentsUrl)).data.find(item => item.id === agent.id);
+                    if (fresh) setAgent({ ...fresh, settings: data });
+                } catch { /* status rows refresh on the next visit */ }
             }
             if (flagsDirty) {
                 await axios.post(configUrl, { configs: flagPatch });
@@ -192,7 +228,7 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
         if (agent) setDraft(agentDraft(agent.defaults));
         clearAll();
     }
-    return { canWriteGlobal, view, setView, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, discard, retry,
+    return { canWriteGlobal, view, setView, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, editWeb, setToolLevels, restore, discard, retry,
         pluginForm, setPluginForm, pluginBusy, setPluginBusy, pluginDirty };
 }
 

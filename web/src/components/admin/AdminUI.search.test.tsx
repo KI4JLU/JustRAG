@@ -63,12 +63,17 @@ describe('AdminUI search', () => {
     it.each([
         ['adminAtlasAgent', 'adminTabAgents'],
         ['mcp_servers', 'admMcpTitle'],
-        ['kb_search', 'admMcpTitle'],
         ['chat_code_exec_enabled', 'admMcpTitle'],
     ])('finds %s in its own section', async (query, label) => {
         render(<AdminHarness userRole="superadmin" />);
         await userEvent.type(screen.getByRole('searchbox'), query);
         await waitFor(() => expect(navNames()).toEqual([label]));
+    });
+
+    it('finds kb_search in the MCP tools and in the agent tool levels', async () => {
+        render(<AdminHarness userRole="superadmin" />);
+        await userEvent.type(screen.getByRole('searchbox'), 'kb_search');
+        await waitFor(() => expect(new Set(navNames())).toEqual(new Set(['adminTabAgents', 'admMcpTitle'])));
     });
 
     it('offers the agent form in admin search and omits the MCP and legacy sections', async () => {

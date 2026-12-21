@@ -41,9 +41,14 @@ it.each<{ label: string; decision: ToolDecision; result: string }>([
   const { rerender } = render(<AgentApproval pause={pause} allowChat busy={false} onChoose={choose} />);
   fireEvent.click(screen.getByRole('button', { name: label }));
   expect(choose).toHaveBeenCalledExactlyOnceWith(decision);
-  rerender(<AgentApproval pause={pause} allowChat busy decision={decision} onChoose={choose} />);
-  expect(screen.getByRole('button', { name: label })).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.getByRole('button', { name: label })).toBeDisabled();
+  // Decided: the card says so in its badge at once and offers no second choice.
+  const undo = vi.fn();
+  rerender(<AgentApproval pause={pause} allowChat busy={false} decision={decision} onChoose={choose} onUndo={undo} waitingOthers />);
+  expect(screen.getByText(result)).toBeVisible();
+  expect(screen.queryByRole('button', { name: label })).toBeNull();
+  expect(screen.getByText(translations.agentApprovalWaitingOthers.en)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: translations.agentApprovalChange.en }));
+  expect(undo).toHaveBeenCalledOnce();
   rerender(<ApprovalResult approval={{ runId: 'run', toolCallId: 'call', interruptId: 'i', questionId: 'q',
     tool: 'run_skill_script', approved: decision.approved, scope: decision.approved ? decision.scope : 'once', automatic: false }} />);
   expect(screen.getByText(result)).toBeVisible();

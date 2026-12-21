@@ -104,8 +104,8 @@ function appNameShell(): Plugin {
  * Three things have to move together, which is why this is one plugin and not
  * three scattered options:
  *
- *   1. MODULE resolution — the bare specifier is aliased to <ds>/src/index.ts.
- *      Exact-match regex, so the `/eslint-plugin` subpath is untouched (ESLint
+ *   1. MODULE resolution — the bare specifier is aliased to <ds>/src/index.ts,
+ *      `/a2ui` to its own. Exact-match regexes, so the `/eslint-plugin` subpath is untouched (ESLint
  *      does not read this config anyway, it resolves through node_modules).
  *   2. CSS resolution — Tailwind 4 resolves `@import`/`@source` with its OWN
  *      resolver, which knows nothing about Vite aliases. So index.css is
@@ -157,7 +157,10 @@ function localDesignSystem(): Plugin | null {
     enforce: 'pre',
     config: () => ({
       resolve: {
-        alias: [{ find: /^@ki4jlu\/design-system$/, replacement: entry }],
+        alias: [
+          { find: /^@ki4jlu\/design-system$/, replacement: entry },
+          { find: /^@ki4jlu\/design-system\/a2ui$/, replacement: path.join(dsRoot, 'src/a2ui/index.ts') },
+        ],
         dedupe: [
           'react',
           'react-dom',

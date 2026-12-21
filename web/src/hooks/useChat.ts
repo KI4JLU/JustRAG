@@ -53,6 +53,22 @@ interface UseChatParams {
   userId?: string;
 }
 
+/**
+ * Whether the server retries this failed answer in place: nothing the server
+ * has follows it, and its turn is of this chat. A branch copies the message
+ * without the turn, so a message older than its branch has none. An answer of
+ * this session (renderKey) carries the browser's clock and is never a copy.
+ */
+function isLastOwnAnswer(tree: ReadonlyMap<string, Message>, answerId: string, chat: ChatEntry | null): boolean {
+  for (const message of tree.values()) {
+    if (message.parentMessageId === answerId && message.id && !isTempMessageId(message.id)) return false;
+  }
+  const answer = tree.get(answerId);
+  const written = answer?.renderKey ? undefined : answer?.createdAt;
+  const copied = !!chat?.branchedFromChatId && !!written && Date.parse(written) < Date.parse(chat.createdAt);
+  return !copied;
+}
+
 interface RegenerateAttempt {
   questionId: string;
   text: string;
@@ -92,6 +108,7 @@ export function useChat({
   // An agent chat's topic is a setting of the chat, not a place: its new-chat
   // text stays put when the topic changes or disappears.
   const draftKb = agent ? null : currentKb?.id;
+  const isAgentChat = !!agent;
   const [draft] = useState(() => createComposerDraft(draftKeyFor(draftKb, null)));
 
   // The role a NEW chat starts in (a role card on the start page). Sent
@@ -383,6 +400,10 @@ export function useChat({
         setActiveLeafId(leaf => {
           if (leaf === optimisticAnswer?.id || leaf === questionId || (!leaf && persistedPath?.length)
             || (leaf?.startsWith('temp-error-') && persistedPath?.length)) return answerId;
+          // A resumed agent turn answers the paused one's question: it takes the paused answer's place
+          // directly. In an agent chat every answer to one question is a run of the same turn (regenerate
+          // and edit open a branch chat); a topic chat's sibling the reader shows stays.
+          if (isAgentChat && leaf && questionId && leaf !== answerId && messageTreeRef.current.get(leaf)?.parentMessageId === questionId) return answerId;
           // Another device can add a new turn under the last visible answer.
           if (persistedPath?.at(-2)?.id === questionId && persistedPath?.at(-3)?.id === leaf) return answerId;
           return leaf;
@@ -397,7 +418,7 @@ export function useChat({
     present();
     if (target && !turns.chatAnswers(activeChatId)?.get(target.turnId)) turns.open(activeChatId, target.turnId);
     return unsubscribe;
-  }, [turns, activeChatId, chatLoadStatus, chatVisible, transcriptKey, setMessageTree, setActiveLeafId, runningTarget]);
+  }, [turns, activeChatId, chatLoadStatus, chatVisible, transcriptKey, setMessageTree, setActiveLeafId, runningTarget, messageTreeRef, isAgentChat]);
 
   const latestTurn = marker?.turn;
   useEffect(() => {
@@ -621,7 +642,7 @@ export function useChat({
    *  - „Verzweigen" on an answer — branched at that answer, ready for a
    *    different follow-up;
    *  - „Antwort neu generieren" — branched at the question, which the branch
-   *    then answers (handleRegenerate);
+   *    then answers (handleRegenerate; a failed answer is retried in place);
    *  - editing a question — branched at the turn before it (an empty branch
    *    for the first question), where the edit is then sent.
    * Resolves to the id of the copied message (undefined for an empty branch),
@@ -635,7 +656,8 @@ export function useChat({
     const selection = selectSeqRef.current;
     try {
       const res = await axios.post(`${API_BASE_URL}/api/chats/${chatId}/branch`, messageId ? { messageId } : {});
-      const { copiedMessageId, ...branch } = res.data as ChatEntry & { copiedMessageId?: string };
+      const { copiedMessageId, workspaceOmitted, ...branch } = res.data as ChatEntry & { copiedMessageId?: string; workspaceOmitted?: boolean };
+      if (workspaceOmitted) toast.info(t('chatBranchWithoutFiles'));
       addChat(branch);
       // The user went elsewhere while the branch was made (another chat, a new
       // one, another view): it joins the history, but must not pull them back
@@ -695,6 +717,8 @@ export function useChat({
    * The new answer goes into a branch chat instead (openBranch), so a chat
    * never holds two versions of a turn.
    */
+  // The requests of retries that may have reached the server: the next click repeats the same one.
+  const failedRetries = useRef(new Map<string, RegenerateSend>());
   const regenerating = useRef(new Set<string>());
   const handleRegenerate = useCallback(async (aiMessageId: string) => {
     if (detachedTurnPending || chatSwitchingRef.current || regenerating.current.has(aiMessageId)) return;
@@ -716,6 +740,23 @@ export function useChat({
         const userMessageId = nearestPersistedAncestorId(messageTreeRef.current, aiMsg.parentMessageId);
         const userMsg = userMessageId ? messageTreeRef.current.get(userMessageId) : undefined;
         if (!userMessageId || userMsg?.role !== 'user') return;
+
+        // "Erneut versuchen": a failed answer is no version worth keeping, so the
+        // new one takes its place in this chat and goes on with what was done.
+        // Not once the chat went on after it: then it is answered anew in a branch.
+        if (aiMsg.turnStatus === 'failed' && isLastOwnAnswer(messageTreeRef.current, aiMessageId, selectedChat.current)) {
+          const chatId = activeChatIdRef.current;
+          const send = failedRetries.current.get(aiMessageId) ?? {};
+          const accepted = await stream.handleSendMessage({ preventDefault() {} } as React.FormEvent, userMsg.content, userMessageId, undefined,
+            { retryOf: { aiMessageId, userMessageId }, regenerateRetry: send, onAccepted: release });
+          if (accepted) failedRetries.current.delete(aiMessageId);
+          else if (send.refusal && activeChatIdRef.current === chatId) {
+            // Refused: a new click is a new request. Without an answer it may have arrived.
+            failedRetries.current.set(aiMessageId, send.ambiguous ? { request: send.request } : {});
+            toast.error(send.refusal);
+          }
+          return;
+        }
 
         const questionId = await openBranch(userMessageId);
         if (!questionId) return;

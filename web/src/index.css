@@ -567,10 +567,10 @@ button.source-card {
   font-size: 0.875rem;
 }
 
-/* Agent step timeline (components/agentSteps): the list eases open and shut
- * (on the height Radix measures for a Collapsible), and each step fades in as
- * it mounts, so steps arriving while the answer is generated appear one by
- * one. The DS ChainOfThought's own animate-* classes are no-ops (the DS ships
+/* Work log (components/agentSteps/WorkLog): the list eases open and shut
+ * (on the height Radix measures for a Collapsible), and a step that arrives
+ * while the log is on screen fades in (WorkLog sets .agent-step only on
+ * those), so steps appear one by one and reopening the log moves nothing. The DS ChainOfThought's own animate-* classes are no-ops (the DS ships
  * no tw-animate-css), so the motion lives here. */
 @keyframes agent-step-in {
   from { opacity: 0; transform: translateY(-0.25rem); }

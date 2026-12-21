@@ -26,14 +26,15 @@ vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }) }));
 vi.mock('../../chatTurns/messages', () => ({ fetchChatMessages: async () => messages }));
 vi.mock('../../hooks/useChat', () => ({ useChat: () => ({
-  draft, activeChatId: 'chat', chatLoadStatus: 'idle', messages, transcriptKey: 'chat',
+  draft, activeChatId: 'chat', chatLoadStatus: 'idle', messages: answering ?? messages, messageTree: new Map(), loading: !!answering, transcriptKey: 'chat',
   handleSelectChat: vi.fn(), textareaRef: { current: null },
 }) }));
 vi.mock('../../hooks/useChatSuggestionPrefs', () => ({ useChatWidth: () => ['standard'], useAutoScrollEnabled: () => [false] }));
 vi.mock('./ChatContentPanel', () => ({ ChatContentPanel: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../files/useLibraryPreview', () => ({ useLibraryPreview: () => ({}) }));
 vi.mock('../history/ChatSwitchShortcut', () => ({ ChatSwitchShortcut: () => null }));
-vi.mock('./MessageBubble', () => ({ default: ({ message }: { message: Message }) => <p>{message.content}</p> }));
+vi.mock('./MessageBubble', () => ({ default: ({ message, isStreaming, literalBrackets }: { message: Message; isStreaming?: boolean; literalBrackets?: boolean }) =>
+  <p data-testid={`bubble-${message.id}`} data-streaming={isStreaming ? 'true' : undefined} data-literal={literalBrackets ? 'true' : undefined}>{message.content}</p> }));
 
 const draft = createComposerDraft();
 const entry: ChatEntry = { id: 'chat', agentId: 'atlas', userId: 'u', kbId: '', title: '', createdAt: '', updatedAt: '' };
@@ -49,6 +50,8 @@ const card: ContextCompaction = {
 const initial: AgentContextSnapshot = { enabled: true, usedPercent: 62, thresholdPercent: 80,
   messageCount: 38, toolCallCount: 4, shares: { instructions: 6, history: 31, kb: 15, tools: 10, free: 38 }, compactions: [] };
 let language: 'de' | 'en';
+// The transcript of a turn the agent is answering; null when no turn runs.
+let answering: Message[] | null;
 let store: ChatTurnStore;
 function mount(chat = entry) {
   return render(<ChatTurnContext.Provider value={store}>
@@ -61,6 +64,7 @@ const open = async () => fireEvent.click(await screen.findByRole('button', { nam
 const note = 'Fasse ältere Nachrichten zusammen, damit der Chat weiterlaufen kann …';
 beforeEach(() => {
   language = 'de';
+  answering = null;
   store = new ChatTurnStore();
   request.mockReset();
   vi.mocked(ProgressRing).mockClear();
@@ -155,6 +159,38 @@ describe('agent chat context', () => {
     mount({ ...entry, canSend: false, sendDisabledReason: 'step_limit_reached' });
     await open();
     expect(action()).toBeEnabled();
+  });
+
+  // The answer's own work log (MessageBubble → WorkLog) is the one progress line from the first second.
+  it('renders the answer being written from the first second, and no second indicator', async () => {
+    request.mockResolvedValue(Response.json(initial));
+    answering = [messages[0], { id: 'temp-ai', role: 'ai', content: '', parentMessageId: 'question' }];
+    mount();
+    expect(screen.getByTestId('bubble-temp-ai')).toHaveAttribute('data-streaming', 'true');
+    expect(screen.queryByTestId('agent-working')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chat-status-line')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByLabelText(translations.loading.de)).not.toBeInTheDocument());
+  });
+
+  it('keeps brackets literal only until an answer of the chat cited sources', async () => {
+    request.mockResolvedValue(Response.json(initial));
+    answering = [messages[0], { id: 'plain', role: 'ai', content: 'Liste [1, 2, 3]', parentMessageId: 'question' }];
+    const { unmount } = mount();
+    expect(screen.getByTestId('bubble-plain')).toHaveAttribute('data-literal', 'true');
+    unmount();
+    // A later answer without its own sources: its [1][3] are stale citations of the earlier one.
+    answering = [
+      messages[0],
+      { id: 'early', role: 'ai', content: 'Liste [1, 2, 3]', parentMessageId: 'question' },
+      { id: 'cited', role: 'ai', content: 'Trocken [1]', parentMessageId: 'question', sources: [{ title: 'Wetter', url: 'https://example.org' } as never] },
+      { id: 'q2', role: 'user', content: 'Und Mainz?' },
+      { id: 'stale', role: 'ai', content: 'Wie in Darmstadt [1][3].', parentMessageId: 'q2' },
+    ];
+    mount();
+    expect(screen.getByTestId('bubble-stale')).not.toHaveAttribute('data-literal');
+    // An answer before the first cited one keeps its literal brackets.
+    expect(screen.getByTestId('bubble-early')).toHaveAttribute('data-literal', 'true');
+    await waitFor(() => expect(screen.queryByLabelText(translations.loading.de)).not.toBeInTheDocument());
   });
 
   it('disables the action for a short tool-free thread and during a running turn', async () => {

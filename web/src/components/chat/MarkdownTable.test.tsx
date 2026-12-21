@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ReactMarkdown from 'react-markdown';
@@ -39,6 +39,8 @@ const headerless = {
 };
 
 describe('MarkdownTable footer', () => {
+    // The dialog is a lazy chunk: compiling it on a busy machine outlasts findByRole's wait.
+    beforeAll(() => import('../tablePreview/LocalTablePreviewDialog'), 60_000);
     beforeEach(() => exportRowsToXlsx.mockReset());
 
     it('shows the size, a download and a maximize button under every table', () => {

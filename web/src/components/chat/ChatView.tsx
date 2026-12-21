@@ -21,7 +21,7 @@ import { useKbLayout } from '../../contexts/KbLayoutContext';
 import { useStarterQuestions } from '../../hooks/useStarterQuestions';
 import { useAutoScrollEnabled, useFollowUpsEnabled, usePromptSuggestionsEnabled, useChatWidth } from '../../hooks/useChatSuggestionPrefs';
 import { messageSectionKey, useMessageSections } from '../../hooks/useMessageSections';
-import { hasAgentSteps } from '../agentSteps/buildSteps';
+import { WorkStartContext, useWorkStart } from '../agentSteps/workTime';
 import { isQueuedAnswer } from './queuedAnswer';
 import { ComposerUploadSync, useComposerUploads } from '../../hooks/useComposerUploads';
 import { useUploadStorageNotice } from '../../hooks/useUploadStorageNotice';
@@ -43,7 +43,7 @@ import {
   PromptInputActionMenu, PromptInputActionMenuTrigger, PromptInputActionMenuContent, PromptInputActionMenuItem, PromptInputActionAddAttachments,
   PromptInputAttachments, PromptInputAttachment, usePromptInputAttachments, Badge,
   DropdownMenuLabel, DropdownMenuSeparator, Tooltip, TooltipTrigger, TooltipContent,
-  Alert, AlertDescription, AlertAction, Spinner, Button,
+  Alert, AlertDescription, AlertAction, Button,
   MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem, MessageScrollerButton,
 } from '@ki4jlu/design-system';
 import MessageBubble from './MessageBubble';
@@ -196,6 +196,9 @@ const ChatViewComp = () => {
   // the answer.
   const lastMessage = openingChat ? undefined : chat.messages[chat.messages.length - 1];
   const followUps = followUpsEnabled && !chat.loading && lastMessage?.role === 'ai' ? lastMessage.followUpQuestions ?? [] : [];
+  // When the answer being written began: its work log header counts up from here, once it left the queue.
+  const workStart = useWorkStart(chat.loading && !(lastMessage && isQueuedAnswer(lastMessage)), 0,
+    lastMessage?.role === 'ai' ? lastMessage.turnWorkStartedAt : undefined);
   const [autoScrollEnabled] = useAutoScrollEnabled();
   const [chatWidth] = useChatWidth();
   // The line under the title: the topic's own description, else the default line.
@@ -812,15 +815,9 @@ const ChatViewComp = () => {
                               const questionText = msg.role === 'ai' && msg.parentMessageId
                                 ? (chat.messages.find((m: Message) => m.id === msg.parentMessageId)?.content ?? '')
                                 : '';
-                              // The answer being prepared has no row yet: until its first
-                              // token the status line below stands in for it. An empty row
-                              // here added a blank gap above the spinner that collapsed
-                              // once the text streamed in.
-                              // A queued answer keeps its row: it says why nothing happens yet.
-                              const awaitingFirstToken = chat.loading && index === chat.messages.length - 1
-                                && msg.role === 'ai' && !msg.content && !hasAgentSteps(msg.trajectory, msg.reasoning)
-                                && !isQueuedAnswer(msg);
-                              if (awaitingFirstToken) return null;
+                              // The answer being prepared has its row from the start: its work
+                              // log's header ("Arbeitet seit …") is the turn's one progress line.
+                              const streaming = chat.loading && index === chat.messages.length - 1;
                               // A day separator above the first message of each day.
                               const prevAt = chat.messages.slice(0, index).reverse().find((m: Message) => m.createdAt)?.createdAt;
                               const daySeparator = msg.createdAt && (!prevAt || !sameLocalDay(prevAt, msg.createdAt))
@@ -841,9 +838,10 @@ const ChatViewComp = () => {
                                       {daySeparator}
                                     </div>
                                   )}
+                                  <WorkStartContext.Provider value={streaming && msg.role === 'ai' ? workStart : null}>
                                   <MessageBubble
                                     message={msg}
-                                    isStreaming={chat.loading && index === chat.messages.length - 1}
+                                    isStreaming={streaming}
                                     isLatest={index === chat.messages.length - 1}
                                     onPdfOpen={handlePdfSourceOpen}
                                     onEdit={!writesBlocked && msg.role === 'user' && !msg.isEnhanced ? (chat.editingMessageId === msg.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
@@ -866,32 +864,10 @@ const ChatViewComp = () => {
                                     conflictsOpen={messageSections.isOpen(messageSectionKey(msg), 'conflicts')}
                                     onToggleSection={messageSections.toggle}
                                   />
+                                  </WorkStartContext.Provider>
                                 </MessageScrollerItem>
                               );
                             })}
-                            {(() => {
-                              const lastMsg = chat.messages[chat.messages.length - 1];
-                              const isDeepSearching = lastMsg?.isDeepSearch && !lastMsg?.content;
-                              // Only until the first token (the "submitted" phase):
-                              // once reasoning or answer text streams, that output
-                              // is the progress signal. Loading dots (the "typing"
-                              // cue), not a shimmering label, so it does not read
-                              // as the reasoning trigger.
-                              const showLoader = chat.loading && !lastMsg?.content && !lastMsg?.reasoning
-                                && !(lastMsg && isQueuedAnswer(lastMsg));
-                              return showLoader && (
-                                <div className="message-ai chat-status-line flex items-center gap-2" data-testid="chat-status-line">
-                                  {isDeepSearching ? (
-                                    <>
-                                      <Spinner size="sm" variant="dots" label={t('searchingDeeper')} />
-                                      <span aria-hidden="true" className="text-sm text-on-surface-variant">{t('searchingDeeper')}</span>
-                                    </>
-                                  ) : (
-                                    <Spinner size="sm" variant="dots" label={t('preparingAnswer')} />
-                                  )}
-                                </div>
-                              );
-                            })()}
                             {!writesBlocked && !chat.loading && currentKb && chat.messages.length >= 2 && !currentKb.previewRole && (
                               // Asks a member who has used the topic a few times to rate it (kbfeedback).
                               <TopicRatingCard key={currentKb.id} kbId={currentKb.id} kbName={currentKb.name} />
