@@ -1,0 +1,230 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { createComposerDraft } from '../../hooks/composerDraft';
+import type { AgentContextSnapshot, ContextCompaction } from '../../hooks/useAgentContext';
+import { ChatTurnStore } from '../../chatTurns/store';
+import { ChatTurnContext } from '../../chatTurns/context';
+import { setKbPreview, PREVIEW_ROLE_HEADER } from '../../preview/kbPreview';
+import { translations } from '../../i18n/translations';
+import type { ChatEntry, Message } from '../../types';
+import { AgentChatView } from './AgentChatView';
+
+const { request } = vi.hoisted(() => ({ request: vi.fn<typeof fetch>() }));
+vi.mock('../../api', () => ({ API_BASE_URL: '', authFetch: request }));
+vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({
+  language: 'de', t: (key: string) => translations[key as keyof typeof translations]?.de ?? key,
+}) }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', role: 'user' } }) }));
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }) }));
+vi.mock('../../chatTurns/messages', () => ({ fetchChatMessages: async () => messages }));
+vi.mock('../../hooks/useChat', () => ({ useChat: () => ({
+  draft, activeChatId: 'chat', chatLoadStatus: 'idle', messages, transcriptKey: 'chat',
+  handleSelectChat: vi.fn(), textareaRef: { current: null },
+}) }));
+vi.mock('../../hooks/useChatSuggestionPrefs', () => ({ useChatWidth: () => ['standard'], useAutoScrollEnabled: () => [false] }));
+vi.mock('./ChatContentPanel', () => ({ ChatContentPanel: ({ children }: { children: ReactNode }) => children }));
+vi.mock('../files/useLibraryPreview', () => ({ useLibraryPreview: () => ({}) }));
+vi.mock('../history/ChatSwitchShortcut', () => ({ ChatSwitchShortcut: () => null }));
+vi.mock('./MessageBubble', () => ({ default: ({ message }: { message: Message }) => <p>{message.content}</p> }));
+
+const draft = createComposerDraft();
+const entry: ChatEntry = { id: 'chat', agentId: 'atlas', userId: 'u', kbId: '', title: '', createdAt: '', updatedAt: '' };
+const messages: Message[] = [
+  { id: 'question', role: 'user', content: 'Erste Nachricht', createdAt: '2026-12-07T10:00:00Z' },
+  { id: 'answer', role: 'ai', content: 'Zweite Nachricht', createdAt: '2026-12-07T10:02:00.001100Z', turnStatus: 'running' },
+  { id: 'next', role: 'user', content: 'Dritte Nachricht', createdAt: '2026-12-07T10:02:00.001200Z' },
+];
+const card: ContextCompaction = {
+  id: 'summary', at: '2026-12-07T11:00:00Z', through: messages[1].createdAt!,
+  summary: '<b>Protokoll [1]</b>\n\n*Betont*', counts: { messages: 2, files: 1, sources: 2 },
+};
+const initial: AgentContextSnapshot = { enabled: true, usedPercent: 62, thresholdPercent: 80,
+  messageCount: 38, toolCallCount: 4, shares: { instructions: 6, history: 31, kb: 15, tools: 10, free: 38 }, compactions: [] };
+let store: ChatTurnStore;
+function mount(chat = entry) {
+  return render(<ChatTurnContext.Provider value={store}>
+    <AgentChatView agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={new Map()}
+      topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} onNewChat={vi.fn()} />
+  </ChatTurnContext.Provider>);
+}
+const action = () => screen.getByRole('button', { name: 'Jetzt zusammenfassen' });
+const open = async () => fireEvent.click(await screen.findByRole('button', { name: /Kontext: .* % belegt/ }));
+const note = 'Fasse ältere Nachrichten zusammen, damit der Chat weiterlaufen kann …';
+beforeEach(() => {
+  store = new ChatTurnStore();
+  request.mockReset();
+});
+afterEach(() => store.disconnect());
+
+describe('agent chat context', () => {
+  it.each([[true, 29], [true, 30], [false, 81]] as const)('hides the ring when enabled=%s and used=%d', async (enabled, usedPercent) => {
+    request.mockResolvedValue(Response.json({ ...initial, enabled, usedPercent }));
+    mount();
+    await waitFor(() => expect(screen.queryByLabelText(translations.loading.de)).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /^Kontext:/ })).not.toBeInTheDocument();
+  });
+
+  it.each([31, 79, 80, 81])('shows %i percent and changes tone at the configured threshold', async usedPercent => {
+    request.mockResolvedValue(Response.json({ ...initial, usedPercent }));
+    mount();
+    const ring = await screen.findByRole('button', { name: `Kontext: ${usedPercent} % belegt` });
+    expect(ring.querySelector('span')?.style.background).toContain(usedPercent >= 80 ? '--color-warning' : '--color-primary');
+  });
+
+  it('opens the context breakdown from the keyboard and returns focus on Escape', async () => {
+    const keyboard = userEvent.setup();
+    request.mockResolvedValue(Response.json(initial));
+    mount();
+    const ring = await screen.findByRole('button', { name: 'Kontext: 62 % belegt' });
+    ring.focus();
+    await keyboard.keyboard('{Enter}');
+    const panel = within(screen.getByRole('dialog', { name: 'Kontext dieses Chats' }));
+    for (const [label, share] of [['Anweisungen und Plugins', 6], ['Chatverlauf', 31], ['Ausschnitte aus Themen', 15], ['Ergebnisse von Werkzeugen', 10], ['Frei', 38]] as const) {
+      expect(panel.getByText(label).closest('[data-slot="item"]')).toHaveTextContent(`${share} %`);
+    }
+    for (const label of ['62 % belegt', '38 Nachrichten', '4 Aufrufe', 'Zusammenfassen ab 80 %']) expect(panel.getByText(label)).toBeVisible();
+    expect(panel.getByRole('meter')).toHaveAttribute('aria-valuenow', '62');
+    expect(panel.getByText(/Wird es voll/)).toBeVisible();
+    expect(action()).toBeEnabled();
+    await keyboard.keyboard('{Escape}');
+    await waitFor(() => expect(ring).toHaveFocus());
+  });
+
+  it('shows saved context without a compaction action when the agent is unavailable', async () => {
+    request.mockResolvedValue(Response.json({ ...initial, compactions: [card] }));
+    mount({ ...entry, canSend: false, sendDisabledReason: 'agent_unavailable' });
+    expect(screen.getByText('Erste Nachricht')).toBeVisible();
+    expect(screen.getByText(translations.agentHistoricalReadOnly.de)).toBeVisible();
+    await open();
+    expect(screen.getByRole('meter')).toHaveAttribute('aria-valuenow', '62');
+    expect(screen.queryByRole('button', { name: 'Jetzt zusammenfassen' })).toBeNull();
+    expect(request.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true);
+  });
+
+  it('offers compaction when only the answer-step limit was reached', async () => {
+    request.mockResolvedValue(Response.json(initial));
+    mount({ ...entry, canSend: false, sendDisabledReason: 'step_limit_reached' });
+    await open();
+    expect(action()).toBeEnabled();
+  });
+
+  it('disables the action for a short tool-free thread and during a running turn', async () => {
+    request.mockImplementation(async () => Response.json({ ...initial, messageCount: 2, toolCallCount: 0 }));
+    mount();
+    await open();
+    expect(action()).toBeDisabled();
+    expect(action()).toHaveAccessibleDescription(translations.contextNothing.de);
+    act(() => store.receive({ chatId: 'chat', kbId: '', unread: false, turn: { id: 'turn', status: 'running', revision: 0, reason: null } }));
+    expect(action()).toHaveAccessibleDescription(translations.contextBusy.de);
+  });
+
+  it('uses the POST snapshot, removes the ring, and inserts one expandable card after the inclusive boundary', async () => {
+    let finish!: (result: Response) => void;
+    request.mockResolvedValueOnce(Response.json(initial)).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    mount();
+    await open();
+    fireEvent.click(action());
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(request.mock.calls[1][0]).toBe('/api/chats/chat/context/compact');
+    expect(request.mock.calls[1][1]?.method).toBe('POST');
+    expect(request.mock.calls[1][1]?.body).toBeUndefined();
+    await act(async () => finish(Response.json({ ...initial, usedPercent: 22, compactions: [card, card] })));
+    expect(screen.queryByRole('button', { name: /^Kontext:/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Atlas fragen' })).toHaveFocus());
+    const divider = screen.getByText(/2 ältere Nachrichten zusammengefasst/);
+    const time = new Intl.DateTimeFormat('de', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(card.at));
+    expect(divider).toHaveTextContent(`2 ältere Nachrichten zusammengefasst · ${time}`);
+    expect(screen.getByText('Zweite Nachricht').compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(divider.compareDocumentPosition(screen.getByText('Dritte Nachricht')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const disclosure = screen.getByRole('button', { name: 'Zusammenfassung' });
+    expect(disclosure).toHaveAccessibleDescription(translations.contextContinues.de);
+    fireEvent.click(disclosure);
+    expect(screen.getByText('<b>Protokoll [1]</b>')).toBeVisible();
+    expect(screen.getByText('Betont').tagName).toBe('EM');
+    expect(screen.getByText('Erhalten: 1 Datei, 2 Quellen')).toBeVisible();
+    expect(screen.getByText(translations.contextOriginals.de)).toBeVisible();
+  });
+
+  it('keeps the restricted divider and omits retained counts', async () => {
+    request.mockResolvedValue(Response.json({ ...initial, enabled: false, compactions: [
+      { ...card, summary: undefined, counts: { messages: 2, files: 0, sources: 0 } },
+    ] }));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Zusammenfassung' }));
+    expect(screen.getByText(translations.contextRestricted.de)).toBeVisible();
+    expect(screen.queryByText(/Erhalten:/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['context_busy', 'contextBusy', false], ['context_nothing_to_compact', 'contextNothing', true],
+    ['context_compaction_disabled', 'contextDisabled', true], ['not_available_in_preview', 'agentPreviewUnavailable', true],
+  ] as const)('explains a %s refusal from the manual POST', async (error, key, blocked) => {
+    request.mockResolvedValueOnce(Response.json(initial)).mockResolvedValueOnce(Response.json({ error }, { status: 409 }));
+    mount();
+    await open();
+    fireEvent.click(action());
+    expect(await screen.findByRole('alert')).toHaveTextContent(translations[key].de);
+    expect(action().hasAttribute('disabled')).toBe(blocked);
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+  });
+
+  it('scopes delayed context results and manual requests to the attached topic preview', async () => {
+    let finish!: (result: Response) => void;
+    request.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ ...initial, usedPercent: 51 }))
+      .mockResolvedValueOnce(Response.json({ error: 'not_available_in_preview' }, { status: 409 }));
+    const view = mount({ ...entry, kbId: 'topic' });
+    try {
+      act(() => setKbPreview({ kbId: 'topic', role: 'view', ownRole: 'owner' }));
+      await screen.findByRole('button', { name: 'Kontext: 51 % belegt' });
+      await act(async () => finish(Response.json({ ...initial, compactions: [card] })));
+      expect(screen.queryByRole('button', { name: 'Zusammenfassung' })).not.toBeInTheDocument();
+      await open();
+      fireEvent.click(action());
+      expect(await screen.findByRole('alert')).toHaveTextContent(translations.agentPreviewUnavailable.de);
+      expect(request.mock.calls.slice(1).map(([, init]) => new Headers(init?.headers).get(PREVIEW_ROLE_HEADER))).toEqual(['view', 'view']);
+    } finally {
+      view.unmount();
+      setKbPreview(null);
+    }
+  });
+
+  it('restores the note from a running checkpoint, follows live events and refreshes on settlement', async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    let contextReads = 0;
+    request.mockImplementation(async url => {
+      if (url === '/api/chats/chat/context') {
+        contextReads++;
+        return Response.json(initial);
+      }
+      if (url === '/api/chats/chat/turns?turnId=turn') return Response.json([{
+        id: 'turn', chatId: 'chat', status: 'running', cursor: 9, completionRevision: 0, content: '',
+        answerMessageId: 'answer', questionMessageId: 'question', stateSnapshot: { type: 'STATE_SNAPSHOT', snapshot: { contextCompacting: true } },
+      }]);
+      if (url === '/api/chats/chat/turns/turn/stream') return new Response(new ReadableStream({ start(c) { stream = c; } }));
+      throw new Error(`Unexpected request ${url}`);
+    });
+    mount();
+    act(() => store.open('chat', 'turn', messages));
+    expect(await screen.findByText(note)).toBeVisible();
+    const before = contextReads;
+    const event = async (id: number, name: string, value: unknown) => act(async () => {
+      stream.enqueue(new TextEncoder().encode(`id: ${id}\ndata: ${JSON.stringify({ type: 'CUSTOM', name: `justrag.context_compaction_${name}.v1`, value })}\n\n`));
+    });
+    await event(10, 'finished', { compacted: false });
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    expect(contextReads).toBe(before);
+    await event(11, 'started', {});
+    expect(screen.getByText(note)).toBeVisible();
+    await event(12, 'finished', { compacted: true, id: 'summary' });
+    await waitFor(() => expect(contextReads).toBe(before + 1));
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    await event(13, 'started', {});
+    act(() => store.receive({ chatId: 'chat', kbId: '', unread: true, turn: { id: 'turn', revision: 1, status: 'stopped', reason: null } }));
+    await waitFor(() => expect(contextReads).toBe(before + 2));
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+  });
+});
