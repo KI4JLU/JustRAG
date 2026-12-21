@@ -8,12 +8,26 @@ import {
     agentDraft, sameDraft, trimSetting, validAgentText, validStepLimit,
     type AdminAgent, type AgentDraft, type AgentSettings,
 } from '../components/admin/agentSettings';
+import type { ConnectorEdit, PluginSummary } from '../hooks/useAgentPlugins';
 import { userErrorMessage } from '../utils/userErrors';
 
 const configUrl = API_BASE_URL + '/api/site-config';
 const agentsUrl = API_BASE_URL + '/api/admin/agents';
 
-interface Flags { agent_chat_enabled: boolean; agent_chat_allow_chat_approval: boolean }
+interface Flags { agent_chat_enabled: boolean; agent_chat_allow_chat_approval: boolean; agent_plugin_allowed_sources: string }
+
+export type PluginSelection = Pick<PluginSummary, 'id' | 'name'>;
+interface SourceEdits {
+    repository?: string;
+    branch?: string;
+    schedule?: PluginSummary['sync_schedule'];
+    autoActivate?: boolean;
+}
+
+export type PluginForm = SourceEdits & (
+    | { kind: 'add'; name: string; repository: string; branch: string }
+    | { kind: 'edit'; item: PluginSelection; generation: number; enabled?: boolean; availability?: PluginSummary['available_to'];
+        connectors: Record<string, ConnectorEdit & { name: string; url: string }> });
 
 function configFlag(raw: string | undefined, fallback: boolean) {
     switch (raw?.trim().toLowerCase()) {
@@ -36,6 +50,13 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
     const [loadError, setLoadError] = useState<unknown>(null);
     const [attempt, setAttempt] = useState(0);
     const [saving, setSaving] = useState(false);
+    const [pluginForm, setPluginForm] = useState<PluginForm | null>(null);
+    const [pluginBusy, setPluginBusy] = useState(false);
+    const pluginDirty = pluginForm?.kind === 'add'
+        ? Boolean(pluginForm.name || pluginForm.repository || pluginForm.branch !== 'main' || pluginForm.schedule === 'nightly' || pluginForm.autoActivate)
+        : !!pluginForm && (pluginForm.enabled !== undefined || pluginForm.availability !== undefined
+            || pluginForm.repository !== undefined || pluginForm.branch !== undefined
+            || pluginForm.schedule !== undefined || pluginForm.autoActivate !== undefined || Object.keys(pluginForm.connectors).length > 0);
     // The list of agents, or the Atlas Agent's own page.
     const [view, setView] = useState<'list' | 'agent'>('list');
     const rules = {
@@ -51,7 +72,9 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
         const abort = new AbortController();
         axios.get<Record<string, string>>(configUrl, { signal: abort.signal }).then(({ data }) => {
             if (abort.signal.aborted) return;
+            const prefixes: string[] = JSON.parse(data.agent_plugin_allowed_sources || '[]');
             const loaded = {
+                agent_plugin_allowed_sources: prefixes.join('\n'),
                 agent_chat_enabled: configFlag(data.agent_chat_enabled, false),
                 agent_chat_allow_chat_approval: configFlag(data.agent_chat_allow_chat_approval, true),
             };
@@ -80,19 +103,23 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
     const flagPatch: Record<string, string> = {};
     if (canWriteGlobal && flags && savedFlags) {
         for (const key of Object.keys(flags) as (keyof Flags)[]) {
-            if (flags[key] !== savedFlags[key]) flagPatch[key] = String(flags[key]);
+            if (flags[key] === savedFlags[key]) continue;
+            flagPatch[key] = key === 'agent_plugin_allowed_sources'
+                ? JSON.stringify(flags[key].split('\n').map(line => line.trim()).filter(Boolean))
+                : String(flags[key]);
         }
     }
     const flagsDirty = Object.keys(flagPatch).length > 0;
     const dirty = agentDirty || flagsDirty;
     useEffect(() => {
-        onEditStateChange(saving ? 'saving' : dirty ? 'dirty' : 'clean');
-    }, [dirty, saving, onEditStateChange]);
+        onEditStateChange(saving || pluginBusy ? 'saving' : dirty || pluginDirty ? 'dirty' : 'clean');
+    }, [dirty, saving, pluginDirty, pluginBusy, onEditStateChange]);
 
     // A clean revisit reads current capabilities (e.g. after enabling code execution in MCP).
     // Dirty sections keep their form in the dialog while search or navigation shows another tab.
     const releaseCleanForm = useEffectEvent(() => {
-        if (dirty || saving || (!savedFlags && !loadError)) return;
+        if (dirty || saving || pluginDirty || pluginBusy || (!savedFlags && !loadError)) return;
+        setPluginForm(null);
         setSavedFlags(null);
         setFlags(null);
         setAgent(null);
@@ -165,7 +192,8 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
         if (agent) setDraft(agentDraft(agent.defaults));
         clearAll();
     }
-    return { canWriteGlobal, view, setView, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, discard, retry };
+    return { canWriteGlobal, view, setView, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, discard, retry,
+        pluginForm, setPluginForm, pluginBusy, setPluginBusy, pluginDirty };
 }
 
 const AgentSettingsContext = createContext<ReturnType<typeof useAgentSettings> | null>(null);

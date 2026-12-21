@@ -68,7 +68,7 @@ it('loads the main agent even when its availability is off and displays its runt
     // The list shows the agent as one row: name, description, model and limit, availability.
     expect(await screen.findByText('Beratung')).toBeVisible();
     expect(screen.getByText('Für Fragen')).toBeVisible();
-    expect(screen.getByText('active-answer-model · max. 20 Schritte')).toBeVisible();
+    expect(screen.getByText(/^active-answer-model · max\. 20 Schritte/)).toBeVisible();
     expect(screen.getByText('Aus')).toBeVisible();
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Beratung bearbeiten' }));
@@ -278,14 +278,15 @@ it('asks before closing with unsaved edits', async () => {
 });
 
 it('retries a failed agent load while keeping a staged approval change', async () => {
-    const answer = vi.mocked(axios.get).getMockImplementation()!;
+    // Fail the first read of the agent, whatever else the section loads beside it.
     let failed = false;
-    vi.mocked(axios.get).mockImplementation(async (url, config) => {
-        if (!failed && url.endsWith('/admin/agents')) {
-            failed = true;
-            throw new TypeError('network');
+    vi.mocked(axios.get).mockImplementation(async url => {
+        if (url.endsWith('/site-config')) return { data: { agent_chat_enabled: 'true' } };
+        if (url.endsWith('/admin/agents')) {
+            if (!failed) { failed = true; throw new TypeError('network'); }
+            return { data: [agent] };
         }
-        return answer(url, config);
+        return { data: [] };
     });
     await open();
     expect(await screen.findByText(theme.t('errorServiceUnavailable'))).toBeVisible();

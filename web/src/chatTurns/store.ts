@@ -1,3 +1,4 @@
+import { PluginActivityTracker } from './pluginActivity';
 import { agentAttachments, approvalKey, postAgentTurn, type AgentActivity, type AgentCheckpoint, type AgentResume, type QuestionApproval } from './agent';
 import { httpErrorFrom } from '../utils/userErrors';
 import { API_BASE_URL, authFetch } from '../api';
@@ -596,6 +597,7 @@ export class ChatTurnStore {
       turnStatus: snapshot.status,
       turnReason: snapshot.reason ?? null,
       turnQueued: snapshot.status === 'running' && snapshot.queued === true,
+      pluginActivity: undefined,
       // Reset fields from discarded frames when replacing a checkpoint.
       ...savedAnswerMetadata(last), ...(files && { attachments: agentAttachments(files) }), isDeepSearch: last?.isDeepSearch,
     };
@@ -635,6 +637,7 @@ export class ChatTurnStore {
     const { signal } = attachment.controller;
     const path = turnPath(chatId, turnId);
     let response = first;
+    let plugins = new PluginActivityTracker();
     // AG-UI POSTs carry the chat and turn IDs in headers, but no admitted
     // frame. Match the optimistic bubbles to the stored IDs at the checkpoint.
     let reload = !!first && !!attachment.agui;
@@ -650,6 +653,7 @@ export class ChatTurnStore {
             await response?.body?.cancel();
             return;
           }
+          plugins = new PluginActivityTracker();
           await this.applySnapshot(chatId, snapshot, attachment);
           if (snapshot.status !== 'running' && !snapshot.postResponsePending) {
             await response?.body?.cancel();
@@ -742,6 +746,16 @@ export class ChatTurnStore {
               if (approval?.automatic && approval.toolCallId && approval.tool && answer.questionId && answer.runId) {
                 this.updateAgentActivity(chatId, [{ runId: answer.runId, toolCallId: approval.toolCallId, tool: approval.tool, questionId: answer.questionId,
                   approved: true, scope: 'chat', automatic: true }]);
+              }
+            } else if (typeof event.type === 'string' && event.type.startsWith('TOOL_CALL_') && !answer.reconciled) {
+              const pluginActivity = plugins.receive(event);
+              if (pluginActivity !== answer.patch.pluginActivity) {
+                // A named skill becomes a step at once; the stored answer carries the same step.
+                const steps = answer.patch.trajectory ?? [];
+                const skill = pluginActivity?.kind === 'skill' ? pluginActivity.name : undefined;
+                const trajectory = skill && !steps.some(step => step.stage === 'agent_skill_load' && step.query === skill)
+                  ? [...steps, { stage: 'agent_skill_load', query: skill }] : answer.patch.trajectory;
+                this.publish(chatId, { ...answer, patch: { ...answer.patch, pluginActivity, trajectory } });
               }
             } else if (event.type === 'REASONING_MESSAGE_CONTENT') {
               this.publish(chatId, applyAnswerFrame(answer, { reasoning: event.delta }));

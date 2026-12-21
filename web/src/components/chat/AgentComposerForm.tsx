@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
-import { Paperclip } from 'lucide-react';
 import {
-  PromptInput, PromptInputAttachment, PromptInputAttachments, PromptInputButton, InputGroupAddon,
+  PromptInput, PromptInputAttachment, PromptInputAttachments, InputGroupAddon,
+  PromptInputActionMenu, PromptInputActionMenuTrigger, PromptInputActionMenuContent, PromptInputActionAddAttachments,
   usePromptInputAttachments,
 } from '@ki4jlu/design-system';
 import { useAuth } from '../../contexts/AuthContext';
@@ -15,13 +15,17 @@ import { ChatAttachmentUploadError, toMessageAttachments, uploadChatAttachment, 
 interface Props {
   chat: ReturnType<typeof useChat>;
   locked: boolean;
+  /** Measures the + group for the textarea's notch (useComposerNotch). */
+  actionsRef: (el: HTMLDivElement | null) => void | (() => void);
+  /** Further entries of the + menu, below „attach files" (the topic). */
+  menuItems?: ReactNode;
   children: ReactNode;
 }
 
 type Files = ReturnType<typeof usePromptInputAttachments>;
 
-function AttachButton({ locked, attachmentsRef, confirm }: {
-  locked: boolean; attachmentsRef: RefObject<Files | null>; confirm: () => Promise<boolean>;
+function AttachButton({ locked, attachmentsRef, confirm, menuItems }: {
+  locked: boolean; attachmentsRef: RefObject<Files | null>; confirm: () => Promise<boolean>; menuItems?: ReactNode;
 }) {
   const { t } = useTheme();
   const attachments = usePromptInputAttachments();
@@ -36,11 +40,17 @@ function AttachButton({ locked, attachmentsRef, confirm }: {
     seen.current = new Set(files.map(file => file.id));
     if (added.length) void confirm().then(ok => { if (!ok) added.forEach(file => remove(file.id)); });
   }, [files, remove, confirm]);
-  return <PromptInputButton type="button" disabled={locked} aria-label={t('agentAttachFiles')} title={t('agentAttachFiles')}
-    onClick={attachments.openFileDialog}><Paperclip aria-hidden="true" /></PromptInputButton>;
+  // The same + menu as the topic chat's composer.
+  return <PromptInputActionMenu>
+    <PromptInputActionMenuTrigger className="size-10" disabled={locked} title={t('attachFiles')} aria-label={t('attachFiles')} />
+    <PromptInputActionMenuContent align="start">
+      <PromptInputActionAddAttachments label={t('agentAttachMenu')} />
+      {menuItems}
+    </PromptInputActionMenuContent>
+  </PromptInputActionMenu>;
 }
 
-export function AgentComposerForm({ chat, locked, children }: Props) {
+export function AgentComposerForm({ chat, locked, actionsRef, menuItems, children }: Props) {
   const { t, language } = useTheme();
   const { user } = useAuth();
   const notice = useUploadStorageNotice(user.id, 'agent');
@@ -95,9 +105,11 @@ export function AgentComposerForm({ chat, locked, children }: Props) {
         setUploading(undefined);
       }
     }}>
-    <PromptInputAttachments>{file => <PromptInputAttachment data={file}
+    <PromptInputAttachments className="order-first basis-full flex-nowrap overflow-x-auto border-b border-outline-variant px-3 pt-3 pb-2">{file => <PromptInputAttachment data={file} className="shrink-0"
       status={uploading?.has(file.id) ? 'uploading' : undefined} statusMessage={t('chatAttachmentUploading')} />}</PromptInputAttachments>
-    <InputGroupAddon align="inline-start"><AttachButton locked={locked} attachmentsRef={currentFiles} confirm={notice.confirm} /></InputGroupAddon>
+    <InputGroupAddon align="inline-start" ref={actionsRef} className="absolute bottom-1 left-3 p-0">
+      <AttachButton locked={locked} attachmentsRef={currentFiles} confirm={notice.confirm} menuItems={menuItems} />
+    </InputGroupAddon>
     {children}
   </PromptInput>;
 }

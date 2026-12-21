@@ -10,7 +10,7 @@ export interface ContextCompaction {
   through: string;
   at: string;
   summary?: string;
-  counts: { messages: number; files: number; sources: number };
+  counts: { messages: number; files: number; sources: number; tokensBefore?: number; tokensAfter?: number };
 }
 
 export interface AgentContextSnapshot {
@@ -20,6 +20,8 @@ export interface AgentContextSnapshot {
   shares: Record<'instructions' | 'history' | 'kb' | 'tools' | 'free', number>;
   messageCount: number;
   toolCallCount: number;
+  /** Every tool that answered in the thread, with its count; absent from an older server. */
+  toolUse?: { name: string; count: number }[];
   compactions: ContextCompaction[];
 }
 
@@ -41,6 +43,7 @@ export function useAgentContext(chatId: string | undefined, kbId: string | undef
   const scope = JSON.stringify([chatId, kbId, role]);
   const [result, setResult] = useState<ContextResult>();
   const [pending, setPending] = useState<string>();
+  const [summarized, setSummarized] = useState<{ scope: string; id: string }>();
   const reads = useRef<AbortController | null>(null);
   const write = useRef<AbortController | null>(null);
   const current = result?.scope === scope ? result : undefined;
@@ -70,7 +73,7 @@ export function useAgentContext(chatId: string | undefined, kbId: string | undef
 
   useEffect(() => () => write.current?.abort(), [scope]);
   const compact = async () => {
-    if (!chatId || (write.current && !write.current.signal.aborted) || turn?.status === 'running') return;
+    if (!chatId || (write.current && !write.current.signal.aborted) || turn?.status === 'running') return true;
     const controller = new AbortController();
     write.current = controller;
     const priorRead = reads.current;
@@ -79,6 +82,8 @@ export function useAgentContext(chatId: string | undefined, kbId: string | undef
     try {
       const snapshot = await request(controller.signal, true);
       if (!controller.signal.aborted) {
+        const latest = snapshot.compactions.reduce<ContextCompaction | undefined>((a, b) => !a || b.at > a.at ? b : a, undefined);
+        if (latest) setSummarized({ scope, id: latest.id });
         // A concurrent turn or checkpoint also changed the context while the POST was in flight.
         if (reads.current !== priorRead) setRetry(n => n + 1);
         else setResult({ scope, snapshot });
@@ -90,6 +95,7 @@ export function useAgentContext(chatId: string | undefined, kbId: string | undef
           reads.current?.abort();
           setResult({ scope, loadError: info });
         } else setResult(prev => ({ ...prev, scope, actionError: info }));
+        return false;
       }
     } finally {
       if (write.current === controller) {
@@ -97,9 +103,12 @@ export function useAgentContext(chatId: string | undefined, kbId: string | undef
         setPending(undefined);
       }
     }
+    return true;
   };
   return {
     ...current, loading: !!chatId && !current, compact, refresh: () => setRetry(n => n + 1),
+    // The summary this session produced: the user's own request, or the running turn's.
+    summarized: summarized?.scope === scope ? { id: summarized.id, manual: true } : progress?.refreshKey ? { id: progress.refreshKey, manual: false } : undefined,
     compacting: pending === scope || (turn?.status === 'running' && progress?.compacting === true),
   };
 }

@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useCallback, useId, useState, type ReactNode } from 'react';
 import { Bot } from 'lucide-react';
 import {
     Alert, AlertDescription, Badge, Button, IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle,
@@ -8,9 +8,11 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { userErrorMessage } from '../../utils/userErrors';
 import { useSearchMatches } from '../../hooks/useSearchReveal';
 import { FieldRow, SelectFieldRow, TextareaFieldRow } from '../form/SettingsFieldRow';
-import { useAdminAgentSettings } from '../../contexts/AdminAgentSettingsContext';
+import { useAdminAgentSettings, type PluginSelection } from '../../contexts/AdminAgentSettingsContext';
 import type { AgentSettings } from './agentSettings';
 import { FooterActions } from './FooterActions';
+import { AddPlugin, PluginCatalog } from './plugins/PluginCatalog';
+import { PluginEditor } from './plugins/PluginEditor';
 
 function LoadingRows() {
     return <Stack aria-busy="true"><Skeleton className="h-12" /><Skeleton className="h-16" /></Stack>;
@@ -25,11 +27,41 @@ const FORM_KEYS = [
 
 export default function AdminAgentsTab({ footerSlot }: { footerSlot?: HTMLElement | null }) {
     const { t } = useTheme();
-    const { view, setView } = useAdminAgentSettings();
-    const searched = useSearchMatches(FORM_KEYS.map(t));
-    return view === 'agent' || searched
-        ? <AtlasAgentPage footerSlot={footerSlot} onBack={() => setView('list')} />
-        : <AgentList onEdit={() => setView('agent')} />;
+    const { view, setView, enabled, flags, setFlags, canWriteGlobal, saving, pluginForm, setPluginForm } = useAdminAgentSettings();
+    const searched = useSearchMatches([...FORM_KEYS, 'pluginSources'].map(t));
+    const [returnTo, setReturnTo] = useState<string>();
+    const [pluginCount, setPluginCount] = useState<number>();
+    const openEdit = useCallback((item: PluginSelection) => {
+        setPluginForm({ kind: 'edit', item, generation: 0, connectors: {} });
+    }, [setPluginForm]);
+    const back = () => {
+        setReturnTo(pluginForm?.kind === 'edit' ? pluginForm.item.id : 'add');
+        setPluginForm(null);
+    };
+    if (enabled && pluginForm) {
+        return pluginForm.kind === 'add'
+            ? <AddPlugin form={pluginForm} onBack={back} onCreated={openEdit} footerSlot={footerSlot} />
+            : <PluginEditor form={pluginForm} key={pluginForm.item.id + '/' + pluginForm.generation} onBack={back} footerSlot={footerSlot} />;
+    }
+    if (view === 'agent' || searched) {
+        return <AtlasAgentPage footerSlot={footerSlot} onBack={() => setView('list')}>
+            {enabled && flags && <PanelSection title={t('plugins')}>
+                <TextareaFieldRow label={t('pluginSources')} help={t(canWriteGlobal ? 'pluginSourcesHelp' : 'pluginSourcesPermission')}
+                    value={flags.agent_plugin_allowed_sources} readOnly={!canWriteGlobal} disabled={saving} rows={3}
+                    onChange={event => setFlags({ ...flags, agent_plugin_allowed_sources: event.target.value })} />
+            </PanelSection>}
+        </AtlasAgentPage>;
+    }
+    const plugins = pluginCount === undefined ? undefined
+        : pluginCount === 1 ? t('pluginCountMetaOne') : t('pluginCountMeta').replace('{n}', String(pluginCount));
+    return (
+        <Stack gap="lg">
+            <p className="m-0 text-on-surface-variant">{t('pluginIntro')}</p>
+            <AgentSection onEdit={() => setView('agent')} extraMeta={enabled ? plugins : undefined} />
+            {enabled && <PluginCatalog returnTo={returnTo} onCount={setPluginCount} footerSlot={footerSlot} onEdit={openEdit}
+                onAdd={() => setPluginForm({ kind: 'add', name: '', branch: 'main', repository: '' })} />}
+        </Stack>
+    );
 }
 
 /** The list the section opens on: the main agent as one row. */
@@ -63,25 +95,22 @@ export function AtlasAgentRow({ onEdit, extraMeta }: { onEdit: () => void; extra
     );
 }
 
-function AgentList({ onEdit }: { onEdit: () => void }) {
+function AgentSection({ onEdit, extraMeta }: { onEdit: () => void; extraMeta?: string }) {
     const { t } = useTheme();
     const { loadError, retry } = useAdminAgentSettings();
     return (
-        <Stack gap="lg">
-            <p className="m-0 text-on-surface-variant">{t('adminAgentsIntro')}</p>
-            <PanelSection title={t('adminAtlasAgent')}>
-                <AtlasAgentRow onEdit={onEdit} />
-                {loadError != null && <Alert tone="error"><AlertDescription>
-                    {userErrorMessage(loadError, t, { fallbackKey: 'siteConfigFetchError' })}{' '}
-                    <Button type="button" variant="outline" size="sm" onClick={retry}>{t('refresh')}</Button>
-                </AlertDescription></Alert>}
-            </PanelSection>
-        </Stack>
+        <PanelSection title={t('adminAtlasAgent')}>
+            <AtlasAgentRow onEdit={onEdit} extraMeta={extraMeta} />
+            {loadError != null && <Alert tone="error"><AlertDescription>
+                {userErrorMessage(loadError, t, { fallbackKey: 'siteConfigFetchError' })}{' '}
+                <Button type="button" variant="outline" size="sm" onClick={retry}>{t('refresh')}</Button>
+            </AlertDescription></Alert>}
+        </PanelSection>
     );
 }
 
 /** The Atlas Agent's own page: who gets the agent chat, and the agent's settings. */
-export function AtlasAgentPage({ footerSlot, onBack }: { footerSlot?: HTMLElement | null; onBack: () => void }) {
+export function AtlasAgentPage({ footerSlot, onBack, children }: { footerSlot?: HTMLElement | null; onBack: () => void; children?: ReactNode }) {
     const { t } = useTheme();
     const id = useId();
     const { canWriteGlobal, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, discard, retry } = useAdminAgentSettings();
@@ -135,6 +164,7 @@ export function AtlasAgentPage({ footerSlot, onBack }: { footerSlot?: HTMLElemen
                                     ]} onValueChange={v => edit('availability', v as AgentSettings['availability'])} />
                             </Stack> : !loadError && <LoadingRows />}
                     </PanelSection>}
+                    {children}
                     {loadError != null && <Alert tone="error"><AlertDescription>
                         {userErrorMessage(loadError, t, { fallbackKey: 'siteConfigFetchError' })}
                     </AlertDescription></Alert>}

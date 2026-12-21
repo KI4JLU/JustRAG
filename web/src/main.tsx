@@ -37,7 +37,7 @@ void applyWaitingUpdate().then((reloading) => {
     <StrictMode>
       <App />
       {/* Every native `title` renders as a DS tooltip (design-system catch-all). */}
-      <TitleTooltips />
+      <TitleTooltips delayDuration={500} />
     </StrictMode>,
   )
 })

@@ -1,4 +1,4 @@
-import { forwardRef, useId, useMemo, type ReactNode } from 'react';
+import { forwardRef, useContext, useId, useMemo, type ReactNode } from 'react';
 import {
     BookOpen, Brain, CalendarClock, CircleCheck, Dot, FileSearch, ListTree, Network, Paperclip, PenLine, Scale, Search,
     Signpost, TriangleAlert, Users, Wrench, ChevronRight, type LucideIcon, type LucideProps,
@@ -11,6 +11,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { formatDate } from '../../utils/dates';
 import type { TrajectoryEvent } from '../../types';
 import { buildSteps, summarizeSteps, type Step, type StepKind } from './buildSteps';
+import { AgentWorkContext, formatWork, useWorkingFor } from './workTime';
 
 // The DS step takes an icon component; a warning step's icon is the amber
 // triangle.
@@ -135,11 +136,19 @@ export interface AgentStepsProps {
 export function AgentSteps({ trajectory, reasoning, working, thinkingLive, open, onOpenChange, renderReasoning }: AgentStepsProps) {
     const { t, language } = useTheme();
     const contentId = useId();
+    const workingFor = useWorkingFor(useContext(AgentWorkContext));
     const steps = useMemo(
         () => buildSteps(trajectory, reasoning, t, { thinkingLive, formatDate: iso => formatDate(iso, language) }),
         [trajectory, reasoning, t, thinkingLive, language],
     );
-    if (steps.length === 0) return null;
+    const workedMs = trajectory?.find(event => event.stage === 'agent_worked')?.duration_ms;
+    // An agent chat's header is the time worked; other chats summarise their steps.
+    const timed = workingFor ? <Shimmer as="span" duration={1}>{workingFor}</Shimmer>
+        : workedMs ? t('agentWorked').replace('{d}', formatWork(workedMs, t)) : null;
+    if (steps.length === 0) {
+        // Nothing to unfold: the time alone, as a plain line.
+        return timed ? <p className="mb-4 text-sm text-on-surface-variant" data-testid="agent-steps">{timed}</p> : null;
+    }
 
     const summary = summarizeSteps(steps, t);
     const current = steps[steps.length - 1].title;
@@ -151,10 +160,11 @@ export function AgentSteps({ trajectory, reasoning, working, thinkingLive, open,
                     aria-controls={open ? contentId : undefined}
                     className="group flex w-full min-w-0 items-center gap-2 rounded-action text-left text-sm text-on-surface-variant transition-colors hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
                 >
-                    <ChevronRight aria-hidden="true" className="size-4 shrink-0 transition-transform group-data-[state=open]:rotate-90" />
+                    {!timed && <ChevronRight aria-hidden="true" className="size-4 shrink-0 transition-transform group-data-[state=open]:rotate-90" />}
                     <span className="min-w-0 truncate">
-                        {working ? <Shimmer as="span" duration={1}>{current}</Shimmer> : summary}
+                        {timed ?? (working ? <Shimmer as="span" duration={1}>{current}</Shimmer> : summary)}
                     </span>
+                    {timed && <ChevronRight aria-hidden="true" className="size-4 shrink-0 transition-transform group-data-[state=open]:rotate-90" />}
                 </CollapsibleTrigger>
             </Collapsible>
             <ChainOfThoughtContent id={contentId} className="agent-steps-content">

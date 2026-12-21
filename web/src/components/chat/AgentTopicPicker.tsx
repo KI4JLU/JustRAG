@@ -1,14 +1,15 @@
 import { memo, useCallback, useMemo, useState } from 'react';
 import { Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, Dialog,
-  DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, Skeleton } from '@ki4jlu/design-system';
+  DialogContent, DialogDescription, DialogHeader, DialogTitle, Skeleton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { KnowledgeBase } from '../../types';
 
 interface Props {
   topics: ReadonlyMap<string, KnowledgeBase>;
   status: 'loading' | 'loaded' | 'failed';
-  selected?: KnowledgeBase;
-  disabled: boolean;
+  /** Opened from the composer's + menu (AgentComposerForm). */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onSelect: (id: string | undefined) => void;
   retry: () => void;
 }
@@ -19,15 +20,14 @@ const TopicOption = memo(function TopicOption({ topic, choose }: { topic: Knowle
   return <CommandItem value={`${topic.name} ${topic.id}`} onSelect={() => choose(topic.id)}>{topic.name}</CommandItem>;
 });
 
-export function AgentTopicPicker({ topics, status, selected, disabled, onSelect, retry }: Props) {
+export function AgentTopicPicker({ topics, status, open, onOpenChange, onSelect, retry }: Props) {
   const { t } = useTheme();
-  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
   const close = useCallback((next: boolean) => {
-    setOpen(next);
+    onOpenChange(next);
     if (!next) { setQuery(''); setLimit(PAGE_SIZE); }
-  }, []);
+  }, [onOpenChange]);
   const words = useMemo(() => query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean), [query]);
   const matches = useMemo(() => open ? [...topics.values()].filter(topic => {
     const label = `${topic.name} ${topic.id}`.toLocaleLowerCase();
@@ -37,9 +37,6 @@ export function AgentTopicPicker({ topics, status, selected, disabled, onSelect,
   const choose = useCallback((id?: string) => { onSelect(id); close(false); }, [onSelect, close]);
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogTrigger asChild>
-        <Button type="button" variant="outline" size="sm" disabled={disabled}>{selected?.name ?? t('agentTopic')}</Button>
-      </DialogTrigger>
       <DialogContent closeLabel={t('close')}>
         <DialogHeader>
           <DialogTitle>{t('agentTopic')}</DialogTitle>
